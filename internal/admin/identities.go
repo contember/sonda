@@ -71,7 +71,9 @@ type identityForm struct {
 	// ServiceMatrix holds the per-service capabilities, one row per service environment.
 	ServiceCapabilities []api.Capability
 	ServiceMatrix       []serviceMatrixRow
-	Limits              []limitField
+	// Handshake is the server-wide grant of reading handshakes of public hosts.
+	Handshake matrixCell
+	Limits    []limitField
 	// Stale lists stored grants for projects or capabilities that are no longer configured.
 	Stale []string
 	// Coverage lists what each stored wildcard grant opens with the current configuration.
@@ -283,6 +285,8 @@ func (h *Handler) identityForm(isNew bool, name string, grants []identities.Gran
 		}
 	}
 	form.Capabilities = append(form.Capabilities, identities.AnyCapability)
+	handshake := identities.Grant{Capability: api.CapabilityHandshake}
+	form.Handshake = matrixCell{Available: true, Checked: slices.Contains(grants, handshake), Value: grantValue(handshake), Label: grantLabel(handshake)}
 	servicesByEnv := map[string][]string{}
 	var allServices []string
 	for _, projectName := range sortedKeys(h.cfg.Projects) {
@@ -396,6 +400,9 @@ func (h *Handler) configured(g identities.Grant) bool {
 	if !g.Valid() {
 		return false
 	}
+	if identities.ServerWide(g.Capability) {
+		return true
+	}
 	if identities.PerService(g.Capability) {
 		svc, ok := h.cfg.Services[g.Service]
 		if !ok {
@@ -422,8 +429,12 @@ func (h *Handler) configured(g identities.Grant) bool {
 	return false
 }
 
-// grantTarget names what a grant covers: its project, or its service for a per-service grant.
+// grantTarget names what a grant covers: its project, its service for a per-service grant, or
+// public hosts for a server-wide grant.
 func grantTarget(g identities.Grant) string {
+	if identities.ServerWide(g.Capability) {
+		return "public hosts"
+	}
 	if g.Service != "" {
 		return "service " + g.Service
 	}
@@ -432,11 +443,17 @@ func grantTarget(g identities.Grant) string {
 
 // grantName shows a grant as target / environment / capability, e.g. "shop / * / metrics".
 func grantName(g identities.Grant) string {
+	if identities.ServerWide(g.Capability) {
+		return grantTarget(g) + " / " + string(g.Capability)
+	}
 	return grantTarget(g) + " / " + g.Environment + " / " + string(g.Capability)
 }
 
 // grantLabel spells out the wildcards of grantName, because screen readers often skip "*".
 func grantLabel(g identities.Grant) string {
+	if identities.ServerWide(g.Capability) {
+		return grantName(g)
+	}
 	spell := func(value, words string) string {
 		if value == identities.Wildcard {
 			return words
@@ -449,6 +466,9 @@ func grantLabel(g identities.Grant) string {
 // grantValue encodes a grant as a checkbox value. Names come from the config and may contain
 // any character, so they are URL-encoded.
 func grantValue(g identities.Grant) string {
+	if identities.ServerWide(g.Capability) {
+		return url.Values{"c": {string(g.Capability)}}.Encode()
+	}
 	v := url.Values{"e": {g.Environment}, "c": {string(g.Capability)}}
 	if g.Service != "" {
 		v.Set("s", g.Service)
@@ -528,7 +548,10 @@ func formatInt(n *int) string {
 func (h *Handler) summarizeGrants(grants []identities.Grant) []grantSummary {
 	byTarget := map[string][]identities.Grant{}
 	for _, g := range grants {
-		target := grantTarget(g) + " / " + g.Environment
+		target := grantTarget(g)
+		if !identities.ServerWide(g.Capability) {
+			target += " / " + g.Environment
+		}
 		byTarget[target] = append(byTarget[target], g)
 	}
 	summary := make([]grantSummary, 0, len(byTarget))

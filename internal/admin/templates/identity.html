@@ -95,6 +95,16 @@
 
   <section class="card">
     <div class="card-header">
+      <h2 class="card-title">Public hosts</h2>
+      <span class="field-hint">Granted on its own: no project grant or <code>*</code> covers it.</span>
+    </div>
+    <div class="card-body">
+      {{with .Handshake}}<label class="check-field"><input type="checkbox" name="grant" value="{{.Value}}" aria-label="{{.Label}}"{{if .Checked}} checked{{end}}> <code>handshake</code>: read the TLS certificate chain and key exchange, or the SSH host keys, that a public host presents. Sonda connects only to public addresses and never authenticates.</label>{{end}}
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
       <h2 class="card-title">Limits</h2>
       <span class="field-hint">An empty field uses the server default, shown in grey.</span>
     </div>

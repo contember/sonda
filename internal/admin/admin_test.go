@@ -501,6 +501,53 @@ func TestWildcardGrant(t *testing.T) {
 	}
 }
 
+func TestHandshakeIsGrantedOnItsOwn(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	env.login(t)
+	handshake := identities.Grant{Capability: api.CapabilityHandshake}
+	_, form := env.get(t, "/admin/identities/new")
+	if !strings.Contains(form, `value="`+template.HTMLEscapeString(grantValue(handshake))+`"`) {
+		t.Fatalf("form lacks the handshake grant:\n%s", form)
+	}
+
+	everything := identities.Grant{Project: identities.Wildcard, Environment: identities.Wildcard, Capability: identities.AnyCapability}
+	status, body := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {grantValue(everything)}})
+	if status != http.StatusOK {
+		t.Fatalf("create: status %d\n%s", status, body)
+	}
+	token := shownToken(t, body)
+	identity, err := env.authz.Authenticate(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.authz.Handshake(identity); err == nil {
+		t.Error("a wildcard grant opened handshakes")
+	}
+
+	if status, body := env.post(t, "/admin/identities/agent", url.Values{"grant": {grantValue(handshake)}}); status != http.StatusSeeOther {
+		t.Fatalf("update: status %d\n%s", status, body)
+	}
+	identity, err = env.authz.Authenticate(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.authz.Handshake(identity); err != nil {
+		t.Errorf("the handshake grant: %v", err)
+	}
+	if len(env.authz.Services(identity)) != 0 {
+		t.Error("the handshake grant opened a service")
+	}
+	_, edit := env.get(t, "/admin/identities/agent")
+	if !strings.Contains(edit, `aria-label="public hosts / handshake" checked`) {
+		t.Errorf("edit page does not show the grant:\n%s", edit)
+	}
+	_, list := env.get(t, "/admin/identities")
+	if !strings.Contains(list, "public hosts") {
+		t.Errorf("list does not show the grant:\n%s", list)
+	}
+}
+
 func TestRejectsInvalidWildcardGrants(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t)

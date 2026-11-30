@@ -139,6 +139,17 @@ func (a *Authorizer) environments(identity *Identity, svc *config.Service) map[s
 	return result
 }
 
+// Handshake allows reading the TLS or SSH handshake of a public host. Only a grant naming the
+// capability opens it; without one the answer is the same as for an unknown service.
+func (a *Authorizer) Handshake(identity *Identity) error {
+	if slices.ContainsFunc(identity.Grants, func(g identities.Grant) bool {
+		return g.Covers("", "", "", api.CapabilityHandshake)
+	}) {
+		return nil
+	}
+	return apierr.NotFound("not found")
+}
+
 // granted reports whether a grant of the identity covers the service's project, or the service
 // itself for a per-service capability.
 func (a *Authorizer) granted(identity *Identity, svc *config.Service, env string, capability api.Capability) bool {

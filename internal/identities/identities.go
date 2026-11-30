@@ -30,7 +30,8 @@ type Identity struct {
 }
 
 // Grant allows one capability in one environment of every service of a project. A grant of a
-// per-service capability names one Service instead and leaves Project empty.
+// per-service capability names one Service instead and leaves Project empty. A grant of a
+// server-wide capability names nothing but the capability.
 type Grant struct {
 	Project     string
 	Service     string
@@ -46,12 +47,22 @@ const Wildcard = "*"
 // AnyCapability is the wildcard in a grant's capability.
 const AnyCapability api.Capability = Wildcard
 
-// ParseCapability parses a stored or submitted grant capability: a capability or AnyCapability.
+// ParseCapability parses a stored or submitted grant capability: a capability, a server-wide
+// capability or AnyCapability.
 func ParseCapability(s string) (api.Capability, error) {
 	if s == Wildcard {
 		return AnyCapability, nil
 	}
+	if ServerWide(api.Capability(s)) {
+		return api.Capability(s), nil
+	}
 	return api.ParseCapability(s)
+}
+
+// ServerWide reports whether the capability belongs to no project or service. Only a grant that
+// names it opens it: no wildcard does, so no existing grant gains it when it is added.
+func ServerWide(capability api.Capability) bool {
+	return capability == api.CapabilityHandshake
 }
 
 // PerService reports whether the capability is granted per service instead of per project.
@@ -63,6 +74,9 @@ func PerService(capability api.Capability) bool {
 // Valid reports whether the grant names a project or a service as its capability requires.
 // A per-service grant names its service and environment exactly.
 func (g Grant) Valid() bool {
+	if ServerWide(g.Capability) {
+		return g.Project == "" && g.Service == "" && g.Environment == ""
+	}
 	if PerService(g.Capability) {
 		return g.Service != "" && g.Service != Wildcard && g.Environment != Wildcard && g.Project == ""
 	}
@@ -76,7 +90,11 @@ func (g Grant) HasWildcard() bool {
 
 // Covers reports whether the grant opens the capability in the environment of the service,
 // which belongs to the project. Each position must match; a wildcard matches only its own.
+// A server-wide capability is opened only by a grant of exactly that capability.
 func (g Grant) Covers(project, service, environment string, capability api.Capability) bool {
+	if ServerWide(capability) {
+		return g == Grant{Capability: capability}
+	}
 	if PerService(capability) {
 		return g == Grant{Service: service, Environment: environment, Capability: capability}
 	}

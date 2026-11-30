@@ -76,6 +76,14 @@ CREATE TABLE IF NOT EXISTS identity_wildcard_grants (
 	PRIMARY KEY (identity, project, environment, capability)
 );
 
+-- Grants of server-wide capabilities (handshake), which name no project, service or
+-- environment. A separate table, so an older Sonda ignores them.
+CREATE TABLE IF NOT EXISTS identity_server_grants (
+	identity   TEXT NOT NULL REFERENCES identities (name) ON DELETE CASCADE,
+	capability TEXT NOT NULL,
+	PRIMARY KEY (identity, capability)
+);
+
 -- People who sign in to the admin UI through admin.oauth, each as one identity. A person is
 -- matched by the issuer and the subject of their access token, never by a name or an address.
 CREATE TABLE IF NOT EXISTS identity_people (

@@ -24,6 +24,9 @@ func TestRefusesGrantsOfTheWrongKind(t *testing.T) {
 			{Project: "api", Service: "api", Environment: "production", Capability: api.CapabilityData},
 			{Service: "*", Environment: "production", Capability: api.CapabilityData},
 			{Service: "api", Environment: "*", Capability: api.CapabilityData},
+			{Project: "api", Capability: api.CapabilityHandshake},
+			{Project: "*", Environment: "*", Capability: api.CapabilityHandshake},
+			{Environment: "production", Capability: api.CapabilityHandshake},
 		} {
 			id := identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{g}}
 			if err := st.Create(context.Background(), id); err == nil {
@@ -74,8 +77,10 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 		t.Errorf("duplicate token: %v", err)
 	}
 
-	// Update replaces the grants of every kind. A wildcard sorts before names.
+	// Update replaces the grants of every kind. A server-wide grant names nothing and sorts
+	// first; a wildcard sorts before names.
 	newGrants := []identities.Grant{
+		{Capability: api.CapabilityHandshake},
 		{Service: "billing-db", Environment: "staging", Capability: api.CapabilityData},
 		{Project: identities.Wildcard, Environment: "production", Capability: api.CapabilityMetrics},
 		{Project: "billing", Environment: identities.Wildcard, Capability: identities.AnyCapability},
@@ -101,6 +106,14 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	}
 	if exact != 1 || wildcard != 2 {
 		t.Errorf("rows: %d exact, %d wildcard; want 1 and 2", exact, wildcard)
+	}
+	// So do server-wide grants: an older Sonda must not misread one as a project grant.
+	var serverWide int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_server_grants WHERE identity = 'agent'`).Scan(&serverWide); err != nil {
+		t.Fatal(err)
+	}
+	if serverWide != 1 {
+		t.Errorf("rows: %d server-wide, want 1", serverWide)
 	}
 
 	if err := st.SetTokenHash(ctx, "agent", sha256.Sum256([]byte("two"))); err != nil {
