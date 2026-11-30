@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
@@ -79,6 +81,7 @@ type fakeResources struct {
 	clusterSnaps   []rdstypes.DBClusterSnapshot
 	instanceSnaps  []rdstypes.DBSnapshot
 	updateActions  []ectypes.UpdateAction
+	updateInputs   []*elasticache.DescribeUpdateActionsInput
 	versions       []ekstypes.ClusterVersionInformation
 	majorCalls     int
 }
@@ -129,8 +132,27 @@ func (f *fakeResources) DescribeCacheEngineVersions(context.Context, *elasticach
 	return &elasticache.DescribeCacheEngineVersionsOutput{}, nil
 }
 
-func (f *fakeResources) DescribeUpdateActions(context.Context, *elasticache.DescribeUpdateActionsInput, ...func(*elasticache.Options)) (*elasticache.DescribeUpdateActionsOutput, error) {
-	return &elasticache.DescribeUpdateActionsOutput{UpdateActions: f.updateActions}, nil
+// DescribeUpdateActions pages by MaxRecords and Marker and rejects a page size outside 1-50,
+// as ElastiCache does.
+func (f *fakeResources) DescribeUpdateActions(_ context.Context, in *elasticache.DescribeUpdateActionsInput, _ ...func(*elasticache.Options)) (*elasticache.DescribeUpdateActionsOutput, error) {
+	f.updateInputs = append(f.updateInputs, in)
+	size := int(sdkaws.ToInt32(in.MaxRecords))
+	if in.MaxRecords == nil || size < 1 || size > 50 {
+		return nil, &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "Invalid value for max records. Must be between 1 and 50"}
+	}
+	start := 0
+	if in.Marker != nil {
+		var err error
+		if start, err = strconv.Atoi(*in.Marker); err != nil {
+			return nil, err
+		}
+	}
+	end := min(start+size, len(f.updateActions))
+	out := &elasticache.DescribeUpdateActionsOutput{UpdateActions: f.updateActions[start:end]}
+	if end < len(f.updateActions) {
+		out.Marker = sdkaws.String(strconv.Itoa(end))
+	}
+	return out, nil
 }
 
 func (f *fakeResources) DescribeCertificate(context.Context, *acm.DescribeCertificateInput, ...func(*acm.Options)) (*acm.DescribeCertificateOutput, error) {
@@ -400,6 +422,38 @@ func TestCacheUpdateActionsScope(t *testing.T) {
 	many := &fakeResources{updateActions: slices.Repeat(own.updateActions, maxResourceEvents+1)}
 	if actions, truncated, err := resourceClient(cfg, many).CacheUpdateActions(context.Background(), scope, "shop-cache"); err != nil || len(actions) != maxResourceEvents || !truncated {
 		t.Errorf("actions = %d, truncated = %v, err = %v", len(actions), truncated, err)
+	}
+}
+
+func TestCacheUpdateActionsPagesWithinTheAcceptedSize(t *testing.T) {
+	cfg, scope := resourceScope(t)
+	fake := &fakeResources{}
+	for i := range 2*updateActionsPage + 1 {
+		fake.updateActions = append(fake.updateActions, ectypes.UpdateAction{
+			ReplicationGroupId: sdkaws.String("shop-cache"),
+			ServiceUpdateName:  sdkaws.String(strconv.Itoa(i)),
+		})
+	}
+	actions, truncated, err := resourceClient(cfg, fake).CacheUpdateActions(context.Background(), scope, "shop-cache")
+	if err != nil || len(actions) != len(fake.updateActions) || truncated {
+		t.Fatalf("actions = %d, truncated = %v, err = %v", len(actions), truncated, err)
+	}
+	for i, action := range actions {
+		if got := sdkaws.ToString(action.ServiceUpdateName); got != strconv.Itoa(i) {
+			t.Fatalf("action %d = %s, want %d", i, got, i)
+		}
+	}
+	wantMarkers := []string{"", "50", "100"}
+	if len(fake.updateInputs) != len(wantMarkers) {
+		t.Fatalf("calls = %d, want %d", len(fake.updateInputs), len(wantMarkers))
+	}
+	for i, in := range fake.updateInputs {
+		if got := sdkaws.ToString(in.Marker); got != wantMarkers[i] {
+			t.Errorf("call %d marker = %q, want %q", i, got, wantMarkers[i])
+		}
+		if !slices.Equal(in.ReplicationGroupIds, []string{"shop-cache"}) || !slices.Equal(in.UpdateActionStatus, openUpdateStatuses) {
+			t.Errorf("call %d groups = %v, statuses = %v", i, in.ReplicationGroupIds, in.UpdateActionStatus)
+		}
 	}
 }
 
