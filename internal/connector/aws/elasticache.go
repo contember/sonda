@@ -20,8 +20,13 @@ type elastiCacheAPI interface {
 	DescribeUpdateActions(ctx context.Context, in *elasticache.DescribeUpdateActionsInput, opts ...func(*elasticache.Options)) (*elasticache.DescribeUpdateActionsOutput, error)
 }
 
-// maxCacheVersions stops reading the engine version catalog of one engine; it holds far fewer.
-const maxCacheVersions = 500
+const (
+	// maxCacheVersions stops reading the engine version catalog of one engine; it holds far fewer.
+	maxCacheVersions = 500
+	// updateActionsPage is the most records DescribeUpdateActions accepts per call; it rejects
+	// more with InvalidParameterValue.
+	updateActionsPage = 50
+)
 
 // openUpdateStatuses are the update action statuses that still need attention.
 var openUpdateStatuses = []ectypes.UpdateActionStatus{
@@ -123,7 +128,7 @@ func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceSco
 		out, err := c.cache.DescribeUpdateActions(ctx, &elasticache.DescribeUpdateActionsInput{
 			ReplicationGroupIds: []string{group},
 			UpdateActionStatus:  openUpdateStatuses,
-			MaxRecords:          sdkaws.Int32(100),
+			MaxRecords:          sdkaws.Int32(updateActionsPage),
 			Marker:              marker,
 		})
 		if err != nil {
