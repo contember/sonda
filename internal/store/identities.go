@@ -93,7 +93,7 @@ func (s *Store) Update(ctx context.Context, name string, grants []identities.Gra
 		if err := requireOneRow(result, err); err != nil {
 			return err
 		}
-		for _, table := range []string{"identity_grants", "identity_service_grants", "identity_wildcard_grants"} {
+		for _, table := range []string{"identity_grants", "identity_service_grants", "identity_wildcard_grants", "identity_server_grants"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE identity = $1`, name); err != nil {
 				return err
 			}
@@ -116,7 +116,8 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	return requireOneRow(result, err)
 }
 
-// grants reads project, service and wildcard grants; where filters every table the same way.
+// grants reads project, service, wildcard and server-wide grants; where filters every table the
+// same way.
 func (s *Store) grants(ctx context.Context, where string, args ...any) (map[string][]identities.Grant, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT identity, project, '' AS service, environment, capability FROM identity_grants `+where+`
@@ -124,6 +125,8 @@ func (s *Store) grants(ctx context.Context, where string, args ...any) (map[stri
 		 SELECT identity, '' AS project, service, environment, capability FROM identity_service_grants `+where+`
 		 UNION ALL
 		 SELECT identity, project, '' AS service, environment, capability FROM identity_wildcard_grants `+where+`
+		 UNION ALL
+		 SELECT identity, '' AS project, '' AS service, '' AS environment, capability FROM identity_server_grants `+where+`
 		 ORDER BY project, service, environment, capability`, args...)
 	if err != nil {
 		return nil, err
@@ -147,7 +150,14 @@ func (s *Store) grants(ctx context.Context, where string, args ...any) (map[stri
 func insertGrants(ctx context.Context, tx *sql.Tx, name string, grants []identities.Grant) error {
 	for _, g := range grants {
 		if !g.Valid() {
-			return fmt.Errorf("invalid grant %+v of identity %q: a %s grant names a project or a service, not both, and a service grant takes no wildcard", g, name, g.Capability)
+			return fmt.Errorf("invalid grant %+v of identity %q: a %s grant names a project or a service, not both, a service grant takes no wildcard, and a server-wide grant names neither", g, name, g.Capability)
+		}
+		if identities.ServerWide(g.Capability) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO identity_server_grants (identity, capability) VALUES ($1, $2)
+			 ON CONFLICT DO NOTHING`, name, string(g.Capability)); err != nil {
+				return err
+			}
+			continue
 		}
 		query := `INSERT INTO identity_grants (identity, project, environment, capability) VALUES ($1, $2, $3, $4)
 			 ON CONFLICT DO NOTHING`

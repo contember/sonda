@@ -56,6 +56,7 @@ func newRootCmd() *cobra.Command {
 		a.tracesCmd(), a.traceCmd(),
 		a.workloadsCmd(), a.objectsCmd(), a.imagesCmd(), a.imageCmd(), a.resourcesCmd(), a.alertsCmd(),
 		a.dataCmd(),
+		a.handshakeCmd(),
 		a.authCmd(),
 	)
 	return root

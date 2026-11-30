@@ -20,6 +20,7 @@ import (
 	"github.com/contember/sonda/internal/connector/tempo"
 	"github.com/contember/sonda/internal/connector/upstream"
 	"github.com/contember/sonda/internal/connector/vercel"
+	"github.com/contember/sonda/internal/handshake"
 	"github.com/contember/sonda/internal/issuer"
 )
 
@@ -36,6 +37,8 @@ type Connectors struct {
 	// Alerting holds a client for every Prometheus and Grafana source.
 	Alerting  map[string]*alerting.Client
 	Contember map[string]*contember.Client
+	// Handshake reads TLS and SSH handshakes of public hosts; it is bound to no source.
+	Handshake *handshake.Prober
 }
 
 // NewConnectors builds the clients. identity is Sonda's own identity, nil without the identity
@@ -53,6 +56,13 @@ func NewConnectors(cfg *config.Config, identity *issuer.Issuer) (Connectors, err
 		Alerting:   map[string]*alerting.Client{},
 		Contember:  map[string]*contember.Client{},
 	}
+	var sourceURLs []string
+	for _, src := range cfg.Sources {
+		if src.URL != "" {
+			sourceURLs = append(sourceURLs, src.URL)
+		}
+	}
+	c.Handshake = handshake.New(handshake.Options{SourceURLs: sourceURLs})
 	// One AWS configuration per aws source, shared by its CloudWatch client and by the sources
 	// that authenticate to EKS with it, so they share one credential cache.
 	awsConfigs := map[string]sdkaws.Config{}

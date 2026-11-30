@@ -47,7 +47,20 @@ type ErrorResponse struct {
 type ErrorBody struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
+	// Reason narrows the code from a fixed set, so a caller can store it without parsing the
+	// message. Only the handshake endpoints set it so far.
+	Reason ErrorReason `json:"reason,omitempty"`
 }
+
+type ErrorReason string
+
+const (
+	ReasonDNSFailed       ErrorReason = "dns_failed"
+	ReasonNotPublic       ErrorReason = "not_public"
+	ReasonConnectFailed   ErrorReason = "connect_failed"
+	ReasonHandshakeFailed ErrorReason = "handshake_failed"
+	ReasonTimeout         ErrorReason = "timeout"
+)
 
 type ErrorCode string
 
@@ -75,6 +88,9 @@ const (
 	CapabilityResources Capability = "resources"
 	CapabilityAlerts    Capability = "alerts"
 	CapabilityData      Capability = "data"
+	// CapabilityHandshake reads the TLS or SSH handshake of a public host. It belongs to no
+	// service, so it is not in Capabilities, and only a grant naming it opens it.
+	CapabilityHandshake Capability = "handshake"
 )
 
 // Capabilities lists every capability in display order.
@@ -1087,4 +1103,63 @@ type DataField struct {
 	List     bool   `json:"list,omitempty"`
 	Target   string `json:"target,omitempty"`
 	Many     bool   `json:"many,omitempty"`
+}
+
+// TLSHandshake is what a TLS server presented in a handshake with Sonda.
+type TLSHandshake struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	// Address is the vetted address Sonda connected to.
+	Address string `json:"address"`
+	// Protocol is TLSv1.2 or TLSv1.3.
+	Protocol string `json:"protocol"`
+	// Group is the IANA name of the negotiated key exchange group, 0x<4 hex> for an unknown
+	// one, or null for a key exchange without one (static RSA).
+	Group       *string `json:"group"`
+	CipherSuite string  `json:"cipherSuite"`
+	// Verified reports whether the chain verifies against the system roots for Host.
+	Verified    bool    `json:"verified"`
+	VerifyError *string `json:"verifyError"`
+	// Chain is the certificates as served, leaf first.
+	Chain []ChainCertificate `json:"chain"`
+}
+
+// ChainCertificate is one certificate of a served TLS chain.
+type ChainCertificate struct {
+	Subject string `json:"subject"`
+	Issuer  string `json:"issuer"`
+	// KeyAlgorithm is RSA, EC, Ed25519, Ed448, DSA or other.
+	KeyAlgorithm string `json:"keyAlgorithm"`
+	// KeyBits is the RSA modulus or DSA prime length, or the EC curve size; null otherwise.
+	KeyBits *int `json:"keyBits"`
+	// Curve is P-256, P-384 or P-521 for an EC key, else null.
+	Curve              *string   `json:"curve"`
+	SignatureAlgorithm string    `json:"signatureAlgorithm"`
+	NotBefore          time.Time `json:"notBefore"`
+	NotAfter           time.Time `json:"notAfter"`
+	// SHA256 is the lowercase hex SHA-256 of the certificate's DER.
+	SHA256 string `json:"sha256"`
+	// Names are the leaf's DNS names; empty on every other certificate.
+	Names []string `json:"names"`
+}
+
+// SSHHandshake is what an SSH server offered before authentication.
+type SSHHandshake struct {
+	Host              string    `json:"host"`
+	Port              int       `json:"port"`
+	Address           string    `json:"address"`
+	Banner            string    `json:"banner"`
+	Kex               []string  `json:"kex"`
+	HostKeyAlgorithms []string  `json:"hostKeyAlgorithms"`
+	HostKeys          []HostKey `json:"hostKeys"`
+}
+
+type HostKey struct {
+	// Algorithm is the host key algorithm the key was read with.
+	Algorithm string `json:"algorithm"`
+	// KeyAlgorithm is RSA, EC, Ed25519, DSA or other.
+	KeyAlgorithm string `json:"keyAlgorithm"`
+	KeyBits      *int   `json:"keyBits"`
+	// SHA256 is the OpenSSH fingerprint, SHA256:<base64 without padding>.
+	SHA256 string `json:"sha256"`
 }

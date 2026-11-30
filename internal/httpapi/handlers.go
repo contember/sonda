@@ -211,3 +211,14 @@ func (s *Server) queryData(r *http.Request) (any, error) {
 	}
 	return s.query.QueryData(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
 }
+
+// handshakeTLS and handshakeSSH take a host and port and no range: they read the server now.
+func (s *Server) handshakeTLS(r *http.Request) (any, error) {
+	params := r.URL.Query()
+	return s.query.HandshakeTLS(r.Context(), identityFrom(r.Context()), params.Get("host"), params.Get("port"))
+}
+
+func (s *Server) handshakeSSH(r *http.Request) (any, error) {
+	params := r.URL.Query()
+	return s.query.HandshakeSSH(r.Context(), identityFrom(r.Context()), params.Get("host"), params.Get("port"))
+}

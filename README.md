@@ -102,6 +102,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry |
 | `sonda alerts <svc>` | Active alerts of Prometheus or Grafana alerting rules |
 | `sonda data schema/query <svc>` | Application data (read-only GraphQL) |
+| `sonda handshake tls/ssh <host> [-p port]` | Certificate chain and key exchange group of a public TLS server, or the host keys of a public SSH server; needs the `handshake` grant |
 
 The CLI prints JSON when its output is piped and compact text in a terminal.
 
@@ -157,6 +158,8 @@ parts that matter for security:
   added later. The other positions still match exactly, so `engine / * / *` opens nothing of
   another project. `*` is whole-position only (no `eng*`), and no wildcard covers `data`: data
   grants name their service and environment. `*` cannot name a project or an environment.
+- **The `handshake` grant** lets an identity read the TLS or SSH handshake of any public host.
+  It belongs to no project, and no other grant or wildcard covers it.
 - **Provider credentials** come from environment variables or, for AWS, the default credential
   chain or Sonda's own identity (below). `${NAME}` reads the variable `NAME`; when it is unset
   or empty and `NAME_FILE` is set, the value is read from that file (Docker and Kubernetes

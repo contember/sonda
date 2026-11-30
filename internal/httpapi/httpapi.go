@@ -56,6 +56,8 @@ func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, log *s
 	mux.Handle("GET /v1/services/{service}/data/schema", s.handle(s.dataSchema))
 	mux.Handle("POST /v1/services/{service}/data/query", s.handle(s.queryData))
 	mux.Handle("GET /v1/results/{id}", s.handle(s.result))
+	mux.Handle("GET /v1/handshake/tls", s.handle(s.handshakeTLS))
+	mux.Handle("GET /v1/handshake/ssh", s.handle(s.handshakeSSH))
 	return mux
 }
 
@@ -78,7 +80,7 @@ func (s *Server) handle(h handlerFunc) http.Handler {
 		if err != nil {
 			e := s.clientError(err)
 			status, code = statusOf(e.Code), e.Code
-			body, _ = json.Marshal(api.ErrorResponse{Error: api.ErrorBody{Code: e.Code, Message: e.Message}})
+			body, _ = json.Marshal(api.ErrorResponse{Error: api.ErrorBody{Code: e.Code, Message: e.Message, Reason: e.Reason}})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
