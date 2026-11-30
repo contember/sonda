@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +25,7 @@ import (
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/config"
+	"github.com/contember/sonda/internal/handshake"
 	"github.com/contember/sonda/internal/identities"
 	"github.com/contember/sonda/internal/query"
 	"github.com/contember/sonda/internal/store"
@@ -229,6 +233,16 @@ projects:
 			},
 		},
 		{
+			Name:        "prober",
+			TokenSHA256: sha256.Sum256([]byte("prober-token")),
+			Grants:      []identities.Grant{{Capability: api.CapabilityHandshake}},
+		},
+		{
+			Name:        "everything",
+			TokenSHA256: sha256.Sum256([]byte("everything-token")),
+			Grants:      []identities.Grant{{Project: identities.Wildcard, Environment: identities.Wildcard, Capability: identities.AnyCapability}},
+		},
+		{
 			Name:        "other",
 			TokenSHA256: sha256.Sum256([]byte("other-token")),
 			Grants: []identities.Grant{
@@ -247,6 +261,16 @@ projects:
 	if err != nil {
 		t.Fatal(err)
 	}
+	// www.example.com resolves to a public address; the dialer routes it to a TLS server on
+	// loopback.
+	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(tlsServer.Close)
+	connectors.Handshake = handshake.New(handshake.Options{
+		Resolver: fakeResolver{"www.example.com.": {netip.MustParseAddr("93.184.215.14")}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, tlsServer.Listener.Addr().String())
+		},
+	})
 	q, err := query.New(cfg, authorizer, connectors, st)
 	if err != nil {
 		t.Fatal(err)
@@ -685,5 +709,88 @@ func TestDataNeedsDataGrant(t *testing.T) {
 	var resp api.ErrorResponse
 	if status := env.call(t, "other-token", "GET", "/v1/services/shop/data/schema", nil, &resp); status != http.StatusNotFound {
 		t.Fatalf("status %d", status)
+	}
+}
+
+type fakeResolver map[string][]netip.Addr
+
+func (r fakeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	addrs, ok := r[host]
+	if !ok {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	return addrs, nil
+}
+
+func TestHandshakeNeedsItsOwnGrant(t *testing.T) {
+	env := newTestEnv(t)
+	path := "/v1/handshake/tls?host=www.example.com"
+	// Neither project grants nor a wildcard over every project, environment and capability
+	// open handshakes; the answer is the one for an unknown service.
+	for _, token := range []string{"agent-token", "everything-token"} {
+		var errResp api.ErrorResponse
+		if status := env.call(t, token, "GET", path, nil, &errResp); status != http.StatusNotFound || errResp.Error.Code != api.CodeNotFound {
+			t.Errorf("%s: %d %+v", token, status, errResp)
+		}
+		if status := env.call(t, token, "GET", "/v1/handshake/ssh?host=www.example.com", nil, nil); status != http.StatusNotFound {
+			t.Errorf("%s ssh: %d", token, status)
+		}
+	}
+	// The grant opens no service.
+	var services api.Response[[]api.ServiceSummary]
+	if status := env.call(t, "prober-token", "GET", "/v1/services", nil, &services); status != http.StatusOK || len(services.Data) != 0 {
+		t.Errorf("services of the handshake identity: %d %+v", status, services.Data)
+	}
+
+	var resp api.Response[api.TLSHandshake]
+	if status := env.call(t, "prober-token", "GET", path, nil, &resp); status != http.StatusOK {
+		t.Fatalf("granted: %d", status)
+	}
+	if resp.Data.Address != "93.184.215.14" || resp.Data.Protocol != "TLSv1.3" || len(resp.Data.Chain) != 1 || resp.Data.Verified {
+		t.Errorf("handshake %+v", resp.Data)
+	}
+	if !slices.Contains(resp.Meta.Untrusted, "data.chain[].subject") {
+		t.Errorf("untrusted %v", resp.Meta.Untrusted)
+	}
+
+	var errResp api.ErrorResponse
+	if status := env.call(t, "prober-token", "GET", "/v1/handshake/tls?host=www.example.com&port=22", nil, &errResp); status != http.StatusBadRequest || errResp.Error.Code != api.CodeInvalidRequest {
+		t.Errorf("port 22: %d %+v", status, errResp)
+	}
+	if status := env.call(t, "prober-token", "GET", "/v1/handshake/tls?host=127.0.0.1", nil, &errResp); status != http.StatusBadRequest || errResp.Error.Reason != "" {
+		t.Errorf("IP literal: %d %+v", status, errResp)
+	}
+	if status := env.call(t, "prober-token", "GET", "/v1/handshake/ssh?host=missing.example.com", nil, &errResp); status != http.StatusServiceUnavailable ||
+		errResp.Error.Code != api.CodeUpstreamError || errResp.Error.Reason != api.ReasonDNSFailed {
+		t.Errorf("unknown host: %d %+v", status, errResp)
+	}
+
+	db, err := sql.Open("sqlite", env.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT identity, path, status, error_code, queries FROM audit_log WHERE identity = 'prober' AND path LIKE '/v1/handshake/%' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var identity, path, code, queries string
+		var status int
+		if err := rows.Scan(&identity, &path, &status, &code, &queries); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %s %d %s %s", identity, path, status, code, queries))
+	}
+	want := []string{
+		"prober /v1/handshake/tls 200  tls www.example.com:443 address=93.184.215.14",
+		`prober /v1/handshake/tls 400 invalid_request tls host="www.example.com" port="22"`,
+		`prober /v1/handshake/tls 400 invalid_request tls host="127.0.0.1" port=""`,
+		"prober /v1/handshake/ssh 503 upstream_error ssh missing.example.com:22 reason=dns_failed",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("audit log:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

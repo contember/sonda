@@ -33,12 +33,16 @@ func New(baseURL, token string) *Client {
 type Error struct {
 	Status  int
 	Code    api.ErrorCode
+	Reason  api.ErrorReason
 	Message string
 }
 
 func (e *Error) Error() string {
-	if e.Code == "" {
+	switch {
+	case e.Code == "":
 		return e.Message
+	case e.Reason != "":
+		return fmt.Sprintf("%s (%s): %s", e.Code, e.Reason, e.Message)
 	}
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
@@ -83,7 +87,7 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 	if resp.StatusCode >= 300 {
 		var errResp api.ErrorResponse
 		if json.Unmarshal(body, &errResp) == nil && errResp.Error.Code != "" {
-			return nil, &Error{Status: resp.StatusCode, Code: errResp.Error.Code, Message: errResp.Error.Message}
+			return nil, &Error{Status: resp.StatusCode, Code: errResp.Error.Code, Reason: errResp.Error.Reason, Message: errResp.Error.Message}
 		}
 		return nil, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))}
 	}

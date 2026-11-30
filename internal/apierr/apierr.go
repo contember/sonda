@@ -12,6 +12,7 @@ import (
 type Error struct {
 	Code    api.ErrorCode
 	Message string
+	Reason  api.ErrorReason
 }
 
 func (e *Error) Error() string {
@@ -42,4 +43,11 @@ func As(err error) (*Error, bool) {
 	var e *Error
 	ok := errors.As(err, &e)
 	return e, ok
+}
+
+// WithReason returns an error whose reason a caller can store without parsing the message.
+func WithReason(code api.ErrorCode, reason api.ErrorReason, format string, args ...any) *Error {
+	e := New(code, format, args...)
+	e.Reason = reason
+	return e
 }
