@@ -6,7 +6,8 @@ Sonda is a self-hostable, read-only gateway that gives AI agents one credential 
 service-centric interface to production telemetry in Sentry, Loki, Prometheus, Cloudflare
 Workers Observability, AWS CloudWatch and Grafana Tempo, to what runs in Kubernetes and ECS
 the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
-resources, and to application data in Contember projects.
+resources, to application data in Contember projects, and to the TLS and SSH handshakes of
+public hosts.
 It stores no telemetry and no data. It queries sources on demand, enforces per-service
 authorization, and returns compact, evidence-carrying responses.
 
@@ -56,6 +57,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Alerts scope | A Prometheus `selector` over the alert labels, applied by Sonda | Upstream filtering | The alerts API has no label filter; it returns every alert the token can read, and Sonda drops those that do not match. |
 | Alerts capability | A new capability `alerts` | Serve alerts under `metrics` | Alerts may come from another source than metrics (Grafana), and a grant should name it. |
 | Access unit | A project owns services; grants are `(project, environment, capability)` | Grants per service; named sets of service grants; a project with several bindings per capability instead of services | A product spans several platforms, and its agents need all of them. Grants per service must be repeated for every new service. A project with several bindings per capability would lose the one dialect per capability that native queries and signals rely on. |
+| Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
+| Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
 | Workspaces | One server = one workspace | Multi-workspace in v1 | No current need. Nothing in the model prevents adding it later. |
 
 ## 2. Domain model
@@ -135,7 +138,9 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Grant**: one `(project, environment, capability)`. It covers every service of the project
   that configures the capability in that environment, including services added to the project
   later. It never covers another environment or capability. Capabilities: `errors`, `logs`,
-  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `data`. `data` is never implied by another
+  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `data`, and the
+  server-wide `handshake`, which names no project, service or environment and is opened only
+  by a grant of exactly `handshake`. `data` is never implied by another
   grant, and it is granted per service instead of per project: a `data` grant names one
   service environment and opens only its data binding. A native query requires the same capability as the structured tool for
   that signal type. A `traces` grant also makes the project's spans visible in full inside
@@ -144,8 +149,8 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Wildcard grant**: `*` as the project, environment or capability of a project grant matches
   every value in that position, matched on each request, so it also covers projects,
   environments and capabilities configured later. Positions match independently: a wildcard
-  never widens another position. It never covers `data`, and a `data` grant takes no
-  wildcard. `*` is reserved as a project and environment name.
+  never widens another position. It never covers `data` or `handshake`, and a `data` grant
+  takes no wildcard. `*` is reserved as a project and environment name.
 - **Limits**: server defaults from the config plus per-identity overrides from the store. The
   data limits (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`)
   have no overrides yet: an override is a column in the identity store, and the store has no
@@ -268,6 +273,7 @@ internal/insights  Logs Insights lexer that splits a query into stages
 internal/gqlguard  GraphQL checker for the Contember Content API: normalizes and validates a query against the role's schema
 internal/telemetry backend-neutral records: log streams, spans, trace summaries, structured metric queries
 internal/issuer    OIDC issuer of Sonda's own identity: signing keys, discovery, JWKS, tokens
+internal/handshake TLS and SSH handshake reader for public hosts: host and port parsing, the public address check, timeouts
 internal/connector
   upstream/        HTTP client per source: auth, headers, error mapping
   awsauth/         AWS configuration per aws source (default chain or Sonda's identity), EKS tokens
@@ -1182,6 +1188,8 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/data/schema` | `data` | Entities, fields with types, relations with target and cardinality, unique fields and enums, without denied fields and entities. `entity` (repeatable) selects entities; a schema above 3/4 of `max_response_bytes` comes back as entity names only, marked `truncated` |
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
+| `/v1/handshake/tls` | `handshake` | `host`, `port` (443 or 8443, default 443) → protocol, key exchange group, cipher suite, the served chain (at most 10, leaf first) with key algorithm and size, signature algorithm, issuer, validity and the leaf's names, and whether it verifies against the system roots |
+| `/v1/handshake/ssh` | `handshake` | `host`, `port` (1-65535, default 22) → banner, offered key exchanges and host key algorithms, and the host key of each type with its fingerprint |
 
 `metrics/query` takes the query as a string in every dialect; for Cloudflare and CloudWatch it
 holds JSON.
@@ -1191,6 +1199,50 @@ Errors use one shape: `{ "error": { "code": "not_found", "message": "…" } }`. 
 `rate_limited`, `upstream_error`, `timeout`, `internal`. `upstream_error` and `timeout` are HTTP
 503, not 502/504, because proxies such as Cloudflare replace 502/504 bodies. The environment may
 be omitted when the identity has exactly one environment with the needed capability.
+
+An error may carry `error.reason`, one of a fixed set, so a caller can store it without parsing
+the message, which may quote values. The handshake endpoints set it: `dns_failed`,
+`connect_failed`, `handshake_failed` (with `upstream_error`), `timeout` (with `timeout`), and
+`not_public` (with `invalid_request`). A malformed host or port is `invalid_request` without a
+reason.
+
+### Handshake reads
+
+Both endpoints take a DNS name, never an IP address, and no time range. An identity without
+the `handshake` grant gets `not_found`, as for an unknown service.
+
+- **Address.** The host is resolved once. Every resolved address must be public: not
+  loopback, private, link-local, shared (`100.64.0.0/10`), unique-local, multicast,
+  unspecified, reserved, or an IPv6 form embedding IPv4 (mapped, NAT64, 6to4); one such
+  address refuses the host with `not_public`. So does a host that names a configured source of
+  this Sonda or resolves to an address of one (the source hosts are resolved on each request).
+  Sonda dials the vetted address (IPv4 first), never the name again, so a second DNS answer
+  cannot redirect it. Tests inject the resolver and the dialer; the server has no option that
+  allows another address.
+- **TLS.** Server name indication is the host. The client offers TLS 1.2 and 1.3, the groups
+  `X25519MLKEM768`, `SecP256r1MLKEM768`, `X25519`, P-256, P-384 and P-521 (Go chooses its own
+  order among them), Go's default cipher suites and signature algorithms, and ALPN
+  `http/1.1`. The chain is read without verification and then verified for the host against
+  the system roots, so an expired or untrusted chain is reported with `verified: false` and the
+  reason. Nothing is sent after the handshake, not even `close_notify`. `group` is the IANA
+  name (`X25519MLKEM768`, `X25519`, `secp256r1`, …), `0x<hex>` for an unknown one, `null`
+  without one. Servers Go cannot handshake with fail with `handshake_failed`: static RSA key
+  exchange, RSA keys under 1024 bits, TLS below 1.2.
+- **SSH.** One connection reads the server's version line and its first, unencrypted
+  `SSH_MSG_KEXINIT` (at most 35000 bytes) after sending Sonda's version `SSH-2.0-sonda`; Sonda
+  sends no KEXINIT of its own. Then one connection per host key type the server offers, at most
+  five: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, RSA once with the
+  strongest of `rsa-sha2-512`, `rsa-sha2-256`, `ssh-rsa`, and `ssh-dss`. Each handshake offers
+  only that host key algorithm, also old key exchanges and ciphers, and is aborted in the host
+  key callback, before any user name or authentication is sent. A key that cannot be read is
+  left out; with none, the answer is the error.
+- **Bounds.** Connect 5 s; TLS 10 s for the whole request; SSH 15 s, 5 s per connection; all
+  within the identity's `query_timeout`. No retries. Name-lists keep at most 64 entries,
+  strings at most 255 characters with control characters removed, the leaf at most 100
+  names. Server-chosen text (certificate names, `verifyError`, the banner, the name-lists) is
+  listed in `meta.untrusted`.
+- **Audit.** The record has no service; its query line is `tls <host>:<port>
+  address=<address>`, with `reason=<reason>` on failure, or the refused raw host and port.
 
 ## 10. CLI
 
@@ -1220,6 +1272,8 @@ sonda alerts engine-api -e production
 sonda result res_8KcW --group 2
 sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
+sonda handshake tls www.example.com
+sonda handshake ssh git.example.com -p 2222
 ```
 
 - Config: `SONDA_URL` and `SONDA_TOKEN`, or `~/.config/sonda/config.yaml` written by `sonda auth login` with mode 0600; a wider mode is reported, and in a terminal Sonda offers to fix it.
@@ -1245,7 +1299,8 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
   covers; a cell no service of the project configures cannot be selected. Wildcard rows
   (`project / *`, `* / environment`, `* / *`) and a `*` capability column can always be
   selected; the edit page lists what each saved wildcard grant covers today. `data` has its own
-  matrix of service environments with a data binding. A new or rotated token is shown once; only its SHA-256 is stored.
+  matrix of service environments with a data binding. `handshake` is one checkbox of its own,
+  "Public hosts". A new or rotated token is shown once; only its SHA-256 is stored.
 - **Services**: the configured projects, services, environments and capabilities with the
   source and scope each reads, how many identities hold a grant there, and the sources with
   type, scheme and host, auth type and header names. Credentials, header values, URL paths and
@@ -1404,6 +1459,13 @@ Rules:
   download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
   environment variables, which often hold credentials, and IAM cannot exclude them; Sonda drops
   them in the connector (section 4, Resources specifics), so the role is trusted with them.
+- **Handshake reads** make Sonda open connections to hosts an agent names. They reach only
+  public addresses that are not a source of this Sonda, on 443 or 8443 for TLS and any port for
+  SSH, and read only what any client on the internet gets before authenticating. Sonda holds no
+  key for them and returns public data only, never certificate or key bytes. What a firewall
+  opens to Sonda's egress address alone is visible to a granted identity. Refusing the addresses
+  of the sources also refuses other hosts that share such an address, e.g. sites on the same
+  CDN address as a source's API.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,
   `ssm:GetParameter*`, `kms:Decrypt` and `s3:GetObject` to Sonda's role, so a later broad grant
   cannot open them. An explicit Deny wins over every Allow: if Sonda reads log groups encrypted
