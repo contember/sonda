@@ -132,13 +132,16 @@ func (f *fakeResources) DescribeCacheEngineVersions(context.Context, *elasticach
 	return &elasticache.DescribeCacheEngineVersionsOutput{}, nil
 }
 
-// DescribeUpdateActions pages by MaxRecords and Marker and rejects a page size outside 1-50,
-// as ElastiCache does.
+// DescribeUpdateActions pages by MaxRecords and Marker, rejects a page size outside 1-50 and
+// a status filter without a service update name, as ElastiCache does.
 func (f *fakeResources) DescribeUpdateActions(_ context.Context, in *elasticache.DescribeUpdateActionsInput, _ ...func(*elasticache.Options)) (*elasticache.DescribeUpdateActionsOutput, error) {
 	f.updateInputs = append(f.updateInputs, in)
 	size := int(sdkaws.ToInt32(in.MaxRecords))
 	if in.MaxRecords == nil || size < 1 || size > 50 {
 		return nil, &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "Invalid value for max records. Must be between 1 and 50"}
+	}
+	if len(in.UpdateActionStatus) > 0 && in.ServiceUpdateName == nil {
+		return nil, &smithy.GenericAPIError{Code: "InvalidParameterCombination", Message: "Update action status needs to be provided together with service update name."}
 	}
 	start := 0
 	if in.Marker != nil {
@@ -410,11 +413,11 @@ func TestRDSSnapshotsScope(t *testing.T) {
 
 func TestCacheUpdateActionsScope(t *testing.T) {
 	cfg, scope := resourceScope(t)
-	own := &fakeResources{updateActions: []ectypes.UpdateAction{{ReplicationGroupId: sdkaws.String("shop-cache")}}}
+	own := &fakeResources{updateActions: []ectypes.UpdateAction{{ReplicationGroupId: sdkaws.String("shop-cache"), UpdateActionStatus: ectypes.UpdateActionStatusNotApplied}}}
 	if actions, truncated, err := resourceClient(cfg, own).CacheUpdateActions(context.Background(), scope, "shop-cache"); err != nil || len(actions) != 1 || truncated {
 		t.Errorf("actions = %v, truncated = %v, err = %v", actions, truncated, err)
 	}
-	foreign := &fakeResources{updateActions: []ectypes.UpdateAction{{ReplicationGroupId: sdkaws.String("other")}}}
+	foreign := &fakeResources{updateActions: []ectypes.UpdateAction{{ReplicationGroupId: sdkaws.String("other"), UpdateActionStatus: ectypes.UpdateActionStatusComplete}}}
 	_, _, err := resourceClient(cfg, foreign).CacheUpdateActions(context.Background(), scope, "shop-cache")
 	wantCode(t, "update of another group", err, api.CodeInternal)
 	_, _, err = resourceClient(cfg, own).CacheUpdateActions(context.Background(), scope, "other")
@@ -425,23 +428,33 @@ func TestCacheUpdateActionsScope(t *testing.T) {
 	}
 }
 
-func TestCacheUpdateActionsPagesWithinTheAcceptedSize(t *testing.T) {
+func TestCacheUpdateActionsPagesAndKeepsOpenOnes(t *testing.T) {
 	cfg, scope := resourceScope(t)
 	fake := &fakeResources{}
+	var wantNames []string
 	for i := range 2*updateActionsPage + 1 {
+		status := ectypes.UpdateActionStatusNotApplied
+		if i%3 == 0 {
+			status = ectypes.UpdateActionStatusComplete
+		} else {
+			wantNames = append(wantNames, strconv.Itoa(i))
+		}
 		fake.updateActions = append(fake.updateActions, ectypes.UpdateAction{
 			ReplicationGroupId: sdkaws.String("shop-cache"),
 			ServiceUpdateName:  sdkaws.String(strconv.Itoa(i)),
+			UpdateActionStatus: status,
 		})
 	}
 	actions, truncated, err := resourceClient(cfg, fake).CacheUpdateActions(context.Background(), scope, "shop-cache")
-	if err != nil || len(actions) != len(fake.updateActions) || truncated {
+	if err != nil || truncated {
 		t.Fatalf("actions = %d, truncated = %v, err = %v", len(actions), truncated, err)
 	}
-	for i, action := range actions {
-		if got := sdkaws.ToString(action.ServiceUpdateName); got != strconv.Itoa(i) {
-			t.Fatalf("action %d = %s, want %d", i, got, i)
-		}
+	var names []string
+	for _, action := range actions {
+		names = append(names, sdkaws.ToString(action.ServiceUpdateName))
+	}
+	if !slices.Equal(names, wantNames) {
+		t.Errorf("actions = %v, want %v", names, wantNames)
 	}
 	wantMarkers := []string{"", "50", "100"}
 	if len(fake.updateInputs) != len(wantMarkers) {
@@ -451,8 +464,8 @@ func TestCacheUpdateActionsPagesWithinTheAcceptedSize(t *testing.T) {
 		if got := sdkaws.ToString(in.Marker); got != wantMarkers[i] {
 			t.Errorf("call %d marker = %q, want %q", i, got, wantMarkers[i])
 		}
-		if !slices.Equal(in.ReplicationGroupIds, []string{"shop-cache"}) || !slices.Equal(in.UpdateActionStatus, openUpdateStatuses) {
-			t.Errorf("call %d groups = %v, statuses = %v", i, in.ReplicationGroupIds, in.UpdateActionStatus)
+		if !slices.Equal(in.ReplicationGroupIds, []string{"shop-cache"}) {
+			t.Errorf("call %d groups = %v", i, in.ReplicationGroupIds)
 		}
 	}
 }
