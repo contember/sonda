@@ -22,11 +22,12 @@ const (
 	maxKexInit         = 35000
 	msgKexInit         = 20
 	maxPreVersionLines = 20
-	maxHostKeys        = 5
+	// maxHostKeys keeps a request at five connections, the KEXINIT read included.
+	maxHostKeys = 4
 )
 
-// hostKeyTypes are read in this order, one connection each. RSA is read once, with the strongest
-// RSA algorithm the server offers.
+// hostKeyTypes are read in this order, one connection each, the first maxHostKeys the server
+// offers. RSA is read once, with the strongest RSA algorithm the server offers.
 var hostKeyTypes = [][]string{
 	{ssh.KeyAlgoED25519},
 	{ssh.KeyAlgoECDSA256},
@@ -104,24 +105,27 @@ func (p *Prober) readKexInit(ctx context.Context, addr netip.Addr, port int) (ba
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
+	timeout := func() error {
+		return timedOut("SSH handshake with %s port %d timed out", addr, port)
+	}
 	fail := func(format string, args ...any) error {
-		if ctx.Err() != nil {
-			return timedOut("SSH handshake with %s port %d timed out", addr, port)
+		if isTimeout(ctx, nil) {
+			return timeout()
 		}
 		return failed(api.ReasonHandshakeFailed, "SSH handshake with %s port %d failed: "+format, append([]any{addr, port}, args...)...)
 	}
 	// A server may wait for the client's version before it sends its KEXINIT.
 	if _, err := conn.Write([]byte(clientVersion + "\r\n")); err != nil {
-		return "", nil, nil, classifyIO(ctx, err, fail)
+		return "", nil, nil, classifyIO(ctx, err, fail, timeout)
 	}
 	r := bufio.NewReader(conn)
 	banner, err = readVersion(r)
 	if err != nil {
-		return "", nil, nil, classifyIO(ctx, err, fail)
+		return "", nil, nil, classifyIO(ctx, err, fail, timeout)
 	}
 	payload, err := readPacket(r)
 	if err != nil {
-		return "", nil, nil, classifyIO(ctx, err, fail)
+		return "", nil, nil, classifyIO(ctx, err, fail, timeout)
 	}
 	kex, hostKeyAlgorithms, err = parseKexInit(payload)
 	if err != nil {
@@ -130,9 +134,9 @@ func (p *Prober) readKexInit(ctx context.Context, addr netip.Addr, port int) (ba
 	return banner, kex, hostKeyAlgorithms, nil
 }
 
-func classifyIO(ctx context.Context, err error, fail func(string, ...any) error) error {
+func classifyIO(ctx context.Context, err error, fail func(string, ...any) error, timeout func() error) error {
 	if isTimeout(ctx, err) {
-		return fail("timed out")
+		return timeout()
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return fail("connection closed")

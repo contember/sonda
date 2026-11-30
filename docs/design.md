@@ -1213,9 +1213,11 @@ the `handshake` grant gets `not_found`, as for an unknown service.
 
 - **Address.** The host is resolved once. Every resolved address must be public: not
   loopback, private, link-local, shared (`100.64.0.0/10`), unique-local, multicast,
-  unspecified, reserved, or an IPv6 form embedding IPv4 (mapped, NAT64, 6to4); one such
-  address refuses the host with `not_public`. So does a host that names a configured source of
-  this Sonda or resolves to an address of one (the source hosts are resolved on each request).
+  unspecified, reserved, IPv6 outside `2000::/3`, IPv6 documentation, or an IPv6 form
+  embedding IPv4 (mapped, translated, NAT64, Teredo, 6to4); one such address refuses the host
+  with `not_public`. So does a host that names a configured source of
+  this Sonda or resolves to an address of one (the source hosts are resolved on each request; a
+  source host that does not resolve is matched by name only).
   Sonda dials the vetted address (IPv4 first), never the name again, so a second DNS answer
   cannot redirect it. Tests inject the resolver and the dialer; the server has no option that
   allows another address.
@@ -1230,8 +1232,8 @@ the `handshake` grant gets `not_found`, as for an unknown service.
   exchange, RSA keys under 1024 bits, TLS below 1.2.
 - **SSH.** One connection reads the server's version line and its first, unencrypted
   `SSH_MSG_KEXINIT` (at most 35000 bytes) after sending Sonda's version `SSH-2.0-sonda`; Sonda
-  sends no KEXINIT of its own. Then one connection per host key type the server offers, at most
-  five: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, RSA once with the
+  sends no KEXINIT of its own. Then one connection per host key type the server offers, the
+  first four in this order, so a request opens at most five connections: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, RSA once with the
   strongest of `rsa-sha2-512`, `rsa-sha2-256`, `ssh-rsa`, and `ssh-dss`. Each handshake offers
   only that host key algorithm, also old key exchanges and ciphers, and is aborted in the host
   key callback, before any user name or authentication is sent. A key that cannot be read is

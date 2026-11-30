@@ -174,7 +174,8 @@ func validLabel(label string) bool {
 }
 
 // nonPublic lists ranges outside the ones netip classifies that must not be reached: shared
-// address space, special-purpose and reserved IPv4, and IPv6 forms that embed an IPv4 address.
+// address space, special-purpose and reserved IPv4, IPv6 forms that embed an IPv4 address
+// (NAT64, Teredo, 6to4) and IPv6 documentation.
 var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -185,15 +186,23 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("fec0::/10"),
 }
+
+// globalIPv6 is the only IPv6 range allocated for global unicast.
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
 
 // Public reports whether the address is a public unicast address. IPv4-mapped IPv6 addresses
 // are judged by their IPv4 address.
 func Public(addr netip.Addr) bool {
 	a := addr.Unmap()
 	if !a.IsValid() || a.Zone() != "" || !a.IsGlobalUnicast() || a.IsPrivate() {
+		return false
+	}
+	if a.Is6() && !globalIPv6.Contains(a) {
 		return false
 	}
 	for _, prefix := range nonPublic {
@@ -290,12 +299,17 @@ func (p *Prober) connect(ctx context.Context, addr netip.Addr, port int) (net.Co
 	return conn, nil
 }
 
+// isTimeout also counts an error at the context's deadline: the connection's deadline is the
+// same instant and may fire before the context reports it.
 func isTimeout(ctx context.Context, err error) bool {
-	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+	if ctx.Err() != nil || err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)) {
+		return true
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 		return true
 	}
 	var netErr net.Error
-	return errors.As(err, &netErr) && netErr.Timeout()
+	return err != nil && errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func notPublic(format string, args ...any) error {

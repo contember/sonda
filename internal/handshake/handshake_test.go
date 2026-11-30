@@ -500,8 +500,36 @@ func TestSSHBannerAndKexInitAreBounded(t *testing.T) {
 	wantReason(t, err, api.CodeUpstreamError, api.ReasonHandshakeFailed)
 }
 
+func TestSSHSilentServerTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	silent := listen(t, func(conn net.Conn) {
+		<-release
+		conn.Close()
+	})
+	// The read deadline and the context's deadline are the same instant; run it often enough
+	// that both orders occur.
+	for range 20 {
+		p, _ := newProber(t, silent, nil)
+		p.sshConnTimeout = 20 * time.Millisecond
+		_, err := p.SSH(context.Background(), Target{Host: "www.example.com", Port: 22})
+		wantReason(t, err, api.CodeTimeout, api.ReasonTimeout)
+	}
+}
+
+func TestSSHReadsAtMostFourHostKeys(t *testing.T) {
+	offered := []string{"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa", "rsa-sha2-256", "ssh-dss"}
+	want := []string{"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"}
+	if got := chooseHostKeyAlgorithms(offered); !slices.Equal(got, want) {
+		t.Errorf("chose %v, want %v", got, want)
+	}
+	if got := chooseHostKeyAlgorithms([]string{"ssh-rsa", "rsa-sha2-256", "ssh-dss"}); !slices.Equal(got, []string{"rsa-sha2-256", "ssh-dss"}) {
+		t.Errorf("chose %v", got)
+	}
+}
+
 func TestRefusesAddressesThatAreNotPublic(t *testing.T) {
-	for _, raw := range []string{"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fd00::1", "fe80::1", "ff02::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1"} {
+	for _, raw := range []string{"::ffff:0:7f00:1", "2001::a00:1", "2001:db8::1", "4000::1", "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fd00::1", "fe80::1", "ff02::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1"} {
 		addr := netip.MustParseAddr(raw)
 		if Public(addr) {
 			t.Errorf("%s counts as public", raw)
