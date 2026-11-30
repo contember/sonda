@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"errors"
+	"slices"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache"
@@ -127,7 +128,6 @@ func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceSco
 	for {
 		out, err := c.cache.DescribeUpdateActions(ctx, &elasticache.DescribeUpdateActionsInput{
 			ReplicationGroupIds: []string{group},
-			UpdateActionStatus:  openUpdateStatuses,
 			MaxRecords:          sdkaws.Int32(updateActionsPage),
 			Marker:              marker,
 		})
@@ -138,8 +138,12 @@ func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceSco
 			if sdkaws.ToString(action.ReplicationGroupId) != group {
 				return nil, false, c.outsideScope()
 			}
+			// The API filters by status only together with a service update name, so the
+			// open ones are picked here.
+			if slices.Contains(openUpdateStatuses, action.UpdateActionStatus) {
+				actions = append(actions, action)
+			}
 		}
-		actions = append(actions, out.UpdateActions...)
 		if len(actions) >= maxResourceEvents {
 			return actions[:maxResourceEvents], len(actions) > maxResourceEvents || out.Marker != nil, nil
 		}
