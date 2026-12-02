@@ -932,6 +932,8 @@ type MaintenanceItem struct {
 	CurrentApplyDate *time.Time `json:"currentApplyDate,omitempty"`
 	// ApplyBy is the date by which ElastiCache recommends applying the update.
 	ApplyBy *time.Time `json:"applyBy,omitempty"`
+	// AvailableAt is when the ElastiCache update became available to this resource.
+	AvailableAt *time.Time `json:"availableAt,omitempty"`
 }
 
 type DatabaseSnapshot struct {

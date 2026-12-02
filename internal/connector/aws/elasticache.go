@@ -116,7 +116,7 @@ func (c *Client) CacheEngineVersions(ctx context.Context, engine string) ([]stri
 }
 
 // CacheUpdateActions returns up to maxResourceEvents service updates of a bound replication
-// group that are not complete, and reports whether more exist.
+// group that are not complete and can still be applied, and reports whether more exist.
 func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceScope, group string) ([]ectypes.UpdateAction, bool, error) {
 	if !scope.HasElastiCache(group) {
 		return nil, false, c.outsideScope()
@@ -139,8 +139,9 @@ func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceSco
 				return nil, false, c.outsideScope()
 			}
 			// The API filters by status only together with a service update name, so the
-			// open ones are picked here.
-			if slices.Contains(openUpdateStatuses, action.UpdateActionStatus) {
+			// open ones are picked here. An expired or cancelled service update stays
+			// not-applied forever but can no longer be applied.
+			if slices.Contains(openUpdateStatuses, action.UpdateActionStatus) && action.ServiceUpdateStatus == ectypes.ServiceUpdateStatusAvailable {
 				actions = append(actions, action)
 			}
 		}

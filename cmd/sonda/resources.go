@@ -115,7 +115,7 @@ func writeMaintenance(w io.Writer, indent string, items []api.MaintenanceItem) {
 		for _, p := range []struct {
 			name string
 			at   *time.Time
-		}{{"auto after", m.AutoAppliedAfter}, {"forced", m.ForcedApplyDate}, {"applies", m.CurrentApplyDate}, {"apply by", m.ApplyBy}} {
+		}{{"auto after", m.AutoAppliedAfter}, {"forced", m.ForcedApplyDate}, {"applies", m.CurrentApplyDate}, {"apply by", m.ApplyBy}, {"available", m.AvailableAt}} {
 			if p.at != nil {
 				parts = append(parts, p.name+" "+formatDate(p.at))
 			}

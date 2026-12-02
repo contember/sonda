@@ -413,7 +413,7 @@ func TestRDSSnapshotsScope(t *testing.T) {
 
 func TestCacheUpdateActionsScope(t *testing.T) {
 	cfg, scope := resourceScope(t)
-	own := &fakeResources{updateActions: []ectypes.UpdateAction{{ReplicationGroupId: sdkaws.String("shop-cache"), UpdateActionStatus: ectypes.UpdateActionStatusNotApplied}}}
+	own := &fakeResources{updateActions: []ectypes.UpdateAction{{ReplicationGroupId: sdkaws.String("shop-cache"), UpdateActionStatus: ectypes.UpdateActionStatusNotApplied, ServiceUpdateStatus: ectypes.ServiceUpdateStatusAvailable}}}
 	if actions, truncated, err := resourceClient(cfg, own).CacheUpdateActions(context.Background(), scope, "shop-cache"); err != nil || len(actions) != 1 || truncated {
 		t.Errorf("actions = %v, truncated = %v, err = %v", actions, truncated, err)
 	}
@@ -434,15 +434,21 @@ func TestCacheUpdateActionsPagesAndKeepsOpenOnes(t *testing.T) {
 	var wantNames []string
 	for i := range 2*updateActionsPage + 1 {
 		status := ectypes.UpdateActionStatusNotApplied
-		if i%3 == 0 {
+		// A not-applied action of an expired service update can no longer be applied.
+		update := ectypes.ServiceUpdateStatusAvailable
+		switch {
+		case i%3 == 0:
 			status = ectypes.UpdateActionStatusComplete
-		} else {
+		case i%5 == 0:
+			update = ectypes.ServiceUpdateStatusExpired
+		default:
 			wantNames = append(wantNames, strconv.Itoa(i))
 		}
 		fake.updateActions = append(fake.updateActions, ectypes.UpdateAction{
-			ReplicationGroupId: sdkaws.String("shop-cache"),
-			ServiceUpdateName:  sdkaws.String(strconv.Itoa(i)),
-			UpdateActionStatus: status,
+			ReplicationGroupId:  sdkaws.String("shop-cache"),
+			ServiceUpdateName:   sdkaws.String(strconv.Itoa(i)),
+			UpdateActionStatus:  status,
+			ServiceUpdateStatus: update,
 		})
 	}
 	actions, truncated, err := resourceClient(cfg, fake).CacheUpdateActions(context.Background(), scope, "shop-cache")
