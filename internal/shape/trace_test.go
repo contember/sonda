@@ -149,7 +149,7 @@ func fullSpan(id, parent, service string) telemetry.Span {
 		Duration:      1500 * time.Microsecond,
 		Status:        telemetry.StatusError,
 		StatusMessage: "failed for cust-7 " + strings.Repeat("y", 600),
-		Attributes:    map[string]string{"http.url": "https://u:pw@example.com/x", "customer": "cust-7", "body": strings.Repeat("x", 600)},
+		Attributes:    map[string]string{"http.url": "https://u:pw@example.com/x", "customer": "cust-7", "body": strings.Repeat("x", 600), "auth.api_key": "abc123", "cust-1": "kept"},
 		Events: []telemetry.SpanEvent{
 			{Time: traceBase, Name: "retry cust-3", Attributes: map[string]string{"message": "token=abc123 for cust-9"}},
 		},
@@ -181,6 +181,9 @@ func TestTraceGrantedAndStubSpans(t *testing.T) {
 					"http.url": "https://[REDACTED]@example.com/x",
 					"customer": "[REDACTED]",
 					"body":     strings.Repeat("x", 500) + "…",
+					// A secret named only by its key is redacted; a key a rule rewrites leaves the value to the value rules.
+					"auth.api_key": "[REDACTED]",
+					"cust-1":       "kept",
 				},
 				Events: []api.SpanEvent{
 					{Time: traceBase, Name: "retry [REDACTED]", Attributes: map[string]string{"message": "token=[REDACTED] for [REDACTED]"}},

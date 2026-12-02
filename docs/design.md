@@ -840,7 +840,11 @@ drop the scope. Matchers combine with AND, so:
   ]}
   ```
 
-  The group is omitted when the agent gave no filters. `needle`, calculations, group-bys,
+  The group is omitted when the agent gave no filters. With `view: traces` the server also
+  adds `{"key": "$metadata.spanName", "operation": "exists", "type": "string"}` after the
+  script filter: a script's invocation log event carries the trace ID, but Cloudflare lists
+  only services with spans in a trace, so a trace matched through a log event alone would fail
+  the post-check. A traces query therefore matches only span events. `needle`, calculations, group-bys,
   havings and the order pass through. `parameters` is always sent, `queryId` is a random
   `sonda-…` ID, `datasets` is never sent, and the timeframe comes from the range. Every query
   is sent with `dry: true`, so it is not saved in the account's query history.
@@ -1133,6 +1137,10 @@ OTel `service.name` for Tempo, the script name for Cloudflare and the project sl
   response `truncated` when more matched. Matched spans are of the scoped service; Tempo
   reports no service per matched span, and every filter is scoped. Cloudflare returns no
   matched spans, and names the root service only when the trace involves one service.
+- Cloudflare span attributes are the `$metadata` and `$workers` fields the span fields do not
+  carry, plus the scalars of the event's `source` object (`db.query.text`, `faas.*`),
+  flattened under their Cloudflare filter keys, at most 128 per span. `source` keys starting
+  with `$` are skipped.
 - **Visibility.** `authz.TraceVisibility` decides which backend service names an identity sees
   in full: the names of trace bindings on the same source, in every service and environment the
   identity has a `traces` grant for. A span of any other service becomes a stub: span and
@@ -1156,7 +1164,9 @@ OTel `service.name` for Tempo, the script name for Cloudflare and the project sl
   children are ordered by start time. A trace response holds at most 300 spans and is marked
   `truncated` beyond that.
 - Span names, root names, status messages, event names, and attribute and event attribute
-  values of visible spans are redacted. Attribute values are cut to 500 characters.
+  values of visible spans are redacted. An attribute value is redacted as `key=value`, so a
+  rule that needs the key name (`api_key=…`) applies. Attribute values are cut to 500
+  characters.
 - `meta.untrusted` lists service names, span names, status messages, attributes and events.
 
 ## 9. HTTP API

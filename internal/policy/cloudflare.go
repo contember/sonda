@@ -224,6 +224,9 @@ func ScopeCloudflareQuery(scope authz.CloudflareScope, text string, allowedViews
 	if in.View == CloudflareViewCalculations {
 		parameters.GroupBys = withServiceGroup(in.GroupBys)
 	}
+	if in.View == CloudflareViewTraces {
+		parameters = spansOnly(parameters)
+	}
 	parameters.Havings = in.Havings
 	parameters.OrderBy = in.OrderBy
 	return CloudflareQuery{view: in.View, limit: in.Limit, parameters: parameters}, nil
@@ -388,7 +391,18 @@ func CloudflareTraceSearch(scope authz.CloudflareScope, f TraceFilter, limit int
 		filters = append(filters, cloudflareFilter{Key: "$metadata.spanName", Operation: "includes", Type: "string", Value: textValue(f.Name)})
 	}
 	filters = append(filters, whereFilters(f.Where)...)
-	return CloudflareQuery{view: CloudflareViewTraces, limit: min(limit, cloudflareMaxLimit), parameters: scopedParameters(scope, "and", filters)}, nil
+	return CloudflareQuery{view: CloudflareViewTraces, limit: min(limit, cloudflareMaxLimit), parameters: spansOnly(scopedParameters(scope, "and", filters))}, nil
+}
+
+// spanFilter matches span events. The invocation log event of a script carries the trace ID
+// too, but Cloudflare lists only services with spans in a trace's services.
+var spanFilter = cloudflareFilter{Key: "$metadata.spanName", Operation: "exists", Type: "string"}
+
+// spansOnly limits scoped parameters to spans of the scoped script, so each trace a traces
+// query returns lists the script among its services.
+func spansOnly(parameters cloudflareParameters) cloudflareParameters {
+	parameters.Filters = slices.Insert(slices.Clone(parameters.Filters), 1, spanFilter)
+	return parameters
 }
 
 func milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
@@ -415,7 +429,7 @@ func CloudflareTraceByID(_ authz.CloudflareScope, id string) CloudflareQuery {
 			FilterCombination: "and",
 			Filters: []cloudflareFilter{
 				{Key: "$metadata.traceId", Operation: "eq", Type: "string", Value: textValue(id)},
-				{Key: "$metadata.spanName", Operation: "exists", Type: "string"},
+				spanFilter,
 			},
 		},
 	}
