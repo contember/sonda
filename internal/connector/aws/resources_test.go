@@ -470,6 +470,9 @@ func TestCacheUpdateActionsPagesAndKeepsOpenOnes(t *testing.T) {
 		if got := sdkaws.ToString(in.Marker); got != wantMarkers[i] {
 			t.Errorf("call %d marker = %q, want %q", i, got, wantMarkers[i])
 		}
+		if !slices.Equal(in.ServiceUpdateStatus, []ectypes.ServiceUpdateStatus{ectypes.ServiceUpdateStatusAvailable}) {
+			t.Errorf("call %d service update status = %v", i, in.ServiceUpdateStatus)
+		}
 		if !slices.Equal(in.ReplicationGroupIds, []string{"shop-cache"}) {
 			t.Errorf("call %d groups = %v", i, in.ReplicationGroupIds)
 		}

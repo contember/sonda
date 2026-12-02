@@ -128,6 +128,9 @@ func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceSco
 	for {
 		out, err := c.cache.DescribeUpdateActions(ctx, &elasticache.DescribeUpdateActionsInput{
 			ReplicationGroupIds: []string{group},
+			// An expired or cancelled service update stays not-applied forever but can no
+			// longer be applied.
+			ServiceUpdateStatus: []ectypes.ServiceUpdateStatus{ectypes.ServiceUpdateStatusAvailable},
 			MaxRecords:          sdkaws.Int32(updateActionsPage),
 			Marker:              marker,
 		})
@@ -138,9 +141,9 @@ func (c *Client) CacheUpdateActions(ctx context.Context, scope authz.ResourceSco
 			if sdkaws.ToString(action.ReplicationGroupId) != group {
 				return nil, false, c.outsideScope()
 			}
-			// The API filters by status only together with a service update name, so the
-			// open ones are picked here. An expired or cancelled service update stays
-			// not-applied forever but can no longer be applied.
+			// The API filters by update action status only together with a service update
+			// name, so the open ones are picked here; the service update status is checked
+			// again in case the filter is not applied.
 			if slices.Contains(openUpdateStatuses, action.UpdateActionStatus) && action.ServiceUpdateStatus == ectypes.ServiceUpdateStatusAvailable {
 				actions = append(actions, action)
 			}
