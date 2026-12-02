@@ -631,7 +631,9 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - ElastiCache: the replication group carries no engine version or maintenance window, so Sonda
   describes its first member cluster. Newer versions are the exact versions of the catalog
   above the current one (placeholders such as `6.x` are skipped). Pending updates are the
-  service update actions that are not complete.
+  service update actions that are not complete and whose service update is still `available`
+  (an expired or cancelled one stays `not-applied` but cannot be applied), each with the date
+  it became available to the group.
 - Certificates: `DescribeCertificate` only, never `GetCertificate` or `ExportCertificate`.
   `daysLeft` counts whole days to `notAfter` from the server's clock.
 - Lambda: `GetFunctionConfiguration`, never `GetFunction`, whose response holds a presigned

@@ -527,6 +527,7 @@ func (b *resourceRead) cache(ctx context.Context, id string) (api.Cache, error) 
 			Status:      string(a.UpdateActionStatus),
 			Severity:    string(a.ServiceUpdateSeverity),
 			ApplyBy:     a.ServiceUpdateRecommendedApplyByDate,
+			AvailableAt: a.UpdateActionAvailableDate,
 		})
 	}
 	return cache, nil

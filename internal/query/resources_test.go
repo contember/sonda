@@ -145,7 +145,7 @@ func (f fakeResourceReader) CacheEngineVersions(context.Context, string) ([]stri
 }
 
 func (f fakeResourceReader) CacheUpdateActions(context.Context, authz.ResourceScope, string) ([]ectypes.UpdateAction, bool, error) {
-	return []ectypes.UpdateAction{{ServiceUpdateName: sdkaws.String("elc-2026-001"), ServiceUpdateSeverity: ectypes.ServiceUpdateSeverityImportant, UpdateActionStatus: ectypes.UpdateActionStatusNotApplied}}, false, nil
+	return []ectypes.UpdateAction{{ServiceUpdateName: sdkaws.String("elc-2026-001"), ServiceUpdateSeverity: ectypes.ServiceUpdateSeverityImportant, UpdateActionStatus: ectypes.UpdateActionStatusNotApplied, UpdateActionAvailableDate: at(-24 * 30)}}, false, nil
 }
 
 func (f fakeResourceReader) Certificate(_ context.Context, _ authz.ResourceScope, arn string) (acmtypes.CertificateDetail, error) {
@@ -256,7 +256,7 @@ func TestResourcesOtherKinds(t *testing.T) {
 	if cache.EngineVersion != "7.2.4" || !slices.Equal(cache.NewerVersions, []string{"8.1", "8.0"}) || cache.Members != 2 || !cache.MultiAZ {
 		t.Errorf("cache = %+v", cache)
 	}
-	if len(cache.PendingUpdates) != 1 || cache.PendingUpdates[0].Severity != "important" {
+	if len(cache.PendingUpdates) != 1 || cache.PendingUpdates[0].Severity != "important" || !cache.PendingUpdates[0].AvailableAt.Equal(*at(-24 * 30)) {
 		t.Errorf("pending updates = %+v", cache.PendingUpdates)
 	}
 	cert := data.Certificates[0]
