@@ -44,6 +44,7 @@ projects:
 
 const (
 	scopeLeaf      = `{"key":"$metadata.service","operation":"eq","type":"string","value":"api-worker"}`
+	spanLeaf       = `{"key":"$metadata.spanName","operation":"exists","type":"string"}`
 	serviceGroupBy = `{"type":"string","value":"$metadata.service"}`
 )
 
@@ -192,6 +193,20 @@ func TestScopeCloudflareQueryDefaultsToFirstView(t *testing.T) {
 	}
 }
 
+// A script's invocation log event carries the trace ID, but a trace lists only services with
+// spans, so a traces query must match spans of the script, also when the user's filters do not.
+func TestScopeCloudflareQueryTracesMatchSpans(t *testing.T) {
+	q, err := ScopeCloudflareQuery(cloudflareScope(t), `{"view":"traces","filters":[{"key":"$metadata.error","operation":"exists","type":"string"}]}`, CloudflareViewTraces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"view":"traces","parameters":{"filterCombination":"and","filters":[` + scopeLeaf + `,` + spanLeaf +
+		`,{"kind":"group","filterCombination":"and","filters":[{"key":"$metadata.error","operation":"exists","type":"string"}]}]}}`
+	if q.String() != want {
+		t.Errorf("\n got %s\nwant %s", q.String(), want)
+	}
+}
+
 func TestCloudflareQueryWithLimit(t *testing.T) {
 	scope := cloudflareScope(t)
 	for _, tt := range []struct {
@@ -303,7 +318,7 @@ func TestCloudflareTraceSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"view":"traces","limit":21,"parameters":{"filterCombination":"and","filters":[` + scopeLeaf +
+	want := `{"view":"traces","limit":21,"parameters":{"filterCombination":"and","filters":[` + scopeLeaf + `,` + spanLeaf +
 		`,{"kind":"group","filterCombination":"and","filters":[` +
 		`{"key":"$metadata.duration","operation":"gte","type":"number","value":1.5},` +
 		`{"key":"$metadata.duration","operation":"lte","type":"number","value":2000},` +

@@ -363,10 +363,26 @@ func span(e event) telemetry.Span {
 	return s
 }
 
+// spanSourceFields are the source fields of a span event that the span fields already carry.
+var spanSourceFields = map[string]bool{
+	"traceId": true, "spanId": true, "parentSpanId": true, "name": true,
+	"startTime": true, "endTime": true, "durationMS": true, "service.name": true,
+}
+
 // attributes keeps the scalar fields that the span fields do not already carry, keyed by
 // their Cloudflare filter keys.
 func (e event) attributes() map[string]string {
 	attributes := map[string]string{}
+	// A span event carries its attributes in the source object, e.g. db.query.text.
+	var source map[string]json.RawMessage
+	if json.Unmarshal(e.Source, &source) == nil {
+		for key, value := range source {
+			flatten(attributes, key, value)
+		}
+		for key := range spanSourceFields {
+			delete(attributes, key)
+		}
+	}
 	set := func(key, value string) {
 		if value != "" {
 			attributes[key] = value
@@ -398,6 +414,27 @@ func (e event) attributes() map[string]string {
 		}
 	}
 	return attributes
+}
+
+// flatten adds the scalars of a JSON value under dotted keys, with array items keyed by index.
+func flatten(attributes map[string]string, key string, raw json.RawMessage) {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(raw, &object) == nil && object != nil {
+		for k, v := range object {
+			flatten(attributes, key+"."+k, v)
+		}
+		return
+	}
+	var array []json.RawMessage
+	if json.Unmarshal(raw, &array) == nil && array != nil {
+		for i, v := range array {
+			flatten(attributes, key+"."+strconv.Itoa(i), v)
+		}
+		return
+	}
+	if value := scalarText(raw); value != "" && value != "null" {
+		attributes[key] = value
+	}
 }
 
 // Keys lists the event fields of the scoped script in the range.

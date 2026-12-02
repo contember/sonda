@@ -365,7 +365,7 @@ func TestTraces(t *testing.T) {
 func TestTraceSpans(t *testing.T) {
 	f := &fake{response: success(`{"events":{"events":[
 		{"$metadata":{"id":"1","service":"gateway","traceId":"abc","spanId":"s1","spanName":"fetch","startTime":1700000000000,"duration":20,"trigger":"GET /"},"$workers":{"scriptName":"gateway","eventType":"fetch","outcome":"ok","cpuTimeMs":3},"timestamp":1700000000000},
-		{"$metadata":{"id":"2","service":"api-worker","traceId":"abc","spanId":"s2","parentSpanId":"s1","spanName":"kv_get","startTime":1700000000005,"endTime":1700000000008,"error":"KV timeout"},"timestamp":1700000000005},
+		{"$metadata":{"id":"2","service":"api-worker","traceId":"abc","spanId":"s2","parentSpanId":"s1","spanName":"kv_get","startTime":1700000000005,"endTime":1700000000008,"error":"KV timeout"},"source":{"traceId":"abc","spanId":"s2","name":"kv_get","durationMS":3,"service":{"name":"api-worker"},"db":{"query":{"text":"SELECT 1"},"cached":false,"note":"","none":null},"headers":["a","b"]},"timestamp":1700000000005},
 		{"$metadata":{"id":"3","service":"api-worker","traceId":"abc","spanId":"s2","message":"log inside span"},"timestamp":1700000000006},
 		{"$metadata":{"id":"4","service":"api-worker","traceId":"abc","spanId":"s2","spanName":"kv_get","startTime":1700000000005},"timestamp":1700000000005}
 	]}}`)}
@@ -385,6 +385,11 @@ func TestTraceSpans(t *testing.T) {
 	if child.ParentID != "s1" || child.TraceID != "abc" || child.Status != telemetry.StatusError || child.StatusMessage != "KV timeout" ||
 		child.Duration != 3*time.Millisecond || !child.Start.Equal(time.UnixMilli(1700000000005)) {
 		t.Errorf("child = %+v", child)
+	}
+	// Span attributes come from the source object; fields the span already carries are left out.
+	wantAttributes := map[string]string{"db.query.text": "SELECT 1", "db.cached": "false", "headers.0": "a", "headers.1": "b"}
+	if !reflect.DeepEqual(child.Attributes, wantAttributes) {
+		t.Errorf("child attributes = %v, want %v", child.Attributes, wantAttributes)
 	}
 	wantFilters := `"filters":[{"key":"$metadata.traceId","operation":"eq","type":"string","value":"abc"},{"key":"$metadata.spanName","operation":"exists","type":"string"}]`
 	if !strings.Contains(f.requests[0].body, wantFilters) {
