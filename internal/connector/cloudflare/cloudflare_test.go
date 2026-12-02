@@ -365,7 +365,7 @@ func TestTraces(t *testing.T) {
 func TestTraceSpans(t *testing.T) {
 	f := &fake{response: success(`{"events":{"events":[
 		{"$metadata":{"id":"1","service":"gateway","traceId":"abc","spanId":"s1","spanName":"fetch","startTime":1700000000000,"duration":20,"trigger":"GET /"},"$workers":{"scriptName":"gateway","eventType":"fetch","outcome":"ok","cpuTimeMs":3},"timestamp":1700000000000},
-		{"$metadata":{"id":"2","service":"api-worker","traceId":"abc","spanId":"s2","parentSpanId":"s1","spanName":"kv_get","startTime":1700000000005,"endTime":1700000000008,"error":"KV timeout"},"source":{"traceId":"abc","spanId":"s2","name":"kv_get","durationMS":3,"service":{"name":"api-worker"},"db":{"query":{"text":"SELECT 1"},"cached":false,"note":"","none":null},"headers":["a","b"]},"timestamp":1700000000005},
+		{"$metadata":{"id":"2","service":"api-worker","traceId":"abc","spanId":"s2","parentSpanId":"s1","spanName":"kv_get","startTime":1700000000005,"endTime":1700000000008,"error":"KV timeout"},"source":{"traceId":"abc","spanId":"s2","name":"kv_get","durationMS":3,"service":{"name":"api-worker"},"db":{"query":{"text":"SELECT 1"},"cached":false,"note":"","none":null},"headers":["a","b"],"$metadata":{"requestId":"spoofed"},"a":{"b":"nested"},"a.b":"dotted"},"timestamp":1700000000005},
 		{"$metadata":{"id":"3","service":"api-worker","traceId":"abc","spanId":"s2","message":"log inside span"},"timestamp":1700000000006},
 		{"$metadata":{"id":"4","service":"api-worker","traceId":"abc","spanId":"s2","spanName":"kv_get","startTime":1700000000005},"timestamp":1700000000005}
 	]}}`)}
@@ -387,13 +387,33 @@ func TestTraceSpans(t *testing.T) {
 		t.Errorf("child = %+v", child)
 	}
 	// Span attributes come from the source object; fields the span already carries are left out.
-	wantAttributes := map[string]string{"db.query.text": "SELECT 1", "db.cached": "false", "headers.0": "a", "headers.1": "b"}
+	// A $ key cannot pose as an event field, and of two equal keys the first in key order wins.
+	wantAttributes := map[string]string{"db.query.text": "SELECT 1", "db.cached": "false", "headers.0": "a", "headers.1": "b", "a.b": "nested"}
 	if !reflect.DeepEqual(child.Attributes, wantAttributes) {
 		t.Errorf("child attributes = %v, want %v", child.Attributes, wantAttributes)
 	}
 	wantFilters := `"filters":[{"key":"$metadata.traceId","operation":"eq","type":"string","value":"abc"},{"key":"$metadata.spanName","operation":"exists","type":"string"}]`
 	if !strings.Contains(f.requests[0].body, wantFilters) {
 		t.Errorf("body = %s", f.requests[0].body)
+	}
+}
+
+func TestTraceSpanAttributeCap(t *testing.T) {
+	items := make([]string, 300)
+	for i := range items {
+		items[i] = strconv.Itoa(i)
+	}
+	f := &fake{response: success(`{"events":{"events":[
+		{"$metadata":{"id":"1","service":"api-worker","traceId":"abc","spanId":"s1","spanName":"fetch","trigger":"GET /"},"source":{"items":[` + strings.Join(items, ",") + `]},"timestamp":1700000000000}
+	]}}`)}
+	client, scope := setup(t, f)
+	spans, err := client.Trace(context.Background(), policy.CloudflareTraceByID(scope, "abc"), testRange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes := spans[0].Attributes
+	if len(attributes) != maxSpanAttributes || attributes["$metadata.trigger"] != "GET /" || attributes["items.0"] != "0" {
+		t.Errorf("%d attributes: %v", len(attributes), attributes)
 	}
 }
 

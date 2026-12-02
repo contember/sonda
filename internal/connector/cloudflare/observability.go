@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -369,20 +371,13 @@ var spanSourceFields = map[string]bool{
 	"startTime": true, "endTime": true, "durationMS": true, "service.name": true,
 }
 
+// maxSpanAttributes caps the attributes of one span, as OpenTelemetry does by default.
+const maxSpanAttributes = 128
+
 // attributes keeps the scalar fields that the span fields do not already carry, keyed by
 // their Cloudflare filter keys.
 func (e event) attributes() map[string]string {
 	attributes := map[string]string{}
-	// A span event carries its attributes in the source object, e.g. db.query.text.
-	var source map[string]json.RawMessage
-	if json.Unmarshal(e.Source, &source) == nil {
-		for key, value := range source {
-			flatten(attributes, key, value)
-		}
-		for key := range spanSourceFields {
-			delete(attributes, key)
-		}
-	}
 	set := func(key, value string) {
 		if value != "" {
 			attributes[key] = value
@@ -413,15 +408,29 @@ func (e event) attributes() map[string]string {
 			set("$workers.scriptVersion.id", w.ScriptVersion.ID)
 		}
 	}
+	// A span event carries its attributes in the source object, e.g. db.query.text. Keys
+	// starting with $ would pose as the event fields above.
+	var source map[string]json.RawMessage
+	if json.Unmarshal(e.Source, &source) == nil {
+		for _, key := range slices.Sorted(maps.Keys(source)) {
+			if !strings.HasPrefix(key, "$") {
+				flatten(attributes, key, source[key])
+			}
+		}
+	}
 	return attributes
 }
 
 // flatten adds the scalars of a JSON value under dotted keys, with array items keyed by index.
+// Keys are visited in order and the first value of a key wins, so the result is deterministic.
 func flatten(attributes map[string]string, key string, raw json.RawMessage) {
+	if len(attributes) >= maxSpanAttributes {
+		return
+	}
 	var object map[string]json.RawMessage
 	if json.Unmarshal(raw, &object) == nil && object != nil {
-		for k, v := range object {
-			flatten(attributes, key+"."+k, v)
+		for _, k := range slices.Sorted(maps.Keys(object)) {
+			flatten(attributes, key+"."+k, object[k])
 		}
 		return
 	}
@@ -432,7 +441,10 @@ func flatten(attributes map[string]string, key string, raw json.RawMessage) {
 		}
 		return
 	}
-	if value := scalarText(raw); value != "" && value != "null" {
+	if _, ok := attributes[key]; ok || spanSourceFields[key] {
+		return
+	}
+	if value := scalarText(raw); value != "" {
 		attributes[key] = value
 	}
 }

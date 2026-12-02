@@ -146,7 +146,8 @@ write the service name, selector, script, log group or namespace yourself.
 - `cloudflare-query` accepts `view`, `filters`, `filterCombination`, `needle`, `calculations`,
   `groupBys`, `havings`, `orderBy` and `limit` (at most 2000). Log views: `events` (default),
   `calculations` (returns series), `invocations`; trace view: `traces`. Filters nest at most 3
-  levels.
+  levels. A `traces` query matches only span events, so a filter on a field that only log events
+  carry finds no traces.
 - `logs-insights` allows only the commands `fields`, `filter`, `filterindex`, `stats`, `sort`,
   `limit`, `parse`, `display`, `dedup`, `pattern`, `diff`, `anomaly`, `unnest`, `where`.
   `SOURCE`, `join`, `appendcols`, `lookup`, `cidrlookup` and `unmask` are rejected anywhere;

@@ -178,9 +178,19 @@ func redactAttributes(attributes map[string]string, redactor *Redactor) map[stri
 	}
 	redacted := make(map[string]string, len(attributes))
 	for key, value := range attributes {
-		redacted[key] = cutAttribute(redactor.Redact(value))
+		redacted[key] = cutAttribute(redactAttribute(key, value, redactor))
 	}
 	return redacted
+}
+
+// redactAttribute redacts the value as if it followed its key, so rules that need the key
+// name, such as api_key=…, apply. A rule that rewrites the key falls back to the value alone.
+func redactAttribute(key, value string, redactor *Redactor) string {
+	prefix := key + "="
+	if result, ok := strings.CutPrefix(redactor.Redact(prefix+value), prefix); ok {
+		return result
+	}
+	return redactor.Redact(value)
 }
 
 func cutAttribute(value string) string {
