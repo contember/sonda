@@ -85,6 +85,9 @@ func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, serv
 	if len(resp.Data.Groups) > maxLogGroups {
 		resp.Data.Groups, resp.Meta.Truncated = resp.Data.Groups[:maxLogGroups], true
 	}
+	if groups, truncated := shape.FitGroups(resp.Data.Groups, s.lineBudget(identity)); truncated {
+		resp.Data.Groups, resp.Meta.Truncated = groups, true
+	}
 	resp.Meta.Sampled = int64(len(sample.Lines)) < found.total
 	resp.Meta.ResultID = resultID
 	resp.Meta.Sources = []api.SourceRef{found.source}

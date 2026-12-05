@@ -244,8 +244,10 @@ The `contember-graphql` dialect is the Contember Content API, read-only:
   CloudWatch query that scans too much data also fails with `limit_exceeded`; narrow the range
   or filter more.
 - `logs search` groups only a sample (`meta.sampled: true`, `sampleRange`); group counts are
-  estimates. `total` is exact for Loki and CloudWatch; Cloudflare samples events, so its
-  `total` is an estimate. Vercel counts up to 10,000; above that `totalLowerBound: true`.
+  estimates. With long lines it returns fewer groups than it found to stay within the response
+  size (`meta.truncated: true`); `sonda result <resultId> --group N` still reads any group.
+  `total` is exact for Loki and CloudWatch; Cloudflare samples events, so its `total` is an
+  estimate. Vercel counts up to 10,000; above that `totalLowerBound: true`.
   On Vercel, `--contains` matches whole words, not substrings.
 - Secrets in lines are redacted as `[REDACTED]` where recognized; redaction is not complete.
 - Exit codes: 1 usage or invalid query, 2 not found or not authenticated, 3 limit or rate
