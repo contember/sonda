@@ -39,36 +39,33 @@ func cut(line string) string {
 	return line[:maxLineLength] + "…"
 }
 
-// FitLines keeps lines from the start until their size reaches budget bytes. It always
+// FitLines keeps lines from the start until their encoded size reaches budget bytes. It always
 // keeps at least one line.
 func FitLines(lines []api.LogLine, budget int) (kept []api.LogLine, truncated bool) {
-	const overhead = 64
-	size := 0
-	for i, line := range lines {
-		size += len(line.Line) + overhead
-		if size > budget && i > 0 {
-			return lines[:i], true
-		}
-	}
-	return lines, false
+	return fitEncoded(lines, budget)
 }
 
-// FitGroups keeps groups from the start until their encoded size reaches budget bytes. Patterns
-// and examples of long lines, JSON lines above all, take up to twice their length once escaped,
-// so the group count alone does not bound the response. It always keeps at least one group.
+// FitGroups keeps groups from the start until their encoded size reaches budget bytes. It always
+// keeps at least one group.
 func FitGroups(groups []api.LogGroup, budget int) (kept []api.LogGroup, truncated bool) {
+	return fitEncoded(groups, budget)
+}
+
+// fitEncoded counts the JSON size, not the text length: escaping can double a JSON log line and
+// turns each & < > into six bytes, so the item count alone does not bound the response.
+func fitEncoded[T any](items []T, budget int) (kept []T, truncated bool) {
 	size := 0
-	for i, group := range groups {
-		encoded, err := json.Marshal(group)
+	for i, item := range items {
+		encoded, err := json.Marshal(item)
 		if err != nil {
-			return groups[:i], true
+			return items[:i], true
 		}
 		size += len(encoded)
 		if size > budget && i > 0 {
-			return groups[:i], true
+			return items[:i], true
 		}
 	}
-	return groups, false
+	return items, false
 }
 
 // Groups clusters sampled lines into patterns with Drain. Assignment maps each line to its
