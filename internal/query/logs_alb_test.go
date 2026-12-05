@@ -203,6 +203,10 @@ func albFixture(t *testing.T) *fakeS3 {
 		albLine(70, 69.9, "0.001", "0.040", "0.001", "200", "200", "198.51.100.9:6001", "api.example.com", "/content/e"))
 	s3.put(t, albDay+albFile+"20261205T2010Z_192.0.2.1_dddd.log.gz",
 		albLine(301, 300, "0.001", "0.010", "0.000", "502", "502", "198.51.100.9:6002", "api.example.com", "/after"))
+	// Neighbouring load balancers whose names extend this one's write to the same folder.
+	neighbour := albLine(15, 14, "0.001", "0.010", "0.000", "200", "200", "198.51.100.9:6009", "api.example.com", "/neighbour")
+	s3.put(t, albDay+strings.Replace(albFile, "app.web-alb.", "app.web-alb2.", 1)+"20261205T2005Z_192.0.2.1_ffff.log.gz", neighbour)
+	s3.put(t, albDay+strings.Replace(albFile, ".50dc6c495c0c9188_", ".50dc6c495c0c91880_", 1)+"20261205T2005Z_192.0.2.1_gggg.log.gz", neighbour)
 	s3.put(t, albDay+albFile+"20261205T2200Z_192.0.2.1_eeee.log.gz",
 		albLine(7200, 7199, "0.001", "0.010", "0.000", "200", "200", "198.51.100.9:6003", "api.example.com", "/later"))
 	return s3

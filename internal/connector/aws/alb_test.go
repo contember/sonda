@@ -32,10 +32,14 @@ func TestParseALBLine(t *testing.T) {
 
 func TestSplitALBRequest(t *testing.T) {
 	for request, want := range map[string][3]string{
-		"GET http://[2001:db8::1]:80/ HTTP/1.1": {"GET", "2001:db8::1", "/"},
-		"GET https://example.com HTTP/1.1":      {"GET", "example.com", "/"},
-		"- http://example.com:80- -":            {"-", "example.com", "/"},
-		"- - -":                                 {"-", "", ""},
+		"GET http://[2001:db8::1]:80/ HTTP/1.1":         {"GET", "2001:db8::1", "/"},
+		"GET https://example.com HTTP/1.1":              {"GET", "example.com", "/"},
+		"- http://example.com:80- -":                    {"-", "example.com", "/"},
+		"- - -":                                         {"-", "", ""},
+		"GET https://example.com?token=x HTTP/1.1":      {"GET", "example.com", "/"},
+		"GET https://example.com:443?t=a:b HTTP/1.1":    {"GET", "example.com", "/"},
+		"GET https://example.com/a/b?c=/d#e HTTP/1.1":   {"GET", "example.com", "/a/b"},
+		"GET https://example.com#frag?token=x HTTP/1.1": {"GET", "example.com", "/"},
 	} {
 		method, host, path := splitALBRequest(request)
 		if got := [3]string{method, host, path}; got != want {

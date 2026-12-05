@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,7 @@ func (r ALBRequest) Line() string {
 		Received     int64      `json:"received"`
 		Sent         int64      `json:"sent"`
 		Client       string     `json:"client"`
+		Target       string     `json:"target"`
 		Type         string     `json:"type"`
 		Method       string     `json:"method"`
 		Host         string     `json:"host"`
@@ -79,6 +81,7 @@ func (r ALBRequest) Line() string {
 		Received:     r.Received,
 		Sent:         r.Sent,
 		Client:       r.Client,
+		Target:       r.Target,
 		Type:         r.Type,
 		Method:       r.Method,
 		Host:         r.Host,
@@ -90,9 +93,12 @@ func (r ALBRequest) Line() string {
 	if r.TargetStatus != 0 {
 		line.TargetStatus = strconv.Itoa(r.TargetStatus)
 	}
-	encoded, err := json.Marshal(line)
-	if err != nil {
+	// Without HTML escaping, so contains "/a&b" matches the path as the agent reads it.
+	var encoded strings.Builder
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(line); err != nil {
 		return ""
 	}
-	return string(encoded)
+	return strings.TrimSuffix(encoded.String(), "\n")
 }

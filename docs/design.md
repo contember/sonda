@@ -909,8 +909,8 @@ drop the scope. Matchers combine with AND, so:
   matches the returned line, never the raw entry, so a count cannot reveal the dropped parts.
   - `requests`: one JSON line per request, newest first: request creation time, request,
     target and response processing time, the delivery delay (time − request creation time −
-    the three processing times), both status codes, bytes, client ip:port, connection type,
-    method, host and path. The query string and the user agent are dropped. For `ws` and `wss`
+    the three processing times), both status codes, bytes, client and target ip:port,
+    connection type, method, host and path. The query string and the user agent are dropped. For `ws` and `wss`
     the load balancer logs the whole connection as one entry, so the delay is its lifetime.
   - `minutes`: series per step (default 1 minute): p50, p90 and p99 of a `measure` (`delay`,
     `total`, `request`, `target`, `response`) in milliseconds, requests and 460s.

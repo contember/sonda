@@ -199,7 +199,11 @@ func (c *Client) readALBFile(ctx context.Context, bucket, key string, r api.Time
 	}
 	scanner := bufio.NewScanner(unzipped)
 	scanner.Buffer(make([]byte, 64*1024), maxALBLine)
-	for scanner.Scan() {
+	for lines := 0; scanner.Scan(); lines++ {
+		// Lines the filter drops never reach the send below, which also watches ctx.
+		if lines%1024 == 0 && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		entry, err := ParseALBLine(scanner.Text())
 		if err != nil {
 			return apierr.Upstream("source %s: access log %s: %v", c.source.Name, key, err)
@@ -311,12 +315,15 @@ func albInt(field string) (int, error) {
 func splitALBRequest(request string) (method, host, path string) {
 	method, rest, _ := strings.Cut(request, " ")
 	rawURL, _, _ := strings.Cut(rest, " ")
+	// Cut first, so no part of the query string reaches the host or the path.
+	rawURL, _, _ = strings.Cut(rawURL, "?")
+	rawURL, _, _ = strings.Cut(rawURL, "#")
 	_, afterScheme, ok := strings.Cut(rawURL, "://")
 	if !ok {
 		return method, "", ""
 	}
 	authority, path, _ := strings.Cut(afterScheme, "/")
-	path, _, _ = strings.Cut("/"+path, "?")
+	path = "/" + path
 	host = authority
 	if i := strings.LastIndexByte(authority, ':'); i >= 0 && !strings.HasSuffix(authority, "]") {
 		host = authority[:i]
