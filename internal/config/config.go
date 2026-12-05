@@ -268,7 +268,9 @@ type MetricBinding struct {
 	// CloudflareResources maps resource names to IDs per kind; kinds without resources are absent.
 	CloudflareResources map[telemetry.CloudflareResource]map[string]string
 	Namespace           string
-	Dimensions          map[string]string
+	// Dimensions maps each dimension to its allowed values; a metric is read once per
+	// combination of them.
+	Dimensions map[string][]string
 }
 
 func (b *MetricBinding) Dialect() api.Dialect {

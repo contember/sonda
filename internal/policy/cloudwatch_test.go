@@ -236,15 +236,15 @@ func TestScopeCloudWatchMetric(t *testing.T) {
 			t.Errorf("%s: %v", tt.in, err)
 			continue
 		}
-		if m.Namespace() != "AWS/RDS" || m.Metric() != "CPUUtilization" || !maps.Equal(m.Dimensions(), tt.want) {
+		if series := m.Series(); m.Namespace() != "AWS/RDS" || m.Metric() != "CPUUtilization" || len(series) != 1 || !maps.Equal(series[0], tt.want) {
 			t.Errorf("%s: got %s", tt.in, m)
 		}
 	}
 
 	m, _ := ScopeCloudWatchMetric(scope, `{"metric":"CPUUtilization","stat":"Average"}`)
-	m.Dimensions()["DBClusterIdentifier"] = "other"
-	if m.Dimensions()["DBClusterIdentifier"] != "engine" {
-		t.Error("Dimensions returned the metric's own map")
+	m.Series()[0]["DBClusterIdentifier"] = "other"
+	if m.Series()[0]["DBClusterIdentifier"] != "engine" {
+		t.Error("Series returned the metric's own map")
 	}
 	if got := m.String(); got != `{"namespace":"AWS/RDS","metric":"CPUUtilization","stat":"Average","dimensions":{"DBClusterIdentifier":"engine"}}` {
 		t.Errorf("String() = %s", got)

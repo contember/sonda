@@ -155,18 +155,18 @@ type rawErrorBinding struct {
 // rawBinding holds the fields of every log, metric and trace binding variant; the source
 // type decides which of them are allowed.
 type rawBinding struct {
-	Source       string            `yaml:"source"`
-	Selector     string            `yaml:"selector"`
-	Script       string            `yaml:"script"`
-	LogGroups    []string          `yaml:"log_groups"`
-	Bucket       string            `yaml:"bucket"`
-	Prefix       string            `yaml:"prefix"`
-	LoadBalancer string            `yaml:"load_balancer"`
-	Namespace    string            `yaml:"namespace"`
-	Dimensions   map[string]string `yaml:"dimensions"`
-	Service      string            `yaml:"service"`
-	Project      string            `yaml:"project"`
-	Environment  string            `yaml:"environment"`
+	Source       string                     `yaml:"source"`
+	Selector     string                     `yaml:"selector"`
+	Script       string                     `yaml:"script"`
+	LogGroups    []string                   `yaml:"log_groups"`
+	Bucket       string                     `yaml:"bucket"`
+	Prefix       string                     `yaml:"prefix"`
+	LoadBalancer string                     `yaml:"load_balancer"`
+	Namespace    string                     `yaml:"namespace"`
+	Dimensions   map[string]dimensionValues `yaml:"dimensions"`
+	Service      string                     `yaml:"service"`
+	Project      string                     `yaml:"project"`
+	Environment  string                     `yaml:"environment"`
 
 	DurableObjectNamespaces map[string]string `yaml:"durable_object_namespaces"`
 	D1Databases             map[string]string `yaml:"d1_databases"`
@@ -716,8 +716,11 @@ func (v *validator) signals(path string, raw map[string]yaml.Node, envs map[stri
 			v.fail("%s.%s: %v", path, name, err)
 			continue
 		}
-		if dialect == api.DialectCloudflareMetric {
+		switch dialect {
+		case api.DialectCloudflareMetric:
 			v.signalResources(path+"."+name, query, envs)
+		case api.DialectCloudWatchMetric:
+			v.signalPerformanceInsights(path+"."+name, query, envs)
 		}
 		signals[name] = Signal{Dialect: dialect, Query: query}
 	}
@@ -739,6 +742,45 @@ func (v *validator) signalResources(path, query string, envs map[string]*Environ
 	for envName, env := range envs {
 		if env.Metrics != nil && len(env.Metrics.CloudflareResources[kind]) == 0 {
 			v.fail("%s: metric %s needs %s in the metrics binding of environment %s", path, q.Metric, kind, envName)
+		}
+	}
+}
+
+// signalPerformanceInsights requires a Performance Insights signal to fit the metrics binding
+// of every environment, so the signal does not fail in some of them only. A db.* or os.* metric
+// with a stat is refused on AWS/RDS, as at query time.
+func (v *validator) signalPerformanceInsights(path, query string, envs map[string]*Environment) {
+	q, err := telemetry.DecodeCloudWatchMetricQuery(query)
+	if err != nil || !telemetry.IsPerformanceInsightsMetric(q.Metric) {
+		return
+	}
+	if !q.PerformanceInsights() {
+		for envName, env := range envs {
+			if env.Metrics != nil && env.Metrics.Namespace == "AWS/RDS" {
+				v.fail("%s: %s is a Performance Insights metric, which takes no stat; environment %s binds AWS/RDS", path, q.Metric, envName)
+			}
+		}
+		return
+	}
+	instance := q.Dimensions["DBInstanceIdentifier"]
+	for name := range q.Dimensions {
+		if name != "DBInstanceIdentifier" {
+			v.fail("%s: a Performance Insights signal takes only the dimension DBInstanceIdentifier", path)
+		}
+	}
+	for envName, env := range envs {
+		m := env.Metrics
+		if m == nil {
+			continue
+		}
+		instances := m.Dimensions["DBInstanceIdentifier"]
+		switch {
+		case m.Namespace != "AWS/RDS" || len(m.Dimensions) != 1 || instances == nil:
+			v.fail("%s: Performance Insights metric %s needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension in environment %s", path, q.Metric, envName)
+		case instance != "" && !slices.Contains(instances, instance):
+			v.fail("%s: DBInstanceIdentifier %q is not bound in environment %s", path, instance, envName)
+		case q.By != "" && instance == "" && len(instances) > 1:
+			v.fail("%s: a grouped Performance Insights signal must name one DBInstanceIdentifier, environment %s binds %d", path, envName, len(instances))
 		}
 	}
 }
@@ -1272,19 +1314,53 @@ func (v *validator) albLogs(path string, raw rawBinding, src *Source) *ALBLogs {
 	}
 }
 
-// maxDimensionFilters is the limit of dimension filters in one ListMetrics call.
-const maxDimensionFilters = 10
+// dimensionValues is one value of a dimension, or a list of them.
+type dimensionValues []string
 
-func (v *validator) dimensions(path string, raw map[string]string) map[string]string {
+func (d *dimensionValues) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		*d = dimensionValues{node.Value}
+		return nil
+	}
+	var values []string
+	if err := node.Decode(&values); err != nil {
+		return errors.New("a dimension value must be a string or a list of strings")
+	}
+	*d = values
+	return nil
+}
+
+const (
+	// maxDimensionFilters is the limit of dimension filters in one ListMetrics call.
+	maxDimensionFilters = 10
+	// maxDimensionSeries bounds the combinations of dimension values a metric is read for.
+	maxDimensionSeries = 20
+)
+
+func (v *validator) dimensions(path string, raw map[string]dimensionValues) map[string][]string {
 	if len(raw) == 0 || len(raw) > maxDimensionFilters {
 		v.fail("%s.dimensions must have 1 to %d entries for aws sources", path, maxDimensionFilters)
 	}
-	for name, value := range raw {
-		if name == "" || value == "" {
+	out := make(map[string][]string, len(raw))
+	combinations := 1
+	for name, values := range raw {
+		if name == "" || len(values) == 0 || slices.Contains(values, "") {
 			v.fail("%s.dimensions: names and values must not be empty", path)
 		}
+		seen := map[string]bool{}
+		for _, value := range values {
+			if seen[value] {
+				v.fail("%s.dimensions.%s: %q is listed twice", path, name, value)
+			}
+			seen[value] = true
+		}
+		combinations *= len(values)
+		out[name] = slices.Clone(values)
 	}
-	return raw
+	if combinations > maxDimensionSeries {
+		v.fail("%s.dimensions allow %d combinations of values, at most %d", path, combinations, maxDimensionSeries)
+	}
+	return out
 }
 
 func (v *validator) sourceRef(path, name string, sources map[string]*Source, want ...SourceType) *Source {

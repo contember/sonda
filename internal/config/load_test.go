@@ -486,8 +486,15 @@ func TestParseBackends(t *testing.T) {
 	if len(db.Logs.LogGroups) != 1 || db.Logs.Dialect() != api.DialectLogsInsights {
 		t.Errorf("aws logs = %+v", db.Logs)
 	}
-	if db.Metrics.Namespace != "AWS/RDS" || db.Metrics.Dimensions["DBClusterIdentifier"] != "engine" || db.Metrics.Dialect() != api.DialectCloudWatchMetric {
+	if db.Metrics.Namespace != "AWS/RDS" || !slices.Equal(db.Metrics.Dimensions["DBClusterIdentifier"], []string{"engine"}) || db.Metrics.Dialect() != api.DialectCloudWatchMetric {
 		t.Errorf("aws metrics = %+v", db.Metrics)
+	}
+	listed, err := Parse([]byte(strings.Replace(backendsConfig, "{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [engine-1, engine-2] }", 1)), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listed.Services["db"].Environments["production"].Metrics.Dimensions; !slices.Equal(got["DBInstanceIdentifier"], []string{"engine-1", "engine-2"}) {
+		t.Errorf("listed dimensions = %v", got)
 	}
 	if db.Traces.ServiceName != "engine-api" || db.Traces.Dialect() != api.DialectTraceQL {
 		t.Errorf("tempo traces = %+v", db.Traces)
@@ -554,6 +561,10 @@ func TestParseBackendErrors(t *testing.T) {
 		{"aws metrics without namespace", [2]string{"namespace: AWS/RDS, ", ""}, "metrics.namespace is required"},
 		{"aws metrics without dimensions", [2]string{", dimensions: { DBClusterIdentifier: engine }", ""}, "dimensions must have 1 to 10 entries"},
 		{"aws metrics with too many dimensions", [2]string{"{ DBClusterIdentifier: engine }", "{ A: a, B: b, C: c, D: d, E: e, F: f, G: g, H: h, I: i, J: j, K: k }"}, "dimensions must have 1 to 10 entries"},
+		{"duplicate dimension value", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [a, a] }"}, `dimensions.DBInstanceIdentifier: "a" is listed twice`},
+		{"empty dimension list", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [] }"}, "must not be empty"},
+		{"too many dimension combinations", [2]string{"{ DBClusterIdentifier: engine }", "{ A: [a, b, c, d, e], B: [a, b, c, d, e] }"}, "allow 25 combinations of values, at most 20"},
+		{"dimension mapping", [2]string{"{ DBClusterIdentifier: engine }", "{ A: { b: c } }"}, "a string or a list of strings"},
 		{"log group ARN", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[\"arn:aws:logs:eu-west-1:1:log-group:/aws/x\"]"}, "must be a log group name, not an ARN"},
 		{"aws metrics with empty dimension", [2]string{"{ DBClusterIdentifier: engine }", `{ DBClusterIdentifier: "" }`}, "must not be empty"},
 		{"metrics on tempo", [2]string{"metrics:\n              source: cf", "metrics:\n              source: tempo"}, "expected prometheus, cloudflare or aws"},
@@ -577,6 +588,23 @@ func TestParseBackendErrors(t *testing.T) {
 		{"unknown signal field", [2]string{"by: [status]", "groupBy: [status]"}, "unknown field"},
 		{"invalid cloudwatch stat", [2]string{"stat: p99", "stat: median"}, `unknown stat "median"`},
 		{"signal list", [2]string{"{ metric: CPUUtilization, stat: p99 }", "[a]"}, "must be a PromQL string or a mapping"},
+		{"performance insights signal on a cluster", [2]string{"{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg }"}, "signals.cpu: Performance Insights metric db.load.avg needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension in environment production"},
+		{
+			"grouped performance insights signal on several instances",
+			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: [engine-1, engine-2] } }\n        signals:\n          cpu: { metric: db.load.avg, by: db.wait_event }"},
+			"signals.cpu: a grouped Performance Insights signal must name one DBInstanceIdentifier, environment production binds 2",
+		},
+		{
+			"performance insights signal of an unbound instance",
+			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: engine-1 } }\n        signals:\n          cpu: { metric: db.load.avg, dimensions: { DBInstanceIdentifier: engine-2 } }"},
+			`signals.cpu: DBInstanceIdentifier "engine-2" is not bound in environment production`,
+		},
+		{"performance insights metric with a stat on rds", [2]string{"{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg, stat: Average }"}, "signals.cpu: db.load.avg is a Performance Insights metric, which takes no stat; environment production binds AWS/RDS"},
+		{
+			"performance insights signal with another dimension",
+			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: engine-1 } }\n        signals:\n          cpu: { metric: db.load.avg, dimensions: { Role: WRITER } }"},
+			"a Performance Insights signal takes only the dimension DBInstanceIdentifier",
+		},
 		{
 			"mixed metrics backends",
 			[2]string{"        signals:\n          requests:", "          staging:\n            metrics: { source: aws, namespace: AWS/RDS, dimensions: { A: b } }\n        signals:\n          requests:"},
@@ -1336,5 +1364,23 @@ func TestParseDataErrors(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseSignalsNamedLikePerformanceInsights(t *testing.T) {
+	custom := strings.Replace(backendsConfig, "namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine } }", "namespace: MyApp, dimensions: { Service: api } }", 1)
+	custom = strings.Replace(custom, "{ metric: CPUUtilization, stat: p99 }", "{ metric: db.client.operation.duration, stat: p99 }", 1)
+	cfg, err := Parse([]byte(custom), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Services["db"].Signals["cpu"].Query; got != `{"metric":"db.client.operation.duration","stat":"p99"}` {
+		t.Errorf("custom signal = %s", got)
+	}
+
+	instances := strings.Replace(backendsConfig, "{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [engine-1, engine-2] }", 1)
+	instances = strings.Replace(instances, "{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg, by: db.wait_event, dimensions: { DBInstanceIdentifier: engine-1 } }", 1)
+	if _, err := Parse([]byte(instances), env(backendsEnv())); err != nil {
+		t.Errorf("grouped signal of one instance: %v", err)
 	}
 }

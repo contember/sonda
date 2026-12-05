@@ -91,12 +91,40 @@ type CloudflareMetricQuery struct {
 }
 
 // CloudWatchMetricQuery is the native metrics query of AWS sources, and the form of a
-// CloudWatch signal given as a YAML mapping.
+// CloudWatch signal given as a YAML mapping. A db.* or os.* metric without a stat is a
+// Performance Insights metric of RDS, and db.load.* can be grouped by a dimension group.
 type CloudWatchMetricQuery struct {
 	Metric     string            `json:"metric"`
-	Stat       string            `json:"stat"`
+	Stat       string            `json:"stat,omitempty"`
 	Dimensions map[string]string `json:"dimensions,omitempty"`
+	By         string            `json:"by,omitempty"`
+	Limit      int               `json:"limit,omitempty"`
 }
+
+// PerformanceInsights reports whether the query reads Performance Insights. A CloudWatch metric
+// always has a stat, so a custom metric named db.* stays a CloudWatch metric.
+func (q CloudWatchMetricQuery) PerformanceInsights() bool {
+	return q.Stat == "" && IsPerformanceInsightsMetric(q.Metric)
+}
+
+// IsPerformanceInsightsMetric reports whether the name has the form of a Performance Insights
+// metric.
+func IsPerformanceInsightsMetric(name string) bool {
+	return strings.HasPrefix(name, "db.") || strings.HasPrefix(name, "os.")
+}
+
+// PerformanceInsightsGroups are the dimension groups db.load can be split by, with the
+// dimensions returned for each: top SQL and waits. db.sql (statements with their literal
+// values), db.host (the clients' addresses) and user, database and application names are left
+// out.
+var PerformanceInsightsGroups = map[string][]string{
+	"db.sql_tokenized":   {"db.sql_tokenized.id", "db.sql_tokenized.statement"},
+	"db.wait_event":      {"db.wait_event.name", "db.wait_event.type"},
+	"db.wait_event_type": {"db.wait_event_type.name"},
+}
+
+// MaxPerformanceInsightsLimit is the most groups Performance Insights returns per metric.
+const MaxPerformanceInsightsLimit = 25
 
 func DecodeCloudflareMetricQuery(text string) (CloudflareMetricQuery, error) {
 	var q CloudflareMetricQuery
@@ -128,6 +156,12 @@ func DecodeCloudWatchMetricQuery(text string) (CloudWatchMetricQuery, error) {
 	if q.Metric == "" {
 		return q, errors.New("metric is required")
 	}
+	if q.PerformanceInsights() {
+		return q, checkPerformanceInsightsQuery(q)
+	}
+	if q.By != "" || q.Limit != 0 {
+		return q, errors.New("by and limit apply only to Performance Insights metrics (db.load.* without a stat)")
+	}
 	if q.Stat == "" {
 		return q, errors.New("stat is required")
 	}
@@ -135,6 +169,25 @@ func DecodeCloudWatchMetricQuery(text string) (CloudWatchMetricQuery, error) {
 		return q, fmt.Errorf("unknown stat %q, expected SampleCount, Average, Sum, Minimum, Maximum or a percentile like p99", q.Stat)
 	}
 	return q, nil
+}
+
+func checkPerformanceInsightsQuery(q CloudWatchMetricQuery) error {
+	if q.By == "" {
+		if q.Limit != 0 {
+			return errors.New("limit applies only with by")
+		}
+		return nil
+	}
+	if !strings.HasPrefix(q.Metric, "db.load.") {
+		return fmt.Errorf("by applies only to db.load metrics, e.g. db.load.avg")
+	}
+	if _, ok := PerformanceInsightsGroups[q.By]; !ok {
+		return fmt.Errorf("unknown group %q, expected one of %v", q.By, slices.Sorted(maps.Keys(PerformanceInsightsGroups)))
+	}
+	if q.Limit < 0 || q.Limit > MaxPerformanceInsightsLimit {
+		return fmt.Errorf("limit must be 1 to %d", MaxPerformanceInsightsLimit)
+	}
+	return nil
 }
 
 // decodeStrict rejects unknown fields and trailing data, so a typo cannot silently drop a filter.

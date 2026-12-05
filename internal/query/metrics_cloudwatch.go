@@ -35,7 +35,21 @@ func (b *cloudWatchMetrics) names(ctx context.Context, r api.TimeRange) ([]api.M
 	return infos, nil
 }
 
+// query reads a CloudWatch metric, or a Performance Insights metric (db.*, os.*) of the bound
+// DB instances.
 func (b *cloudWatchMetrics) query(ctx context.Context, r api.TimeRange, text string, step time.Duration) (metricQuery, error) {
+	if policy.IsPerformanceInsightsQuery(text) {
+		q, err := policy.ScopePerformanceInsights(b.scope, text)
+		if err != nil {
+			return metricQuery{}, err
+		}
+		recordQuery(ctx, b.scope.Target, q.String())
+		matrix, period, err := b.client.PerformanceInsights(ctx, q, r, step)
+		if err != nil {
+			return metricQuery{}, err
+		}
+		return metricQuery{query: q.String(), series: matrix, step: period, source: shape.PerformanceInsightsSourceRef(q.String())}, nil
+	}
 	q, err := policy.ScopeCloudWatchMetric(b.scope, text)
 	if err != nil {
 		return metricQuery{}, err

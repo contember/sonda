@@ -655,14 +655,21 @@ type CloudWatchMetricScope struct {
 	Target
 	source     *config.Source
 	namespace  string
-	dimensions map[string]string
+	dimensions map[string][]string
 }
 
 func (s CloudWatchMetricScope) Source() *config.Source { return s.source }
 func (s CloudWatchMetricScope) Namespace() string      { return s.namespace }
 
-// Dimensions returns a copy, so callers cannot change the scope.
-func (s CloudWatchMetricScope) Dimensions() map[string]string { return maps.Clone(s.dimensions) }
+// Dimensions returns the allowed values of each dimension as a copy, so callers cannot change the
+// scope.
+func (s CloudWatchMetricScope) Dimensions() map[string][]string {
+	out := make(map[string][]string, len(s.dimensions))
+	for name, values := range s.dimensions {
+		out[name] = slices.Clone(values)
+	}
+	return out
+}
 
 // TempoScope restricts a Tempo source to spans of one resource.service.name.
 type TempoScope struct {

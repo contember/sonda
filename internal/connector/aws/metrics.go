@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -19,20 +20,22 @@ import (
 	"github.com/contember/sonda/internal/policy"
 )
 
-const metricQueryID = "m0"
-
-// MetricData fetches one statistic of one metric as a single series labeled with the
-// dimensions and the statistic, and returns the period it used. It never sends an Expression:
-// metric math, SEARCH and Metrics Insights can read other namespaces.
+// MetricData fetches one statistic of one metric, one series per combination of dimensions,
+// each labeled with its dimensions and the statistic, and returns the period it used. It never
+// sends an Expression: metric math, SEARCH and Metrics Insights can read other namespaces.
 func (c *Client) MetricData(ctx context.Context, q policy.CloudWatchMetric, r api.TimeRange, step time.Duration) (model.Matrix, time.Duration, error) {
-	dimensions := q.Dimensions()
 	used := period(step, r.To.Sub(r.From))
 	input := &cloudwatch.GetMetricDataInput{
 		StartTime: sdkaws.Time(r.From),
 		EndTime:   sdkaws.Time(r.To),
 		ScanBy:    types.ScanByTimestampAscending,
-		MetricDataQueries: []types.MetricDataQuery{{
-			Id: sdkaws.String(metricQueryID),
+	}
+	streams := map[string]*model.SampleStream{}
+	var order []string
+	for i, dimensions := range q.Series() {
+		id := fmt.Sprintf("m%d", i)
+		input.MetricDataQueries = append(input.MetricDataQueries, types.MetricDataQuery{
+			Id: sdkaws.String(id),
 			MetricStat: &types.MetricStat{
 				Metric: &types.Metric{
 					Namespace:  sdkaws.String(q.Namespace()),
@@ -43,13 +46,14 @@ func (c *Client) MetricData(ctx context.Context, q policy.CloudWatchMetric, r ap
 				Stat:   sdkaws.String(q.Stat()),
 			},
 			ReturnData: sdkaws.Bool(true),
-		}},
+		})
+		metric := model.Metric{"stat": model.LabelValue(q.Stat())}
+		for name, value := range dimensions {
+			metric[model.LabelName(name)] = model.LabelValue(value)
+		}
+		streams[id] = &model.SampleStream{Metric: metric}
+		order = append(order, id)
 	}
-	metric := model.Metric{"stat": model.LabelValue(q.Stat())}
-	for name, value := range dimensions {
-		metric[model.LabelName(name)] = model.LabelValue(value)
-	}
-	stream := &model.SampleStream{Metric: metric}
 	paginator := cloudwatch.NewGetMetricDataPaginator(c.metrics, input)
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
@@ -57,16 +61,25 @@ func (c *Client) MetricData(ctx context.Context, q policy.CloudWatchMetric, r ap
 			return nil, 0, c.apiError("GetMetricData", err)
 		}
 		for _, result := range page.MetricDataResults {
+			stream, ok := streams[sdkaws.ToString(result.Id)]
+			if !ok {
+				return nil, 0, apierr.Upstream("source %s returned a result for an unknown query %q", c.source.Name, sdkaws.ToString(result.Id))
+			}
 			if err := c.appendResult(stream, result); err != nil {
 				return nil, 0, err
 			}
 		}
 	}
-	if len(stream.Values) == 0 {
-		return model.Matrix{}, used, nil
+	matrix := model.Matrix{}
+	for _, id := range order {
+		stream := streams[id]
+		if len(stream.Values) == 0 {
+			continue
+		}
+		sort.Slice(stream.Values, func(i, j int) bool { return stream.Values[i].Timestamp < stream.Values[j].Timestamp })
+		matrix = append(matrix, stream)
 	}
-	sort.Slice(stream.Values, func(i, j int) bool { return stream.Values[i].Timestamp < stream.Values[j].Timestamp })
-	return model.Matrix{stream}, used, nil
+	return matrix, used, nil
 }
 
 func (c *Client) appendResult(stream *model.SampleStream, result types.MetricDataResult) error {
@@ -103,26 +116,28 @@ func metricDimensions(dimensions map[string]string) []types.Dimension {
 	return out
 }
 
-// MetricNames lists the names of the namespace's metrics that have all scope dimensions.
+// MetricNames lists the names of the namespace's metrics that have the scope dimensions, for
+// any combination of their allowed values.
 func (c *Client) MetricNames(ctx context.Context, scope authz.CloudWatchMetricScope) ([]string, error) {
-	dimensions := scope.Dimensions()
-	filters := make([]types.DimensionFilter, 0, len(dimensions))
-	for _, name := range slices.Sorted(maps.Keys(dimensions)) {
-		filters = append(filters, types.DimensionFilter{Name: sdkaws.String(name), Value: sdkaws.String(dimensions[name])})
-	}
-	paginator := cloudwatch.NewListMetricsPaginator(c.metrics, &cloudwatch.ListMetricsInput{
-		Namespace:  sdkaws.String(scope.Namespace()),
-		Dimensions: filters,
-	})
 	seen := map[string]bool{}
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(ctx)
-		if err != nil {
-			return nil, c.apiError("ListMetrics", err)
+	for _, dimensions := range policy.CloudWatchSeries(scope) {
+		filters := make([]types.DimensionFilter, 0, len(dimensions))
+		for _, name := range slices.Sorted(maps.Keys(dimensions)) {
+			filters = append(filters, types.DimensionFilter{Name: sdkaws.String(name), Value: sdkaws.String(dimensions[name])})
 		}
-		for _, metric := range page.Metrics {
-			if metric.MetricName != nil {
-				seen[*metric.MetricName] = true
+		paginator := cloudwatch.NewListMetricsPaginator(c.metrics, &cloudwatch.ListMetricsInput{
+			Namespace:  sdkaws.String(scope.Namespace()),
+			Dimensions: filters,
+		})
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return nil, c.apiError("ListMetrics", err)
+			}
+			for _, metric := range page.Metrics {
+				if metric.MetricName != nil {
+					seen[*metric.MetricName] = true
+				}
 			}
 		}
 	}
