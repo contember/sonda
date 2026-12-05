@@ -111,9 +111,12 @@ func (q ALBQuery) Match(r *telemetry.ALBRequest) bool {
 			return false
 		}
 	}
-	for _, text := range q.contains {
-		if !strings.Contains(r.Raw, text) {
-			return false
+	if len(q.contains) > 0 {
+		line := r.Line()
+		for _, text := range q.contains {
+			if !strings.Contains(line, text) {
+				return false
+			}
 		}
 	}
 	if q.minDelay > 0 {
@@ -130,7 +133,7 @@ func albFieldMatches(r *telemetry.ALBRequest, field, value string) bool {
 	case "host":
 		return strings.EqualFold(r.Host, value)
 	case "client":
-		return r.Client == value || ClientIP(r.Client) == value
+		return r.Client == value || clientIP(r.Client) == value
 	case "path":
 		return strings.HasPrefix(r.Path, value)
 	case "method":
@@ -138,7 +141,7 @@ func albFieldMatches(r *telemetry.ALBRequest, field, value string) bool {
 	case "type":
 		return r.Type == value
 	case "target":
-		return r.Target == value || ClientIP(r.Target) == value
+		return r.Target == value || clientIP(r.Target) == value
 	case "elb_status":
 		return strconv.Itoa(r.ELBStatus) == value
 	case "target_status":
@@ -150,8 +153,8 @@ func albFieldMatches(r *telemetry.ALBRequest, field, value string) bool {
 	return false
 }
 
-// ClientIP drops the port of an ip:port address as the load balancer logs it.
-func ClientIP(address string) string {
+// clientIP drops the port of an ip:port address as the load balancer logs it.
+func clientIP(address string) string {
 	if i := strings.LastIndexByte(address, ':'); i >= 0 {
 		return strings.Trim(address[:i], "[]")
 	}

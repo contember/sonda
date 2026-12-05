@@ -1,6 +1,8 @@
 package aws
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -46,6 +48,18 @@ func TestParseALBLineRejectsShortAndUnterminated(t *testing.T) {
 	for _, line := range []string{"h2 2026-12-05T20:07:52Z app/web/1", `h2 "unterminated`} {
 		if _, err := ParseALBLine(line); err == nil {
 			t.Errorf("%q parsed", line)
+		}
+	}
+}
+
+func TestParseALBLineErrorsHoldNoValue(t *testing.T) {
+	fields := strings.Fields(`h2 2026-12-05T20:07:52.123456Z app/web/1 198.51.100.7:4000 10.0.1.5:8443 0.001 0.100 0.000 200 200 512 2048 x x x x x x x x x 2026-12-05T20:07:52.000000Z`)
+	for _, index := range []int{1, 5, 6, 7, 8, 9, 10, 11, 21} {
+		broken := slices.Clone(fields)
+		broken[index] = "token=secret"
+		_, err := ParseALBLine(strings.Join(broken, " "))
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("field %d: err = %v", index, err)
 		}
 	}
 }

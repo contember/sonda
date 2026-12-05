@@ -50,7 +50,13 @@ type fakeS3 struct {
 	objects map[string][]byte
 	sizes   map[string]int64 // listed size, when it differs from the content
 	gets    []string
+	lists   int
+	// stall makes GetObject wait until the request ends.
+	stall bool
 }
+
+// fakeS3Page is small, so listings take several pages.
+const fakeS3Page = 2
 
 func (f *fakeS3) put(t *testing.T, key string, lines ...string) {
 	t.Helper()
@@ -66,9 +72,10 @@ func (f *fakeS3) put(t *testing.T, key string, lines ...string) {
 }
 
 type listResult struct {
-	XMLName     xml.Name `xml:"ListBucketResult"`
-	IsTruncated bool
-	Contents    []listObject
+	XMLName               xml.Name `xml:"ListBucketResult"`
+	IsTruncated           bool
+	NextContinuationToken string `xml:",omitempty"`
+	Contents              []listObject
 }
 
 type listObject struct {
@@ -86,7 +93,11 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key == "" {
+		f.lists++
 		prefix, after := r.URL.Query().Get("prefix"), r.URL.Query().Get("start-after")
+		if token := r.URL.Query().Get("continuation-token"); token != "" {
+			after = token
+		}
 		result := listResult{}
 		keys := make([]string, 0, len(f.objects))
 		for k := range f.objects {
@@ -100,6 +111,10 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		slices.Sort(keys)
 		for _, k := range keys {
 			if strings.HasPrefix(k, prefix) && k > after {
+				if len(result.Contents) == fakeS3Page {
+					result.IsTruncated, result.NextContinuationToken = true, result.Contents[fakeS3Page-1].Key
+					break
+				}
 				size, ok := f.sizes[k]
 				if !ok {
 					size = int64(len(f.objects[k]))
@@ -114,6 +129,12 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.gets = append(f.gets, key)
+	if f.stall {
+		f.mu.Unlock()
+		<-r.Context().Done()
+		f.mu.Lock()
+		return
+	}
 	body, ok := f.objects[key]
 	if !ok {
 		http.Error(w, "<Error><Code>NoSuchKey</Code></Error>", http.StatusNotFound)
@@ -165,8 +186,12 @@ projects:
 func albFixture(t *testing.T) *fakeS3 {
 	t.Helper()
 	s3 := &fakeS3{objects: map[string][]byte{}, sizes: map[string]int64{}}
+	s3.put(t, albDay+albFile+"20261205T1955Z_192.0.2.1_zzzz.log.gz",
+		albLine(-310, -310.5, "0.001", "0.100", "0.000", "200", "200", "198.51.100.7:4000", "api.example.com", "/long-before"))
+	// The 20:00 file holds an entry before the range and one written just after its interval.
 	s3.put(t, albDay+albFile+"20261205T2000Z_192.0.2.1_aaaa.log.gz",
-		albLine(-10, -10.5, "0.001", "0.100", "0.000", "200", "200", "198.51.100.7:4000", "api.example.com", "/before"))
+		albLine(-10, -10.5, "0.001", "0.100", "0.000", "200", "200", "198.51.100.7:4000", "api.example.com", "/before"),
+		albLine(0.2, 0.1, "0.001", "-1", "-1", "502", "-", "198.51.100.10:7000", "late.example.com", "/late"))
 	s3.put(t, albDay+albFile+"20261205T2005Z_192.0.2.1_bbbb.log.gz",
 		// One connection with two overlapping requests and a third after them.
 		albLine(10, 9, "0.001", "0.200", "0.000", "200", "200", "198.51.100.7:4000", "api.example.com", "/content/a"),
@@ -230,7 +255,12 @@ func TestALBRequestsOfOneHostNewestFirst(t *testing.T) {
 		}
 	}
 	slices.Sort(s3.gets)
-	if want := []string{albDay + albFile + "20261205T2005Z_192.0.2.1_bbbb.log.gz", albDay + albFile + "20261205T2005Z_192.0.2.2_cccc.log.gz"}; !slices.Equal(s3.gets, want) {
+	want := []string{
+		albDay + albFile + "20261205T2000Z_192.0.2.1_aaaa.log.gz",
+		albDay + albFile + "20261205T2005Z_192.0.2.1_bbbb.log.gz",
+		albDay + albFile + "20261205T2005Z_192.0.2.2_cccc.log.gz",
+	}
+	if !slices.Equal(s3.gets, want) {
 		t.Errorf("read files %v, want %v", s3.gets, want)
 	}
 	if len(resp.Meta.Sources) != 1 || !strings.Contains(resp.Meta.Sources[0].URL, "/s3/buckets/"+albBucket+"?region=eu-west-1&prefix=alb%2FAWSLogs%2F") {
@@ -252,9 +282,9 @@ func TestALBMinutes(t *testing.T) {
 			got[series.Labels["stat"]] = append(got[series.Labels["stat"]], p.Value)
 		}
 	}
-	// Minute 20:00 has target times 200, 300, 50, -, 10 ms; minute 20:01 has 40 ms.
+	// Minute 20:00 has target times -, 200, 300, 50, -, 10 ms; minute 20:01 has 40 ms.
 	want := map[string][]float64{
-		"p50": {50, 40}, "p90": {300, 40}, "p99": {300, 40}, "requests": {5, 1}, "elb_460": {1, 0},
+		"p50": {50, 40}, "p90": {300, 40}, "p99": {300, 40}, "requests": {6, 1}, "elb_460": {1, 0},
 	}
 	for stat, values := range want {
 		if !slices.Equal(got[stat], values) {
@@ -324,6 +354,88 @@ func TestALBUnreadableFileFailsTheQuery(t *testing.T) {
 	_, err := s.QueryLogs(context.Background(), identity, "web-alb", api.LogQueryRequest{Window: albWindow, Query: `{}`})
 	var e *apierr.Error
 	if !errors.As(err, &e) || e.Code != api.CodeUpstreamError {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestALBRangeAcrossMidnight(t *testing.T) {
+	s3 := &fakeS3{objects: map[string][]byte{}, sizes: map[string]int64{}}
+	dayBefore := strings.Replace(albDay, "/05/", "/04/", 1)
+	// Times are seconds after 20:00 on 2026-12-05, so midnight before it is -72000 s.
+	entry := func(at float64, path string) string {
+		return albLine(at, at-1, "0.001", "0.010", "0.000", "200", "200", "198.51.100.7:1", "api.example.com", path)
+	}
+	s3.put(t, dayBefore+albFile+"20261204T2355Z_192.0.2.1_a.log.gz", entry(-72300, "/early"))
+	s3.put(t, albDay+albFile+"20261205T0000Z_192.0.2.1_b.log.gz", entry(-72010, "/before-midnight"))
+	s3.put(t, albDay+albFile+"20261205T0005Z_192.0.2.1_c.log.gz", entry(-71990, "/after-midnight"))
+	s3.put(t, albDay+albFile+"20261205T0010Z_192.0.2.1_d.log.gz", entry(-71690, "/late"))
+	s, identity := albService(t, s3)
+	window := api.Window{Environment: "production", From: albAt("2026-12-04T23:58:00Z"), To: albAt("2026-12-05T00:02:00Z")}
+	resp, err := s.QueryLogs(context.Background(), identity, "web-alb", api.LogQueryRequest{Window: window, Query: `{}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, line := range resp.Data.Lines {
+		var entry struct{ Path string }
+		if err := json.Unmarshal([]byte(line.Line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, entry.Path)
+	}
+	if want := []string{"/after-midnight", "/before-midnight"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
+	}
+	if s3.lists < 3 {
+		t.Errorf("lists = %d, want both days listed and the second day paginated", s3.lists)
+	}
+}
+
+func TestALBContainsMatchesTheReturnedLineOnly(t *testing.T) {
+	s, identity := albService(t, albFixture(t))
+	for text, want := range map[string]int64{"token=": 0, "quoted": 0, `"path":"/content/`: 5} {
+		resp, err := s.SearchLogs(context.Background(), identity, "web-alb", api.LogSearchRequest{Window: albWindow, Contains: []string{text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Data.Total != want {
+			t.Errorf("contains %q: total = %d, want %d", text, resp.Data.Total, want)
+		}
+	}
+}
+
+func TestALBConnectionLimit(t *testing.T) {
+	s, identity := albService(t, albFixture(t))
+	scope, err := s.authz.LogScope(identity, "web-alb", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alb, _ := scope.ALB()
+	backend := &albLogs{scope: alb, client: s.connectors.AWS["aws"], maxRetained: maxALBRetained, maxConnections: 2}
+	_, err = backend.query(context.Background(), api.TimeRange{From: *albWindow.From, To: *albWindow.To}, `{"view":"connections"}`, 10, "")
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeLimitExceeded || !strings.Contains(e.Message, "more than 2 matching connections") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestALBLineTooLong(t *testing.T) {
+	s3 := albFixture(t)
+	s3.put(t, albDay+albFile+"20261205T2005Z_192.0.2.2_cccc.log.gz", strings.Repeat("x", 2<<20))
+	s, identity := albService(t, s3)
+	_, err := s.QueryLogs(context.Background(), identity, "web-alb", api.LogQueryRequest{Window: albWindow, Query: `{}`})
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeUpstreamError || strings.Contains(e.Message, "xxx") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestALBTimeoutSaysHowFarItGot(t *testing.T) {
+	s3 := albFixture(t)
+	s3.stall = true
+	s, identity := albService(t, s3)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := s.QueryLogs(ctx, identity, "web-alb", api.LogQueryRequest{Window: albWindow, Query: `{}`})
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeTimeout || !strings.Contains(e.Message, "after reading 0 of 3 access log files") {
 		t.Errorf("err = %v", err)
 	}
 }

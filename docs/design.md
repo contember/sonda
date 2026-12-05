@@ -905,21 +905,30 @@ drop the scope. Matchers combine with AND, so:
   The query text cannot change any part of it.
 - The query is JSON in the `alb-access-log` dialect: a `view` and filters (`host`, `client` as
   ip or ip:port, `path` prefix, `method`, `elb_status`, `target_status`, `contains`,
-  `min_delay`), decoded strictly. `logs search` takes the same fields in `where`.
+  `min_delay`), decoded strictly. `logs search` takes the same fields in `where`. `contains`
+  matches the returned line, never the raw entry, so a count cannot reveal the dropped parts.
   - `requests`: one JSON line per request, newest first: request creation time, request,
     target and response processing time, the delivery delay (time − request creation time −
     the three processing times), both status codes, bytes, client ip:port, connection type,
-    method, host and path. The query string and the user agent are dropped.
+    method, host and path. The query string and the user agent are dropped. For `ws` and `wss`
+    the load balancer logs the whole connection as one entry, so the delay is its lifetime.
   - `minutes`: series per step (default 1 minute): p50, p90 and p99 of a `measure` (`delay`,
     `total`, `request`, `target`, `response`) in milliseconds, requests and 460s.
   - `connections`: one line per client ip:port, which the load balancer keeps for a
     connection: first request, last response, requests and the most requests open at once.
-- A file is named by the end of its 5-minute interval; Sonda lists the files whose interval
-  overlaps the range and keeps entries whose time is in it.
+    Two connections from the same client port within the range count as one.
+- A file is named by the end of its 5-minute interval and holds the entries whose response
+  time falls in it, a few hundred milliseconds late at most. Sonda lists the files whose
+  interval, widened by a minute, overlaps the range and keeps entries whose time is in it.
 - Limits: a range of at most 6 hours, at most 256 MiB of compressed files per query (checked
   from the listing before any download, `limit_exceeded`), at most 2 million requests kept
-  for the minutes and connections views. Files are read 8 at a time and parsed as a gzip
-  stream; the requests view keeps only the newest lines it returns.
+  for the minutes view and 100,000 connections for the connections view. Files are read 8 at
+  a time and parsed as a gzip stream; the requests view keeps only the newest lines it
+  returns. The source's `max_scan_bytes` applies to Logs Insights only. `query_timeout` bounds
+  the read: a query that hits it fails with `timeout`, naming how many files it read.
+- One entry that does not parse fails the query with `upstream_error` naming the file, not the
+  line: AWS writes the format, so such an entry means a format change, and partial counts
+  would mislead.
 - Entries carry the IP addresses of the load balancer's clients, which are end users unless a
   proxy sits in front; the `logs` grant on the service opens them, like other request logs.
 - An IAM policy that allows `s3:GetObject` only under the key prefix above, and

@@ -47,7 +47,7 @@ func TestALBMatch(t *testing.T) {
 	request := &telemetry.ALBRequest{
 		Time: base.Add(2 * time.Second), Created: base, Client: "[2001:db8::7]:4000", Target: "10.0.1.5:8443",
 		RequestTime: time.Millisecond, TargetTime: 500 * time.Millisecond, ResponseTime: 0,
-		ELBStatus: 200, Host: "api.example.com", Path: "/content/a", Method: "POST", Type: "h2", Raw: "raw line",
+		ELBStatus: 200, Host: "api.example.com", Path: "/content/a", Method: "POST", Type: "h2",
 	}
 	for _, tt := range []struct {
 		where []string
@@ -79,7 +79,7 @@ func TestALBMatch(t *testing.T) {
 	if q.Match(request) {
 		t.Error("min_delay 1.5s matches a delay of 1.499s")
 	}
-	q, _ = ParseALBQuery(`{"min_delay":"1.4s","contains":"raw"}`)
+	q, _ = ParseALBQuery(`{"min_delay":"1.4s","contains":"\"path\":\"/content/a\""}`)
 	if !q.Match(request) {
 		t.Error("min_delay 1.4s does not match a delay of 1.499s")
 	}

@@ -121,7 +121,7 @@ parts that matter for security:
     Durable Object namespaces, D1 databases, queues and R2 buckets by name to their IDs
     (`durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets`).
   - CloudWatch `log_groups`: 1 to 50 exact log group names, no patterns or ARNs.
-  - Load balancer access logs: `bucket`, `prefix` and `load_balancer`, the ARN of one
+  - Load balancer access logs: `bucket`, optional `prefix` and `load_balancer`, the ARN of one
     Application Load Balancer in the source's region. Sonda reads only that load balancer's
     files. They carry the clients' IP addresses, usually end users' ones.
   - CloudWatch metrics `namespace` and `dimensions`: 1 to 10 dimensions.

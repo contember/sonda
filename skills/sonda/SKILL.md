@@ -164,21 +164,23 @@ write the service name, selector, script, log group or namespace yourself.
   a slow query fails after about 12 seconds, so keep ranges short.
 - `alb-access-log` reads the access logs of an AWS Application Load Balancer. A JSON object with
   `view` and filters: `host`, `client` (ip or ip:port), `path` (prefix), `method`,
-  `elb_status`, `target_status`, `contains` (text of the raw line), `min_delay` (`500ms`).
+  `elb_status`, `target_status`, `contains` (text of the returned line), `min_delay` (`500ms`).
   - `requests` (default): one JSON line per request, newest first: `created` (when the load
     balancer received it), `request_ms`, `target_ms`, `response_ms`, `delay_ms` (time the three
     processing times do not cover, mostly moving request or response bodies to or from the
     client), both
     statuses, bytes, `client` ip:port, `type` (h2, https…), method, host and path. A duration
-    the load balancer did not log (e.g. a 460, client closed) is missing.
+    the load balancer did not log (e.g. a 460, client closed) is missing. For `ws`/`wss` one
+    line is the whole connection, so `delay_ms` is its lifetime.
   - `minutes`: series per minute (`--step` for more): `p50`, `p90`, `p99` of `measure`
     (`delay` default, `total`, `request`, `target`, `response`) in ms, `requests`, `elb_460`.
   - `connections`: one line per client ip:port with `start`, `end`, `requests` and
-    `max_concurrent`.
+    `max_concurrent`; a client port reused within the range merges two connections. At most
+    100,000 connections.
   - `logs search --where host=… --where elb_status=460` counts and samples requests; fields:
     `host`, `client`, `path`, `method`, `type`, `target`, `elb_status`, `target_status`.
   - At most 6 h per query and 256 MiB of log files; a busy load balancer may need a shorter
-    range. Lines hold client IP addresses: do not copy them into PRs or issues.
+    range. A `timeout` names how many files were read: narrow the range or filter by host. Lines hold client IP addresses: do not copy them into PRs or issues.
 - `cloudflare-metric` metrics of the Worker: `requests`, `errors`, `subrequests`,
   `cpu_time_p50`, `cpu_time_p99` (µs), `duration_p50`, `duration_p99` (ms); `by`: `status`,
   `scriptVersion`. If the service binds them, also Durable Objects (`do_*`), D1 (`d1_*`),

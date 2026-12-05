@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,18 +23,23 @@ import (
 const (
 	// maxALBRetained bounds the requests the minutes and connections views keep in memory.
 	maxALBRetained = 2_000_000
+	// maxALBConnections bounds the connections the connections view keeps, each a few hundred
+	// bytes.
+	maxALBConnections = 100_000
 	// maxALBPoints allows minute steps over the longest access log range.
 	maxALBPoints   = 360
 	defaultALBStep = "1m"
 )
 
 type albLogs struct {
-	scope  authz.ALBLogScope
-	client *aws.Client
+	scope          authz.ALBLogScope
+	client         *aws.Client
+	maxRetained    int
+	maxConnections int
 }
 
 func newALBLogs(scope authz.ALBLogScope, client *aws.Client) logBackend {
-	return &albLogs{scope: scope, client: client}
+	return &albLogs{scope: scope, client: client, maxRetained: maxALBRetained, maxConnections: maxALBConnections}
 }
 
 func (b *albLogs) dialect() api.Dialect { return api.DialectALBAccessLog }
@@ -49,7 +53,7 @@ func (b *albLogs) search(ctx context.Context, r api.TimeRange, f policy.LogFilte
 	if err != nil {
 		return logSearch{}, err
 	}
-	return logSearch{query: q.String(), total: total, streams: b.streams(newest, albRequestLine), source: b.sourceRef(q, r)}, nil
+	return logSearch{query: q.String(), total: total, streams: b.streams(newest), source: b.sourceRef(q, r)}, nil
 }
 
 func (b *albLogs) query(ctx context.Context, r api.TimeRange, text string, limit int, step string) (logQuery, error) {
@@ -89,7 +93,7 @@ func (b *albLogs) query(ctx context.Context, r api.TimeRange, text string, limit
 		if err != nil {
 			return logQuery{}, err
 		}
-		result.streams = b.streams(newest, albRequestLine)
+		result.streams = b.streams(newest)
 	}
 	return result, nil
 }
@@ -136,8 +140,8 @@ func (b *albLogs) minutes(ctx context.Context, r api.TimeRange, q policy.ALBQuer
 			bk.closed++
 		}
 		if d, ok := q.Measure().Of(entry); ok {
-			if retained++; retained > maxALBRetained {
-				return errALBTooMany
+			if retained++; retained > b.maxRetained {
+				return b.tooMany("requests", b.maxRetained)
 			}
 			bk.values = append(bk.values, float64(d)/float64(time.Millisecond))
 		}
@@ -217,8 +221,8 @@ func (b *albLogs) connections(ctx context.Context, r api.TimeRange, q policy.ALB
 	conns := map[string]*albConnection{}
 	retained := 0
 	err := b.read(ctx, r, q, func(entry *telemetry.ALBRequest) error {
-		if retained++; retained > maxALBRetained {
-			return errALBTooMany
+		if retained++; retained > b.maxRetained {
+			return b.tooMany("requests", b.maxRetained)
 		}
 		start := entry.Created
 		if start.IsZero() {
@@ -226,6 +230,9 @@ func (b *albLogs) connections(ctx context.Context, r api.TimeRange, q policy.ALB
 		}
 		c := conns[entry.Client]
 		if c == nil {
+			if len(conns) >= b.maxConnections {
+				return b.tooMany("connections", b.maxConnections)
+			}
 			c = &albConnection{client: entry.Client, start: start, end: entry.Time}
 			conns[entry.Client] = c
 		}
@@ -274,79 +281,29 @@ func maxOverlap(intervals [][2]int64) int {
 	return most
 }
 
-var errALBTooMany = apierr.New(api.CodeLimitExceeded, "more than %d matching requests; filter by host or client, or narrow the range", maxALBRetained)
+func (b *albLogs) tooMany(what string, limit int) error {
+	return apierr.New(api.CodeLimitExceeded, "more than %d matching %s; filter by host or client, or narrow the range", limit, what)
+}
 
 func (b *albLogs) read(ctx context.Context, r api.TimeRange, q policy.ALBQuery, visit func(*telemetry.ALBRequest) error) error {
 	recordQuery(ctx, b.scope.Target, q.String())
-	_, err := b.client.ALBRequests(ctx, b.scope, r, q.Match, visit)
-	return err
+	return b.client.ALBRequests(ctx, b.scope, r, q.Match, visit)
 }
 
 func (b *albLogs) labels() map[string]string {
 	return map[string]string{"load_balancer": b.scope.Logs().LoadBalancer}
 }
 
-func (b *albLogs) streams(requests []*telemetry.ALBRequest, line func(*telemetry.ALBRequest) string) []telemetry.LogStream {
+func (b *albLogs) streams(requests []*telemetry.ALBRequest) []telemetry.LogStream {
 	entries := make([]telemetry.LogEntry, len(requests))
 	for i, request := range requests {
-		entries[i] = telemetry.LogEntry{Time: request.Time, Line: line(request)}
+		entries[i] = telemetry.LogEntry{Time: request.Time, Line: request.Line()}
 	}
 	return []telemetry.LogStream{{Labels: b.labels(), Entries: entries}}
 }
 
 func (b *albLogs) sourceRef(q policy.ALBQuery, r api.TimeRange) api.SourceRef {
 	return shape.ALBLogsSourceRef(b.scope.Logs(), q.String(), r)
-}
-
-// albRequestLine renders a request as JSON with durations in milliseconds; an unknown duration
-// is left out. It drops the query string and the user agent.
-func albRequestLine(r *telemetry.ALBRequest) string {
-	ms := func(d time.Duration, ok bool) *float64 {
-		if !ok {
-			return nil
-		}
-		v := math.Round(float64(d)/float64(time.Microsecond)) / 1000
-		return &v
-	}
-	delay, delayOK := r.DeliveryDelay()
-	line := struct {
-		Created      *time.Time `json:"created,omitempty"`
-		RequestMs    *float64   `json:"request_ms,omitempty"`
-		TargetMs     *float64   `json:"target_ms,omitempty"`
-		ResponseMs   *float64   `json:"response_ms,omitempty"`
-		DelayMs      *float64   `json:"delay_ms,omitempty"`
-		ELBStatus    int        `json:"elb_status"`
-		TargetStatus string     `json:"target_status"`
-		Received     int64      `json:"received"`
-		Sent         int64      `json:"sent"`
-		Client       string     `json:"client"`
-		Type         string     `json:"type"`
-		Method       string     `json:"method"`
-		Host         string     `json:"host"`
-		Path         string     `json:"path"`
-	}{
-		RequestMs:    ms(r.RequestTime, r.RequestTime >= 0),
-		TargetMs:     ms(r.TargetTime, r.TargetTime >= 0),
-		ResponseMs:   ms(r.ResponseTime, r.ResponseTime >= 0),
-		DelayMs:      ms(delay, delayOK),
-		ELBStatus:    r.ELBStatus,
-		TargetStatus: "-",
-		Received:     r.Received,
-		Sent:         r.Sent,
-		Client:       r.Client,
-		Type:         r.Type,
-		Method:       r.Method,
-		Host:         r.Host,
-		Path:         r.Path,
-	}
-	if !r.Created.IsZero() {
-		line.Created = &r.Created
-	}
-	if r.TargetStatus != 0 {
-		line.TargetStatus = strconv.Itoa(r.TargetStatus)
-	}
-	encoded, _ := json.Marshal(line)
-	return string(encoded)
 }
 
 // albNewest keeps the newest requests in a min-heap by time, whose root is the oldest kept.
