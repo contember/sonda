@@ -595,6 +595,12 @@ func TestParseBackendErrors(t *testing.T) {
 			"signals.cpu: a grouped Performance Insights signal must name one DBInstanceIdentifier, environment production binds 2",
 		},
 		{
+			"performance insights signal of an unbound instance",
+			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: engine-1 } }\n        signals:\n          cpu: { metric: db.load.avg, dimensions: { DBInstanceIdentifier: engine-2 } }"},
+			`signals.cpu: DBInstanceIdentifier "engine-2" is not bound in environment production`,
+		},
+		{"performance insights metric with a stat on rds", [2]string{"{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg, stat: Average }"}, "signals.cpu: db.load.avg is a Performance Insights metric, which takes no stat; environment production binds AWS/RDS"},
+		{
 			"performance insights signal with another dimension",
 			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: engine-1 } }\n        signals:\n          cpu: { metric: db.load.avg, dimensions: { Role: WRITER } }"},
 			"a Performance Insights signal takes only the dimension DBInstanceIdentifier",

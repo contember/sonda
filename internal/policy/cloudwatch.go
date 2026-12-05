@@ -236,7 +236,7 @@ func ScopeCloudWatchMetric(scope authz.CloudWatchMetricScope, text string) (Clou
 	}
 	// AWS/RDS has no db.* or os.* metrics, so such a name with a stat is a mistaken PI query.
 	if scope.Namespace() == "AWS/RDS" && telemetry.IsPerformanceInsightsMetric(q.Metric) {
-		return CloudWatchMetric{}, apierr.InvalidQuery("%s is a Performance Insights metric, which takes no stat; name the statistic in the metric, e.g. db.load.avg", q.Metric)
+		return CloudWatchMetric{}, apierr.InvalidQuery("%s is a Performance Insights metric, which takes no stat (name the statistic in the metric, e.g. db.load.avg) and needs a binding by DBInstanceIdentifier only", q.Metric)
 	}
 	allowed, err := narrowDimensions(scope, q.Dimensions)
 	if err != nil {

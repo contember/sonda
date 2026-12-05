@@ -747,12 +747,22 @@ func (v *validator) signalResources(path, query string, envs map[string]*Environ
 }
 
 // signalPerformanceInsights requires a Performance Insights signal to fit the metrics binding
-// of every environment, so the signal does not fail in some of them only.
+// of every environment, so the signal does not fail in some of them only. A db.* or os.* metric
+// with a stat is refused on AWS/RDS, as at query time.
 func (v *validator) signalPerformanceInsights(path, query string, envs map[string]*Environment) {
 	q, err := telemetry.DecodeCloudWatchMetricQuery(query)
-	if err != nil || !q.PerformanceInsights() {
+	if err != nil || !telemetry.IsPerformanceInsightsMetric(q.Metric) {
 		return
 	}
+	if !q.PerformanceInsights() {
+		for envName, env := range envs {
+			if env.Metrics != nil && env.Metrics.Namespace == "AWS/RDS" {
+				v.fail("%s: %s is a Performance Insights metric, which takes no stat; environment %s binds AWS/RDS", path, q.Metric, envName)
+			}
+		}
+		return
+	}
+	instance := q.Dimensions["DBInstanceIdentifier"]
 	for name := range q.Dimensions {
 		if name != "DBInstanceIdentifier" {
 			v.fail("%s: a Performance Insights signal takes only the dimension DBInstanceIdentifier", path)
@@ -767,7 +777,9 @@ func (v *validator) signalPerformanceInsights(path, query string, envs map[strin
 		switch {
 		case m.Namespace != "AWS/RDS" || len(m.Dimensions) != 1 || instances == nil:
 			v.fail("%s: Performance Insights metric %s needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension in environment %s", path, q.Metric, envName)
-		case q.By != "" && q.Dimensions["DBInstanceIdentifier"] == "" && len(instances) > 1:
+		case instance != "" && !slices.Contains(instances, instance):
+			v.fail("%s: DBInstanceIdentifier %q is not bound in environment %s", path, instance, envName)
+		case q.By != "" && instance == "" && len(instances) > 1:
 			v.fail("%s: a grouped Performance Insights signal must name one DBInstanceIdentifier, environment %s binds %d", path, envName, len(instances))
 		}
 	}
