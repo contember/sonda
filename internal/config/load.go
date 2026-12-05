@@ -155,18 +155,18 @@ type rawErrorBinding struct {
 // rawBinding holds the fields of every log, metric and trace binding variant; the source
 // type decides which of them are allowed.
 type rawBinding struct {
-	Source       string            `yaml:"source"`
-	Selector     string            `yaml:"selector"`
-	Script       string            `yaml:"script"`
-	LogGroups    []string          `yaml:"log_groups"`
-	Bucket       string            `yaml:"bucket"`
-	Prefix       string            `yaml:"prefix"`
-	LoadBalancer string            `yaml:"load_balancer"`
-	Namespace    string            `yaml:"namespace"`
-	Dimensions   map[string]string `yaml:"dimensions"`
-	Service      string            `yaml:"service"`
-	Project      string            `yaml:"project"`
-	Environment  string            `yaml:"environment"`
+	Source       string                     `yaml:"source"`
+	Selector     string                     `yaml:"selector"`
+	Script       string                     `yaml:"script"`
+	LogGroups    []string                   `yaml:"log_groups"`
+	Bucket       string                     `yaml:"bucket"`
+	Prefix       string                     `yaml:"prefix"`
+	LoadBalancer string                     `yaml:"load_balancer"`
+	Namespace    string                     `yaml:"namespace"`
+	Dimensions   map[string]dimensionValues `yaml:"dimensions"`
+	Service      string                     `yaml:"service"`
+	Project      string                     `yaml:"project"`
+	Environment  string                     `yaml:"environment"`
 
 	DurableObjectNamespaces map[string]string `yaml:"durable_object_namespaces"`
 	D1Databases             map[string]string `yaml:"d1_databases"`
@@ -1272,19 +1272,53 @@ func (v *validator) albLogs(path string, raw rawBinding, src *Source) *ALBLogs {
 	}
 }
 
-// maxDimensionFilters is the limit of dimension filters in one ListMetrics call.
-const maxDimensionFilters = 10
+// dimensionValues is one value of a dimension, or a list of them.
+type dimensionValues []string
 
-func (v *validator) dimensions(path string, raw map[string]string) map[string]string {
+func (d *dimensionValues) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		*d = dimensionValues{node.Value}
+		return nil
+	}
+	var values []string
+	if err := node.Decode(&values); err != nil {
+		return errors.New("a dimension value must be a string or a list of strings")
+	}
+	*d = values
+	return nil
+}
+
+const (
+	// maxDimensionFilters is the limit of dimension filters in one ListMetrics call.
+	maxDimensionFilters = 10
+	// maxDimensionSeries bounds the combinations of dimension values a metric is read for.
+	maxDimensionSeries = 20
+)
+
+func (v *validator) dimensions(path string, raw map[string]dimensionValues) map[string][]string {
 	if len(raw) == 0 || len(raw) > maxDimensionFilters {
 		v.fail("%s.dimensions must have 1 to %d entries for aws sources", path, maxDimensionFilters)
 	}
-	for name, value := range raw {
-		if name == "" || value == "" {
+	out := make(map[string][]string, len(raw))
+	combinations := 1
+	for name, values := range raw {
+		if name == "" || len(values) == 0 || slices.Contains(values, "") {
 			v.fail("%s.dimensions: names and values must not be empty", path)
 		}
+		seen := map[string]bool{}
+		for _, value := range values {
+			if seen[value] {
+				v.fail("%s.dimensions.%s: %q is listed twice", path, name, value)
+			}
+			seen[value] = true
+		}
+		combinations *= max(len(values), 1)
+		out[name] = slices.Clone(values)
 	}
-	return raw
+	if combinations > maxDimensionSeries {
+		v.fail("%s.dimensions allow %d combinations of values, at most %d", path, combinations, maxDimensionSeries)
+	}
+	return out
 }
 
 func (v *validator) sourceRef(path, name string, sources map[string]*Source, want ...SourceType) *Source {

@@ -40,6 +40,11 @@ func CloudWatchMetricSourceRef(query string) api.SourceRef {
 	return api.SourceRef{Kind: cloudWatchKind, Query: query}
 }
 
+// PerformanceInsightsSourceRef describes a Performance Insights query. It has no link.
+func PerformanceInsightsSourceRef(query string) api.SourceRef {
+	return api.SourceRef{Kind: "performance-insights", Query: query}
+}
+
 // jsurlString writes a jsurl string: a quote, then the UTF-8 bytes with every byte outside
 // [A-Za-z0-9_.-] written as *xx, which also escapes the jsurl syntax characters ~'()*!.
 func jsurlString(s string) string {

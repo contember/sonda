@@ -157,7 +157,7 @@ func bindings(env *config.Environment) []bindingView {
 		default:
 			scope := "namespace " + b.Namespace
 			for _, k := range sortedKeys(b.Dimensions) {
-				scope += ", " + k + "=" + b.Dimensions[k]
+				scope += ", " + k + "=" + strings.Join(b.Dimensions[k], "|")
 			}
 			add("metrics", b.Source, scope)
 		}

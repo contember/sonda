@@ -24,6 +24,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Load balancer access logs | A `logs` backend of the aws source that reads an Application Load Balancer's log files from S3 itself, with a JSON query of three fixed views (requests, minutes, connections) | Athena over the bucket; a capability of its own | Athena needs a table, a results bucket and per-query billing, and its SQL can name any table. The files are small and named by load balancer and interval, so the scope is a key prefix. The data is log lines like the other `logs` backends, so the `logs` grant fits. |
 | Logs Insights scoping | Own lexer `internal/insights` and an allowlist of commands | Rely on the `logGroupIdentifiers` API parameter alone | The query text can read other log groups itself (`SOURCE`, `join`, `appendcols`). AWS does not document which wins. |
 | CloudWatch metrics | Only `MetricStat`, from JSON `{metric, stat, dimensions}` | `Expression`, `SEARCH`, Metrics Insights | They cannot be scoped (section 6). |
+| Several values of a CloudWatch dimension | A binding dimension may list values; a query reads one `MetricStat` per combination, at most 20 | A service per instance; binding a cluster and resolving its instances | Aurora publishes some metrics (`DBLoad`) only per instance, and an instance-level view is the point. A list stays an exact allow list, like log groups; resolving members at query time would widen the scope when the cluster gains an instance. |
+| RDS Performance Insights | `db.*` and `os.*` metrics of a binding of namespace `AWS/RDS` with only `DBInstanceIdentifier` go to `GetResourceMetrics`, optionally grouped by a fixed set of dimension groups | A capability of its own; any dimension group | The question is the same as for the instance's CloudWatch metrics, and the instances are already bound there. `db.sql` carries statements with their literal values and `db.host` the clients' addresses, so they are not offered; `db.sql_tokenized` has placeholders instead of values. |
 | Cloudflare queries | A JSON subset of the Workers Observability query, AND-wrapped with the script filter | Passthrough of the full request body | `queryId` runs a saved query and `datasets` changes what is read; both could bypass the filters. |
 | Vercel logs | The Observability events API that the Vercel CLI's `logs` command uses | The documented per-deployment runtime logs stream | The stream covers one deployment and has no filter or range. The events API is not in Vercel's public OpenAPI spec, so it may change without notice. |
 | Cloudflare metrics | Fixed catalog over GraphQL Analytics datasets of Workers, Durable Objects, D1, Queues and R2, query built by the server | Agent-written GraphQL | GraphQL can name any script, resource or account. The server sets `accountTag`, the bound script or resource IDs and the range as variables. |
@@ -114,7 +116,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `logs` | `vercel` | `project` (the ID `prj_…`; Vercel returns nothing for a name) + Vercel `environment`, e.g. `production`, `preview` |
   | `metrics` | `prometheus` | `selector`, e.g. `{job="engine", namespace="prod"}` |
   | `metrics` | `cloudflare` | `script`; optional `durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets` (resource name → ID) |
-  | `metrics` | `aws` | `namespace` + `dimensions` (1 to 10) |
+  | `metrics` | `aws` | `namespace` + `dimensions` (1 to 10; a value or a list of values, at most 20 combinations) |
   | `traces` | `tempo` | `service` (`resource.service.name`) |
   | `traces` | `cloudflare` | `script` |
   | `traces` | `sentry` | `project` + Sentry `environment` |
@@ -983,11 +985,21 @@ Neither accepts query text from the agent:
 - CloudWatch: `{metric, stat, dimensions}`. `stat` is `SampleCount`, `Average`, `Sum`,
   `Minimum`, `Maximum` or a percentile (`p99`, `p99.9`). The namespace and the scope dimensions
   come from the binding. An agent dimension with a scope key and a different value is
-  `invalid_query`; others are added, up to 30 in all. Sonda sends one `MetricStat`. Its period
+  `invalid_query`; others are added, up to 30 in all. Sonda sends one `MetricStat` per
+  combination of the binding's dimension values (an agent dimension with a listed key narrows
+  it to that value, which must be listed), each a series labeled with its dimensions. Its period
   is the step rounded up to whole minutes and capped at the range; the response reports it as
   the step. `Expression` is never sent: metric math, `SEARCH` and Metrics Insights select
   metrics across namespaces and dimensions, and no dimension can be added to them to restrict
   the result.
+- Performance Insights: a metric named `db.*` or `os.*` (`{metric, by, limit, dimensions}`, no
+  `stat`) is read with `GetResourceMetrics` for each bound DB instance, resolved to its
+  `DbiResourceId` with `DescribeDBInstances`. It needs a binding of namespace `AWS/RDS` whose only
+  dimension is `DBInstanceIdentifier`, because Performance Insights cannot be narrowed by other
+  dimensions. `by` groups `db.load.*` by `db.sql_tokenized`, `db.wait_event`,
+  `db.wait_event_type`, `db.user`, `db.name` or `db.application`, top `limit` (default 10, at
+  most 25), with the group's fixed dimensions. The period is the smallest of 1 minute,
+  5 minutes, 1 hour or 1 day that is at least the step.
 
 ### Contember GraphQL
 
@@ -1482,7 +1494,10 @@ Rules:
   `logs:ListLogGroupsForQuery`, `logs:GetLogGroupFields`, plus `kms:Decrypt` on the keys of
   encrypted log groups; for load balancer access logs `s3:ListBucket` on the bucket with the
   condition `s3:prefix` like the key prefix of section 6 and `s3:GetObject` on the objects under
-  it; for metrics `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`; for
+  it; for metrics `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`, and for Performance
+  Insights `pi:GetResourceMetrics` on `metrics/rds/<DbiResourceId>` of the bound instances,
+  `rds:DescribeDBInstances`, and `kms:Decrypt` on the instances' Performance Insights key with
+  the condition `kms:ViaService` = `rds.<region>.amazonaws.com`; for
   ECS workloads `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`,
   `ecs:DescribeTaskDefinition` (task definitions return variable values, which IAM cannot
   exclude; Sonda drops them; the action supports no resource-level permissions, so it needs

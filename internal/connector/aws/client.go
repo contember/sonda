@@ -1,5 +1,6 @@
-// Package aws queries CloudWatch Logs Insights, CloudWatch Metrics, load balancer access logs in
-// S3, the tasks of ECS services, ECR images with their scan findings, and the configuration of RDS, ElastiCache, ACM, Lambda and
+// Package aws queries CloudWatch Logs Insights, CloudWatch Metrics, RDS Performance Insights,
+// load balancer access logs in S3, the tasks of ECS services, ECR images with their scan
+// findings, and the configuration of RDS, ElastiCache, ACM, Lambda and
 // EKS resources.
 package aws
 
@@ -21,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
+	"github.com/aws/aws-sdk-go-v2/service/pi"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -63,6 +65,7 @@ type Client struct {
 	lambda   lambdaAPI
 	eks      eksAPI
 	s3       s3API
+	pi       piAPI
 	// scans keeps the scan summaries of listed images.
 	scans *scanCache
 	// accountMu guards accountID, the account of Sonda's credentials once resolved.
@@ -84,6 +87,7 @@ func New(src *config.Source, cfg sdkaws.Config) *Client {
 	c.lambda = lambda.NewFromConfig(cfg)
 	c.eks = eks.NewFromConfig(cfg)
 	c.s3 = s3.NewFromConfig(cfg)
+	c.pi = pi.NewFromConfig(cfg)
 	return c
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -351,8 +352,8 @@ func TestMetricScopeVariants(t *testing.T) {
 	if !ok || cw.Namespace() != "AWS/RDS" || db.Dialect() != api.DialectCloudWatchMetric {
 		t.Fatalf("cloudwatch metric scope = %+v, %v", cw, ok)
 	}
-	cw.Dimensions()["DBClusterIdentifier"] = "billing"
-	if got := cw.Dimensions()["DBClusterIdentifier"]; got != "db" {
+	cw.Dimensions()["DBClusterIdentifier"][0] = "billing"
+	if got := cw.Dimensions()["DBClusterIdentifier"]; !slices.Equal(got, []string{"db"}) {
 		t.Errorf("scope mutated through Dimensions(): %s", got)
 	}
 	if _, ok := db.Prometheus(); ok {

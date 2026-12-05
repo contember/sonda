@@ -486,8 +486,15 @@ func TestParseBackends(t *testing.T) {
 	if len(db.Logs.LogGroups) != 1 || db.Logs.Dialect() != api.DialectLogsInsights {
 		t.Errorf("aws logs = %+v", db.Logs)
 	}
-	if db.Metrics.Namespace != "AWS/RDS" || db.Metrics.Dimensions["DBClusterIdentifier"] != "engine" || db.Metrics.Dialect() != api.DialectCloudWatchMetric {
+	if db.Metrics.Namespace != "AWS/RDS" || !slices.Equal(db.Metrics.Dimensions["DBClusterIdentifier"], []string{"engine"}) || db.Metrics.Dialect() != api.DialectCloudWatchMetric {
 		t.Errorf("aws metrics = %+v", db.Metrics)
+	}
+	listed, err := Parse([]byte(strings.Replace(backendsConfig, "{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [engine-1, engine-2] }", 1)), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listed.Services["db"].Environments["production"].Metrics.Dimensions; !slices.Equal(got["DBInstanceIdentifier"], []string{"engine-1", "engine-2"}) {
+		t.Errorf("listed dimensions = %v", got)
 	}
 	if db.Traces.ServiceName != "engine-api" || db.Traces.Dialect() != api.DialectTraceQL {
 		t.Errorf("tempo traces = %+v", db.Traces)
@@ -554,6 +561,10 @@ func TestParseBackendErrors(t *testing.T) {
 		{"aws metrics without namespace", [2]string{"namespace: AWS/RDS, ", ""}, "metrics.namespace is required"},
 		{"aws metrics without dimensions", [2]string{", dimensions: { DBClusterIdentifier: engine }", ""}, "dimensions must have 1 to 10 entries"},
 		{"aws metrics with too many dimensions", [2]string{"{ DBClusterIdentifier: engine }", "{ A: a, B: b, C: c, D: d, E: e, F: f, G: g, H: h, I: i, J: j, K: k }"}, "dimensions must have 1 to 10 entries"},
+		{"duplicate dimension value", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [a, a] }"}, `dimensions.DBInstanceIdentifier: "a" is listed twice`},
+		{"empty dimension list", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [] }"}, "must not be empty"},
+		{"too many dimension combinations", [2]string{"{ DBClusterIdentifier: engine }", "{ A: [a, b, c, d, e], B: [a, b, c, d, e] }"}, "allow 25 combinations of values, at most 20"},
+		{"dimension mapping", [2]string{"{ DBClusterIdentifier: engine }", "{ A: { b: c } }"}, "a string or a list of strings"},
 		{"log group ARN", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[\"arn:aws:logs:eu-west-1:1:log-group:/aws/x\"]"}, "must be a log group name, not an ARN"},
 		{"aws metrics with empty dimension", [2]string{"{ DBClusterIdentifier: engine }", `{ DBClusterIdentifier: "" }`}, "must not be empty"},
 		{"metrics on tempo", [2]string{"metrics:\n              source: cf", "metrics:\n              source: tempo"}, "expected prometheus, cloudflare or aws"},
