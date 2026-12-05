@@ -117,6 +117,7 @@ const (
 	DialectSentrySearch     Dialect = "sentry-search"
 	DialectVercelKQL        Dialect = "vercel-kql"
 	DialectContemberGraphQL Dialect = "contember-graphql"
+	DialectALBAccessLog     Dialect = "alb-access-log"
 )
 
 // BackendInfo tells the agent which source type serves a capability and which query dialect

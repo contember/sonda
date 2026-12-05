@@ -434,6 +434,20 @@ func backendsEnv() map[string]string {
 	return map[string]string{"CF_ACCOUNT_ID": "acc", "CF_TOKEN": "cf-secret", "ROLE_ARN": "arn:aws:iam::1:role/sonda"}
 }
 
+func TestParseALBLogsBinding(t *testing.T) {
+	text := strings.Replace(backendsConfig, "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }",
+		"logs: { source: aws, bucket: logs, prefix: lb/alb, load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188 }", 1)
+	cfg, err := Parse([]byte(text), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := cfg.Services["db"].Environments["production"].Logs
+	want := ALBLogs{Bucket: "logs", Prefix: "lb/alb", LoadBalancer: "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188", Account: "123456789012", Region: "eu-west-1", FileID: "app.web.50dc6c495c0c9188"}
+	if logs.ALB == nil || *logs.ALB != want || logs.LogGroups != nil || logs.Dialect() != api.DialectALBAccessLog {
+		t.Errorf("alb logs = %+v, dialect %s", logs.ALB, logs.Dialect())
+	}
+}
+
 func TestParseBackends(t *testing.T) {
 	cfg, err := Parse([]byte(backendsConfig), env(backendsEnv()))
 	if err != nil {
@@ -529,6 +543,12 @@ func TestParseBackendErrors(t *testing.T) {
 		{"log group pattern", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[/aws/rds/*]"}, "must be an exact name"},
 		{"empty log group", [2]string{"[/aws/rds/cluster/engine/postgresql]", `[""]`}, "empty log group name"},
 		{"duplicate log group", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[/a, /a]"}, `duplicate log group "/a"`},
+		{"alb logs with log groups", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/a], bucket: logs, load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188 }"}, "logs.log_groups is not allowed for aws sources"},
+		{"alb logs without load balancer", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, bucket: logs }"}, "must be the ARN of an Application Load Balancer"},
+		{"alb logs with a network load balancer", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, bucket: logs, load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/web/50dc6c495c0c9188 }"}, "must be the ARN of an Application Load Balancer"},
+		{"alb logs in another region", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, bucket: logs, load_balancer: arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188 }"}, "is not in the region of source aws (eu-west-1)"},
+		{"alb logs without bucket", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188 }"}, `logs.bucket: "" must be an S3 bucket name`},
+		{"alb logs prefix with slash", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, bucket: logs, prefix: alb/, load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188 }"}, "must be a key prefix without a slash at either end"},
 		{"aws logs with namespace", [2]string{"logs: { source: aws,", "logs: { source: aws, namespace: AWS/RDS,"}, "logs.namespace is not allowed for aws sources"},
 
 		{"aws metrics without namespace", [2]string{"namespace: AWS/RDS, ", ""}, "metrics.namespace is required"},

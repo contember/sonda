@@ -343,8 +343,8 @@ func (s SelectorScope) Selector() string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
-// LogScope restricts a log source to one service. Exactly one of Loki, Cloudflare, CloudWatch
-// and Vercel reports true, by source type.
+// LogScope restricts a log source to one service. Exactly one of Loki, Cloudflare, CloudWatch,
+// ALB and Vercel reports true, by source type and binding.
 type LogScope struct {
 	Target
 	binding *config.LogBinding
@@ -368,10 +368,17 @@ func (s LogScope) Cloudflare() (CloudflareScope, bool) {
 }
 
 func (s LogScope) CloudWatch() (LogGroupScope, bool) {
-	if s.binding.Source.Type != config.SourceAWS {
+	if s.binding.Source.Type != config.SourceAWS || s.binding.ALB != nil {
 		return LogGroupScope{}, false
 	}
 	return LogGroupScope{Target: s.Target, source: s.binding.Source, groups: s.binding.LogGroups}, true
+}
+
+func (s LogScope) ALB() (ALBLogScope, bool) {
+	if s.binding.Source.Type != config.SourceAWS || s.binding.ALB == nil {
+		return ALBLogScope{}, false
+	}
+	return ALBLogScope{Target: s.Target, source: s.binding.Source, logs: *s.binding.ALB}, true
 }
 
 func (s LogScope) Vercel() (VercelScope, bool) {
@@ -629,6 +636,18 @@ func (s LogGroupScope) Source() *config.Source { return s.source }
 
 // LogGroups returns a copy, so callers cannot change the scope.
 func (s LogGroupScope) LogGroups() []string { return slices.Clone(s.groups) }
+
+// ALBLogScope restricts an AWS account to the access log files of one load balancer.
+type ALBLogScope struct {
+	Target
+	source *config.Source
+	logs   config.ALBLogs
+}
+
+func (s ALBLogScope) Source() *config.Source { return s.source }
+
+// Logs returns a copy, so callers cannot change the scope.
+func (s ALBLogScope) Logs() config.ALBLogs { return s.logs }
 
 // CloudWatchMetricScope restricts an AWS account to one metric namespace and the service's
 // dimensions.

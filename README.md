@@ -14,6 +14,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **Prometheus** (and Mimir, Thanos, VictoriaMetrics, Grafana Cloud) | metrics, alerts |
 | **Cloudflare** Workers Observability and GraphQL Analytics | logs, metrics, traces |
 | **AWS CloudWatch** Logs Insights and metrics | logs, metrics |
+| **AWS Application Load Balancer** access logs in S3 | logs |
 | **AWS ECS** running tasks, deployments, service events and task definitions (variable names only) | workloads |
 | **AWS ECR** images and their scan findings | images |
 | **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry | resources |
@@ -120,6 +121,9 @@ parts that matter for security:
     Durable Object namespaces, D1 databases, queues and R2 buckets by name to their IDs
     (`durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets`).
   - CloudWatch `log_groups`: 1 to 50 exact log group names, no patterns or ARNs.
+  - Load balancer access logs: `bucket`, `prefix` and `load_balancer`, the ARN of one
+    Application Load Balancer in the source's region. Sonda reads only that load balancer's
+    files. They carry the clients' IP addresses, usually end users' ones.
   - CloudWatch metrics `namespace` and `dimensions`: 1 to 10 dimensions.
   - Tempo `service`: the `resource.service.name` of the service's spans.
   - Sentry errors `project` and `environment`, and optionally `query`: Sentry search terms ANDed
@@ -228,6 +232,16 @@ projects:
             metrics: { source: aws-prod, namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine } }
         signals:
           cpu: { metric: CPUUtilization, stat: Average }
+      engine-alb:
+        environments:
+          production:
+            # Access logs the load balancer writes to s3://example-elb-logs/alb/
+            logs:
+              source: aws-prod
+              bucket: example-elb-logs
+              prefix: alb
+              load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/engine/50dc6c495c0c9188
+            metrics: { source: aws-prod, namespace: AWS/ApplicationELB, dimensions: { LoadBalancer: app/engine/50dc6c495c0c9188 } }
       engine-api:
         environments:
           production:

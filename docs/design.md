@@ -21,6 +21,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Native queries | Allowed, in each backend's own dialect, scoped to one service by `policy` | Plain passthrough; string concatenation | Passthrough leaks other services. String concatenation protects only one selector. |
 | Query languages | Native dialect per backend (LogQL, PromQL, TraceQL, Logs Insights, Cloudflare query JSON, Vercel KQL, structured metric JSON) plus backend-neutral `logs search` and `traces search` | One Sonda query language translated to every backend | Agents already know the native dialects. A translated language covers only the common subset; the neutral search covers the common case. `describe` reports the dialect per capability. |
 | TraceQL scoping | Own lexer `internal/traceql` | Tempo's parser | Tempo is AGPL-licensed, like Loki. Sonda is MIT. Same approach as `internal/logql`. |
+| Load balancer access logs | A `logs` backend of the aws source that reads an Application Load Balancer's log files from S3 itself, with a JSON query of three fixed views (requests, minutes, connections) | Athena over the bucket; a capability of its own | Athena needs a table, a results bucket and per-query billing, and its SQL can name any table. The files are small and named by load balancer and interval, so the scope is a key prefix. The data is log lines like the other `logs` backends, so the `logs` grant fits. |
 | Logs Insights scoping | Own lexer `internal/insights` and an allowlist of commands | Rely on the `logGroupIdentifiers` API parameter alone | The query text can read other log groups itself (`SOURCE`, `join`, `appendcols`). AWS does not document which wins. |
 | CloudWatch metrics | Only `MetricStat`, from JSON `{metric, stat, dimensions}` | `Expression`, `SEARCH`, Metrics Insights | They cannot be scoped (section 6). |
 | Cloudflare queries | A JSON subset of the Workers Observability query, AND-wrapped with the script filter | Passthrough of the full request body | `queryId` runs a saved query and `datasets` changes what is read; both could bypass the filters. |
@@ -77,7 +78,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `loki` | Loki | logs | `url`, auth, headers |
   | `prometheus` | Prometheus, Mimir, Thanos, VictoriaMetrics, Grafana Cloud | metrics, alerts | `url`, auth, headers |
   | `cloudflare` | Workers Observability, GraphQL Analytics | logs, metrics, traces | `account_id`, bearer token; `url` defaults to `https://api.cloudflare.com/client/v4` |
-  | `aws` | CloudWatch Logs Insights, CloudWatch metrics, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
+  | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
   | `tempo` | Grafana Tempo | traces | `url`, auth, headers |
   | `kubernetes` | Kubernetes API server | workloads | `url`, bearer token; without `url`, the pod's service account (in-cluster); optional `argocd_namespace` where Argo CD Applications live |
   | `grafana` | Grafana-managed alerting | alerts | `url`, auth, headers |
@@ -109,7 +110,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `errors` | `sentry` | `project` + Sentry `environment` |
   | `logs` | `loki` | `selector`, e.g. `{app="engine", namespace="prod"}` |
   | `logs` | `cloudflare` | `script` (Worker script name) |
-  | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*` |
+  | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*`; or the access logs of one Application Load Balancer: `bucket`, optional `prefix` and `load_balancer` (its ARN, in the source's region) |
   | `logs` | `vercel` | `project` (the ID `prj_…`; Vercel returns nothing for a name) + Vercel `environment`, e.g. `production`, `preview` |
   | `metrics` | `prometheus` | `selector`, e.g. `{job="engine", namespace="prod"}` |
   | `metrics` | `cloudflare` | `script`; optional `durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets` (resource name → ID) |
@@ -125,7 +126,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
-  `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `logs-insights`,
+  `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `logs-insights`, `alb-access-log`,
   `cloudwatch-metric`, `sentry-search`, `vercel-kql`, `contember-graphql`. `describe` returns it per capability with the source type.
 - **Signal**: a named metrics query stored without scope, in the native dialect of the
   service's metrics backend. For Prometheus it is a PromQL string, e.g. `error_rate`; Sonda
@@ -374,7 +375,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 | Client | Upstream calls | Input |
 |---|---|---|
 | `cloudflare` | `POST /accounts/{account}/workers/observability/telemetry/query` (events, calculations, invocations, traces), `…/telemetry/keys`, `POST /graphql` | `policy` Cloudflare query, `CloudflareScope`, `telemetry.CloudflareMetricQuery` |
-| `aws` | Logs: `StartQuery`, `GetQueryResults`, `StopQuery`, `ListLogGroupsForQuery`, `GetLogGroupFields`. Metrics: `GetMetricData`, `ListMetrics`. ECS: `DescribeServices`, `ListTasks`, `DescribeTasks`, `DescribeTaskDefinition`. ECR: `DescribeImages`, `DescribeImageScanFindings`, `BatchGetImage` (index manifests only). RDS: `DescribeDBClusters`, `DescribeDBInstances`, `DescribeDBEngineVersions`, `DescribeDBMajorEngineVersions`, `DescribePendingMaintenanceActions`, `DescribeDBClusterSnapshots`, `DescribeDBSnapshots`, `DescribeEvents`. ElastiCache: `DescribeReplicationGroups`, `DescribeCacheClusters`, `DescribeCacheEngineVersions`, `DescribeUpdateActions`. ACM: `DescribeCertificate`. Lambda: `GetFunctionConfiguration`. EKS: `DescribeCluster`, `ListAddons`, `DescribeAddon`, `DescribeAddonVersions`, `DescribeClusterVersions`. STS: `GetCallerIdentity` | `policy` Insights query and CloudWatch metric, `LogGroupScope`, `CloudWatchMetricScope`, `ECSScope`, `ImageScope`, `ResourceScope` |
+| `aws` | Logs: `StartQuery`, `GetQueryResults`, `StopQuery`, `ListLogGroupsForQuery`, `GetLogGroupFields`. Load balancer access logs: S3 `ListObjectsV2`, `GetObject`. Metrics: `GetMetricData`, `ListMetrics`. ECS: `DescribeServices`, `ListTasks`, `DescribeTasks`, `DescribeTaskDefinition`. ECR: `DescribeImages`, `DescribeImageScanFindings`, `BatchGetImage` (index manifests only). RDS: `DescribeDBClusters`, `DescribeDBInstances`, `DescribeDBEngineVersions`, `DescribeDBMajorEngineVersions`, `DescribePendingMaintenanceActions`, `DescribeDBClusterSnapshots`, `DescribeDBSnapshots`, `DescribeEvents`. ElastiCache: `DescribeReplicationGroups`, `DescribeCacheClusters`, `DescribeCacheEngineVersions`, `DescribeUpdateActions`. ACM: `DescribeCertificate`. Lambda: `GetFunctionConfiguration`. EKS: `DescribeCluster`, `ListAddons`, `DescribeAddon`, `DescribeAddonVersions`, `DescribeClusterVersions`. STS: `GetCallerIdentity` | `policy` Insights query, access log query and CloudWatch metric, `LogGroupScope`, `ALBLogScope`, `CloudWatchMetricScope`, `ECSScope`, `ImageScope`, `ResourceScope` |
 | `tempo` | `GET /api/search`, `GET /api/v2/traces/{id}` | `policy` TraceQL, trace ID |
 | `vercel` | `POST /v1/observability/events` (event `vercel.log`) | `policy` Vercel query, `VercelScope` |
 | `contember` | `POST /content/{project}/{stage}`: introspection, and queries without variables | `ContemberScope`, `policy.ContemberGraphQL` |
@@ -894,6 +895,35 @@ drop the scope. Matchers combine with AND, so:
   range end); other queries return lines.
 - The IAM restriction of `logs:StartQuery` to the configured log groups adds an independent
   layer (section 12).
+
+### Load balancer access logs
+
+- The binding names the bucket, the prefix the load balancer writes to and its ARN. The account,
+  region and the load balancer's file name part (`app.<name>.<id>`) come from the ARN, so every
+  key Sonda lists or reads starts with
+  `<prefix>/AWSLogs/<account>/elasticloadbalancing/<region>/<yyyy>/<mm>/<dd>/<account>_elasticloadbalancing_<region>_app.<name>.<id>_`.
+  The query text cannot change any part of it.
+- The query is JSON in the `alb-access-log` dialect: a `view` and filters (`host`, `client` as
+  ip or ip:port, `path` prefix, `method`, `elb_status`, `target_status`, `contains`,
+  `min_delay`), decoded strictly. `logs search` takes the same fields in `where`.
+  - `requests`: one JSON line per request, newest first: request creation time, request,
+    target and response processing time, the delivery delay (time − request creation time −
+    the three processing times), both status codes, bytes, client ip:port, connection type,
+    method, host and path. The query string and the user agent are dropped.
+  - `minutes`: series per step (default 1 minute): p50, p90 and p99 of a `measure` (`delay`,
+    `total`, `request`, `target`, `response`) in milliseconds, requests and 460s.
+  - `connections`: one line per client ip:port, which the load balancer keeps for a
+    connection: first request, last response, requests and the most requests open at once.
+- A file is named by the end of its 5-minute interval; Sonda lists the files whose interval
+  overlaps the range and keeps entries whose time is in it.
+- Limits: a range of at most 6 hours, at most 256 MiB of compressed files per query (checked
+  from the listing before any download, `limit_exceeded`), at most 2 million requests kept
+  for the minutes and connections views. Files are read 8 at a time and parsed as a gzip
+  stream; the requests view keeps only the newest lines it returns.
+- Entries carry the IP addresses of the load balancer's clients, which are end users unless a
+  proxy sits in front; the `logs` grant on the service opens them, like other request logs.
+- An IAM policy that allows `s3:GetObject` only under the key prefix above, and
+  `s3:ListBucket` only with that `s3:prefix`, adds an independent layer (section 12).
 
 ### Vercel runtime logs
 
@@ -1441,7 +1471,9 @@ Rules:
 - **AWS role.** Grant Sonda only the read-only actions of the capabilities it serves from the
   account: for logs `logs:StartQuery`, `logs:GetQueryResults`, `logs:StopQuery`,
   `logs:ListLogGroupsForQuery`, `logs:GetLogGroupFields`, plus `kms:Decrypt` on the keys of
-  encrypted log groups; for metrics `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`; for
+  encrypted log groups; for load balancer access logs `s3:ListBucket` on the bucket with the
+  condition `s3:prefix` like the key prefix of section 6 and `s3:GetObject` on the objects under
+  it; for metrics `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`; for
   ECS workloads `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`,
   `ecs:DescribeTaskDefinition` (task definitions return variable values, which IAM cannot
   exclude; Sonda drops them; the action supports no resource-level permissions, so it needs
