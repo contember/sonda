@@ -1,6 +1,7 @@
 package shape
 
 import (
+	"encoding/json"
 	"math"
 	"sort"
 	"time"
@@ -50,6 +51,24 @@ func FitLines(lines []api.LogLine, budget int) (kept []api.LogLine, truncated bo
 		}
 	}
 	return lines, false
+}
+
+// FitGroups keeps groups from the start until their encoded size reaches budget bytes. Patterns
+// and examples of long lines, JSON lines above all, take up to twice their length once escaped,
+// so the group count alone does not bound the response. It always keeps at least one group.
+func FitGroups(groups []api.LogGroup, budget int) (kept []api.LogGroup, truncated bool) {
+	size := 0
+	for i, group := range groups {
+		encoded, err := json.Marshal(group)
+		if err != nil {
+			return groups[:i], true
+		}
+		size += len(encoded)
+		if size > budget && i > 0 {
+			return groups[:i], true
+		}
+	}
+	return groups, false
 }
 
 // Groups clusters sampled lines into patterns with Drain. Assignment maps each line to its

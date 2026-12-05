@@ -99,3 +99,14 @@ func TestFlatten(t *testing.T) {
 		t.Errorf("lines = %v, want %v", sample.Lines, want)
 	}
 }
+
+func TestFitGroups(t *testing.T) {
+	groups := []api.LogGroup{{Pattern: strings.Repeat(`"`, 100)}, {Pattern: "b"}}
+	kept, truncated := FitGroups(groups, 150)
+	if len(kept) != 1 || !truncated {
+		t.Errorf("kept %d, truncated %v: escaped quotes must count twice", len(kept), truncated)
+	}
+	if kept, truncated := FitGroups(groups[:1], 10); len(kept) != 1 || truncated {
+		t.Error("the first group must always be kept")
+	}
+}
