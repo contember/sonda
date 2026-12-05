@@ -191,12 +191,14 @@ write the service name, selector, script, log group or namespace yourself.
   optional `dimensions` narrow further. No metric math or `SEARCH`. The step is rounded up to
   whole minutes. When the service binds several values of a dimension (e.g. two DB
   instances), a query returns one series per value; `dimensions` picks one.
-- On an RDS service bound by `DBInstanceIdentifier`, a metric named `db.*` or `os.*` reads
-  Performance Insights, without `stat`: `{"metric":"db.load.avg"}` is the average active
-  sessions; `{"metric":"db.load.avg","by":"db.sql_tokenized","limit":10}` the top SQL
-  (normalized, with placeholders for values) and `"by":"db.wait_event"` the top wait events,
-  one series per instance and group. Other groups: `db.wait_event_type`, `db.user`, `db.name`,
-  `db.application`. The step is 1 minute, 5 minutes, 1 hour or 1 day.
+- On an RDS service bound by `DBInstanceIdentifier`, a metric named `db.*` or `os.*` without
+  `stat` reads Performance Insights: `{"metric":"db.load.avg"}` is the average active sessions,
+  one series per instance. `by` reads one instance, so add
+  `"dimensions":{"DBInstanceIdentifier":"…"}` when the service binds several:
+  `{"metric":"db.load.avg","by":"db.sql_tokenized","limit":10,"dimensions":{…}}` gives the top
+  SQL (normalized, with placeholders for values), `"by":"db.wait_event"` the top wait events
+  and `"by":"db.wait_event_type"` their types. The step is 1 minute, 5 minutes, 1 hour or
+  1 day.
 - `traceql` needs a `{ … }` filter at the start and after every grouping `(`. Pipeline stages
   such as `| count() > 1`, `| by(…)` and `| select(…)` are fine. `rootName`, `parent` and
   comments are rejected. TraceQL metrics (`| rate()`) are not supported.

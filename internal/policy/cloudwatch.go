@@ -232,7 +232,11 @@ func ScopeCloudWatchMetric(scope authz.CloudWatchMetricScope, text string) (Clou
 		return CloudWatchMetric{}, err
 	}
 	if q.PerformanceInsights() {
-		return CloudWatchMetric{}, apierr.InvalidQuery("%s is a Performance Insights metric", q.Metric)
+		return CloudWatchMetric{}, apierr.InvalidQuery("%s without a stat is a Performance Insights metric", q.Metric)
+	}
+	// AWS/RDS has no db.* or os.* metrics, so such a name with a stat is a mistaken PI query.
+	if scope.Namespace() == "AWS/RDS" && telemetry.IsPerformanceInsightsMetric(q.Metric) {
+		return CloudWatchMetric{}, apierr.InvalidQuery("%s is a Performance Insights metric, which takes no stat; name the statistic in the metric, e.g. db.load.avg", q.Metric)
 	}
 	allowed, err := narrowDimensions(scope, q.Dimensions)
 	if err != nil {
@@ -347,7 +351,7 @@ func ScopePerformanceInsights(scope authz.CloudWatchMetricScope, text string) (P
 	}
 	dimensions := scope.Dimensions()
 	if scope.Namespace() != "AWS/RDS" || len(dimensions) != 1 || dimensions["DBInstanceIdentifier"] == nil {
-		return PerformanceInsightsQuery{}, apierr.InvalidQuery("Performance Insights needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension")
+		return PerformanceInsightsQuery{}, apierr.InvalidQuery("%s without a stat is a Performance Insights metric, which needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension; add a stat to read a CloudWatch metric", q.Metric)
 	}
 	for name := range q.Dimensions {
 		if name != "DBInstanceIdentifier" {
@@ -359,6 +363,10 @@ func ScopePerformanceInsights(scope authz.CloudWatchMetricScope, text string) (P
 		return PerformanceInsightsQuery{}, err
 	}
 	result := PerformanceInsightsQuery{metric: q.Metric, group: q.By, instances: allowed["DBInstanceIdentifier"]}
+	// One instance's top groups plus its total fit the series cap; several would be cut by name.
+	if q.By != "" && len(result.instances) > 1 {
+		return PerformanceInsightsQuery{}, apierr.InvalidQuery("a grouped Performance Insights query reads one DB instance; add \"dimensions\": {\"DBInstanceIdentifier\": ...} with one of %q", result.instances)
+	}
 	if q.By != "" {
 		result.limit = q.Limit
 		if result.limit == 0 {

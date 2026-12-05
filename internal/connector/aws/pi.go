@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -50,6 +51,8 @@ func (c *Client) PerformanceInsights(ctx context.Context, q policy.PerformanceIn
 	}
 	matrix := model.Matrix{}
 	for _, instance := range q.Instances() {
+		// A key is merged across pages in case one spans them.
+		streams := map[model.Fingerprint]*model.SampleStream{}
 		resourceID, err := c.piResourceID(ctx, instance)
 		if err != nil {
 			return nil, 0, err
@@ -69,9 +72,17 @@ func (c *Client) PerformanceInsights(ctx context.Context, q policy.PerformanceIn
 				return nil, 0, c.apiError("GetResourceMetrics", err)
 			}
 			for _, item := range page.MetricList {
-				if stream := piStream(instance, item); len(stream.Values) > 0 {
-					matrix = append(matrix, stream)
+				stream := piStream(instance, item)
+				if len(stream.Values) == 0 {
+					continue
 				}
+				if seen, ok := streams[stream.Metric.Fingerprint()]; ok {
+					seen.Values = append(seen.Values, stream.Values...)
+					slices.SortFunc(seen.Values, func(a, b model.SamplePair) int { return cmp.Compare(a.Timestamp, b.Timestamp) })
+					continue
+				}
+				streams[stream.Metric.Fingerprint()] = stream
+				matrix = append(matrix, stream)
 			}
 		}
 	}

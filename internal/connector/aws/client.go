@@ -1,7 +1,6 @@
 // Package aws queries CloudWatch Logs Insights, CloudWatch Metrics, RDS Performance Insights,
 // load balancer access logs in S3, the tasks of ECS services, ECR images with their scan
-// findings, and the configuration of RDS, ElastiCache, ACM, Lambda and
-// EKS resources.
+// findings, and the configuration of RDS, ElastiCache, ACM, Lambda and EKS resources.
 package aws
 
 import (

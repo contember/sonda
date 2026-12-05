@@ -3,6 +3,8 @@ package aws
 import (
 	"context"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/pi"
 	pitypes "github.com/aws/aws-sdk-go-v2/service/pi/types"
 	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
@@ -90,25 +93,43 @@ func TestMetricNamesOfEveryInstance(t *testing.T) {
 
 type fakePI struct {
 	inputs []pi.GetResourceMetricsInput
-	out    map[string]*pi.GetResourceMetricsOutput
+	// pages are the responses by resource ID, chained with NextToken.
+	pages map[string][]pi.GetResourceMetricsOutput
+	err   error
 }
 
 func (f *fakePI) GetResourceMetrics(_ context.Context, in *pi.GetResourceMetricsInput, _ ...func(*pi.Options)) (*pi.GetResourceMetricsOutput, error) {
 	f.inputs = append(f.inputs, *in)
-	return f.out[*in.Identifier], nil
+	if f.err != nil {
+		return nil, f.err
+	}
+	page := 0
+	if in.NextToken != nil {
+		page, _ = strconv.Atoi(*in.NextToken)
+	}
+	pages := f.pages[*in.Identifier]
+	if page >= len(pages) {
+		return &pi.GetResourceMetricsOutput{}, nil
+	}
+	out := pages[page]
+	if page+1 < len(pages) {
+		out.NextToken = sdkaws.String(strconv.Itoa(page + 1))
+	}
+	return &out, nil
+}
+
+func piPoint(minute int, v float64) pitypes.DataPoint {
+	return pitypes.DataPoint{Timestamp: sdkaws.Time(at(minute)), Value: sdkaws.Float64(v)}
 }
 
 func TestPerformanceInsightsTopSQL(t *testing.T) {
 	cfg, scope := instancesScope(t)
-	point := func(minute int, v float64) pitypes.DataPoint {
-		return pitypes.DataPoint{Timestamp: sdkaws.Time(at(minute)), Value: sdkaws.Float64(v)}
-	}
-	fake := &fakePI{out: map[string]*pi.GetResourceMetricsOutput{
-		"db-RES1": {MetricList: []pitypes.MetricKeyDataPoints{
-			{Key: &pitypes.ResponseResourceMetricKey{Metric: sdkaws.String("db.load.avg")}, DataPoints: []pitypes.DataPoint{point(0, 3)}},
+	fake := &fakePI{pages: map[string][]pi.GetResourceMetricsOutput{
+		"db-RES1": {{MetricList: []pitypes.MetricKeyDataPoints{
+			{Key: &pitypes.ResponseResourceMetricKey{Metric: sdkaws.String("db.load.avg")}, DataPoints: []pitypes.DataPoint{piPoint(0, 3)}},
 			{Key: &pitypes.ResponseResourceMetricKey{Metric: sdkaws.String("db.load.avg"), Dimensions: map[string]string{"db.sql_tokenized.statement": "SELECT ? FROM t", "db.sql_tokenized.id": "A1"}},
-				DataPoints: []pitypes.DataPoint{point(0, 2), {Timestamp: sdkaws.Time(at(5))}}},
-		}},
+				DataPoints: []pitypes.DataPoint{piPoint(0, 2), {Timestamp: sdkaws.Time(at(5))}}},
+		}}},
 	}}
 	c := testClient(cfg, nil, nil)
 	c.pi = fake
@@ -141,5 +162,58 @@ func TestPerformanceInsightsTopSQL(t *testing.T) {
 	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
 	if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery {
 		t.Errorf("disabled: err = %v", err)
+	}
+}
+
+func TestPerformanceInsightsInstancesAndPages(t *testing.T) {
+	cfg, scope := instancesScope(t)
+	load := &pitypes.ResponseResourceMetricKey{Metric: sdkaws.String("db.load.avg")}
+	fake := &fakePI{pages: map[string][]pi.GetResourceMetricsOutput{
+		// One key split across two pages is merged into one series.
+		"db-RES1": {
+			{MetricList: []pitypes.MetricKeyDataPoints{{Key: load, DataPoints: []pitypes.DataPoint{piPoint(5, 2)}}}},
+			{MetricList: []pitypes.MetricKeyDataPoints{{Key: load, DataPoints: []pitypes.DataPoint{piPoint(0, 1)}}}},
+		},
+		"db-RES2": {{MetricList: []pitypes.MetricKeyDataPoints{{Key: load, DataPoints: []pitypes.DataPoint{piPoint(0, 4)}}}}},
+	}}
+	c := testClient(cfg, nil, nil)
+	c.pi = fake
+	c.rds = &fakeResources{instances: []rdstypes.DBInstance{
+		{DBInstanceIdentifier: sdkaws.String("db-1"), DbiResourceId: sdkaws.String("db-RES1"), PerformanceInsightsEnabled: sdkaws.Bool(true)},
+		{DBInstanceIdentifier: sdkaws.String("db-2"), DbiResourceId: sdkaws.String("db-RES2"), PerformanceInsightsEnabled: sdkaws.Bool(true)},
+	}}
+	q, err := policy.ScopePerformanceInsights(scope, `{"metric":"db.load.avg"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrix, used, err := c.PerformanceInsights(context.Background(), q, testRange, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != time.Minute || len(fake.inputs) != 3 || fake.inputs[0].MetricQueries[0].GroupBy != nil {
+		t.Errorf("period = %s, inputs = %+v", used, fake.inputs)
+	}
+	if len(matrix) != 2 || matrix[0].Metric["DBInstanceIdentifier"] != "db-1" || len(matrix[0].Values) != 2 || matrix[0].Values[0].Value != 1 ||
+		matrix[1].Metric["DBInstanceIdentifier"] != "db-2" || matrix[1].Values[0].Value != 4 {
+		t.Errorf("matrix = %v", matrix)
+	}
+
+	if _, used, _ := c.PerformanceInsights(context.Background(), q, testRange, 48*time.Hour); used != 24*time.Hour {
+		t.Errorf("period for a 2-day step = %s, want the largest, 1 day", used)
+	}
+
+	fake.err = &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "denied"}
+	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeUpstreamError || !strings.Contains(e.Message, "GetResourceMetrics") {
+		t.Errorf("API error: err = %v", err)
+	}
+
+	fake.err = nil
+	c.rds = &fakeResources{instances: []rdstypes.DBInstance{
+		{DBInstanceIdentifier: sdkaws.String("db-1"), DbiResourceId: sdkaws.String("db-RES1"), PerformanceInsightsEnabled: sdkaws.Bool(true)},
+	}}
+	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeUpstreamError || !strings.Contains(e.Message, "db-2 not found") {
+		t.Errorf("missing instance: err = %v", err)
 	}
 }

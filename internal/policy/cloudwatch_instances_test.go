@@ -11,8 +11,13 @@ import (
 	"github.com/contember/sonda/internal/identities"
 )
 
-// instanceScope binds the metrics of two DB instances.
+// instanceScope binds RDS metrics with the dimensions.
 func instanceScope(t *testing.T, dimensions string) authz.CloudWatchMetricScope {
+	t.Helper()
+	return metricScope(t, "AWS/RDS", dimensions)
+}
+
+func metricScope(t *testing.T, namespace, dimensions string) authz.CloudWatchMetricScope {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`
 sources:
@@ -23,7 +28,7 @@ projects:
       db:
         environments:
           production:
-            metrics: { source: aws, namespace: AWS/RDS, dimensions: `+dimensions+` }
+            metrics: { source: aws, namespace: `+namespace+`, dimensions: `+dimensions+` }
 `), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +65,10 @@ func TestCloudWatchMetricOneSeriesPerInstance(t *testing.T) {
 	if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery {
 		t.Errorf("Performance Insights metric as CloudWatch: err = %v", err)
 	}
+	_, err = ScopeCloudWatchMetric(scope, `{"metric":"db.load.avg","stat":"Average"}`)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery || !strings.Contains(e.Message, "takes no stat") {
+		t.Errorf("Performance Insights metric with a stat: err = %v", err)
+	}
 	if got := CloudWatchSeries(scope); len(got) != 2 {
 		t.Errorf("series = %v", got)
 	}
@@ -67,16 +76,20 @@ func TestCloudWatchMetricOneSeriesPerInstance(t *testing.T) {
 
 func TestScopePerformanceInsights(t *testing.T) {
 	scope := instanceScope(t, `{ DBInstanceIdentifier: [db-1, db-2] }`)
-	text := `{"metric":"db.load.avg","by":"db.sql_tokenized"}`
-	if !IsPerformanceInsightsQuery(text) || IsPerformanceInsightsQuery(`{"metric":"DBLoad","stat":"Average"}`) {
+	text := `{"metric":"db.load.avg"}`
+	if !IsPerformanceInsightsQuery(text) || IsPerformanceInsightsQuery(`{"metric":"DBLoad","stat":"Average"}`) || IsPerformanceInsightsQuery(`{"metric":"db.load.avg","stat":"Average"}`) {
 		t.Error("IsPerformanceInsightsQuery")
 	}
 	q, err := ScopePerformanceInsights(scope, text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"metric":"db.load.avg","by":"db.sql_tokenized","limit":10,"instances":["db-1","db-2"]}`; q.String() != want {
+	if want := `{"metric":"db.load.avg","instances":["db-1","db-2"]}`; q.String() != want {
 		t.Errorf("String() = %s, want %s", q, want)
+	}
+	q, err = ScopePerformanceInsights(scope, `{"metric":"db.load.avg","by":"db.sql_tokenized","dimensions":{"DBInstanceIdentifier":"db-1"}}`)
+	if want := `{"metric":"db.load.avg","by":"db.sql_tokenized","limit":10,"instances":["db-1"]}`; err != nil || q.String() != want {
+		t.Errorf("grouped = %s, %v, want %s", q, err, want)
 	}
 	q, err = ScopePerformanceInsights(scope, `{"metric":"db.load.avg","by":"db.wait_event","limit":3,"dimensions":{"DBInstanceIdentifier":"db-2"}}`)
 	if err != nil || q.Limit() != 3 || q.Group() != "db.wait_event" || len(q.Instances()) != 1 || q.Instances()[0] != "db-2" {
@@ -86,12 +99,14 @@ func TestScopePerformanceInsights(t *testing.T) {
 	for text, want := range map[string]string{
 		`{"metric":"db.load.avg","by":"db.sql"}`:                             "unknown group",
 		`{"metric":"db.load.avg","by":"db.host"}`:                            "unknown group",
-		`{"metric":"db.load.avg","stat":"Average"}`:                          "has no stat",
-		`{"metric":"db.load.avg","by":"db.user","limit":26}`:                 "limit must be 1 to 25",
-		`{"metric":"os.cpuUtilization.total.avg","by":"db.user"}`:            "only to db.load",
+		`{"metric":"db.load.avg","by":"db.user"}`:                            "unknown group",
+		`{"metric":"db.load.avg","by":"db.sql_tokenized"}`:                   "reads one DB instance",
+		`{"metric":"db.load.avg","stat":"Average"}`:                          "is not a Performance Insights metric",
+		`{"metric":"db.load.avg","by":"db.wait_event","limit":26}`:           "limit must be 1 to 25",
+		`{"metric":"os.cpuUtilization.total.avg","by":"db.wait_event"}`:      "only to db.load",
 		`{"metric":"db.load.avg","dimensions":{"Role":"WRITER"}}`:            "only the dimension DBInstanceIdentifier",
 		`{"metric":"db.load.avg","dimensions":{"DBInstanceIdentifier":"x"}}`: "must be one of",
-		`{"metric":"CPUUtilization","stat":"Average","by":"db.user"}`:        "only to Performance Insights",
+		`{"metric":"CPUUtilization","stat":"Average","by":"db.wait_event"}`:  "only to Performance Insights",
 	} {
 		_, err := ScopePerformanceInsights(scope, text)
 		if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery || !strings.Contains(e.Message, want) {
@@ -102,5 +117,21 @@ func TestScopePerformanceInsights(t *testing.T) {
 	cluster := instanceScope(t, `{ DBClusterIdentifier: engine }`)
 	if _, err := ScopePerformanceInsights(cluster, `{"metric":"db.load.avg"}`); err == nil || !strings.Contains(err.Error(), "only the DBInstanceIdentifier dimension") {
 		t.Errorf("cluster binding: err = %v", err)
+	}
+}
+
+func TestCustomMetricNamedLikePerformanceInsights(t *testing.T) {
+	scope := metricScope(t, "MyApp", `{ Service: api }`)
+	text := `{"metric":"db.client.operation.duration","stat":"p99"}`
+	if IsPerformanceInsightsQuery(text) {
+		t.Error("a metric with a stat is read from CloudWatch")
+	}
+	m, err := ScopeCloudWatchMetric(scope, text)
+	if err != nil || m.Metric() != "db.client.operation.duration" {
+		t.Errorf("custom metric = %v, %v", m, err)
+	}
+	_, err = ScopePerformanceInsights(scope, `{"metric":"db.client.operation.duration"}`)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery || !strings.Contains(e.Message, "add a stat") {
+		t.Errorf("without a stat: err = %v", err)
 	}
 }

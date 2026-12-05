@@ -716,8 +716,11 @@ func (v *validator) signals(path string, raw map[string]yaml.Node, envs map[stri
 			v.fail("%s.%s: %v", path, name, err)
 			continue
 		}
-		if dialect == api.DialectCloudflareMetric {
+		switch dialect {
+		case api.DialectCloudflareMetric:
 			v.signalResources(path+"."+name, query, envs)
+		case api.DialectCloudWatchMetric:
+			v.signalPerformanceInsights(path+"."+name, query, envs)
 		}
 		signals[name] = Signal{Dialect: dialect, Query: query}
 	}
@@ -739,6 +742,33 @@ func (v *validator) signalResources(path, query string, envs map[string]*Environ
 	for envName, env := range envs {
 		if env.Metrics != nil && len(env.Metrics.CloudflareResources[kind]) == 0 {
 			v.fail("%s: metric %s needs %s in the metrics binding of environment %s", path, q.Metric, kind, envName)
+		}
+	}
+}
+
+// signalPerformanceInsights requires a Performance Insights signal to fit the metrics binding
+// of every environment, so the signal does not fail in some of them only.
+func (v *validator) signalPerformanceInsights(path, query string, envs map[string]*Environment) {
+	q, err := telemetry.DecodeCloudWatchMetricQuery(query)
+	if err != nil || !q.PerformanceInsights() {
+		return
+	}
+	for name := range q.Dimensions {
+		if name != "DBInstanceIdentifier" {
+			v.fail("%s: a Performance Insights signal takes only the dimension DBInstanceIdentifier", path)
+		}
+	}
+	for envName, env := range envs {
+		m := env.Metrics
+		if m == nil {
+			continue
+		}
+		instances := m.Dimensions["DBInstanceIdentifier"]
+		switch {
+		case m.Namespace != "AWS/RDS" || len(m.Dimensions) != 1 || instances == nil:
+			v.fail("%s: Performance Insights metric %s needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension in environment %s", path, q.Metric, envName)
+		case q.By != "" && q.Dimensions["DBInstanceIdentifier"] == "" && len(instances) > 1:
+			v.fail("%s: a grouped Performance Insights signal must name one DBInstanceIdentifier, environment %s binds %d", path, envName, len(instances))
 		}
 	}
 }
@@ -1312,7 +1342,7 @@ func (v *validator) dimensions(path string, raw map[string]dimensionValues) map[
 			}
 			seen[value] = true
 		}
-		combinations *= max(len(values), 1)
+		combinations *= len(values)
 		out[name] = slices.Clone(values)
 	}
 	if combinations > maxDimensionSeries {

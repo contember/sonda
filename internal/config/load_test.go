@@ -588,6 +588,17 @@ func TestParseBackendErrors(t *testing.T) {
 		{"unknown signal field", [2]string{"by: [status]", "groupBy: [status]"}, "unknown field"},
 		{"invalid cloudwatch stat", [2]string{"stat: p99", "stat: median"}, `unknown stat "median"`},
 		{"signal list", [2]string{"{ metric: CPUUtilization, stat: p99 }", "[a]"}, "must be a PromQL string or a mapping"},
+		{"performance insights signal on a cluster", [2]string{"{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg }"}, "signals.cpu: Performance Insights metric db.load.avg needs a metrics binding of namespace AWS/RDS with only the DBInstanceIdentifier dimension in environment production"},
+		{
+			"grouped performance insights signal on several instances",
+			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: [engine-1, engine-2] } }\n        signals:\n          cpu: { metric: db.load.avg, by: db.wait_event }"},
+			"signals.cpu: a grouped Performance Insights signal must name one DBInstanceIdentifier, environment production binds 2",
+		},
+		{
+			"performance insights signal with another dimension",
+			[2]string{"{ DBClusterIdentifier: engine } }\n            traces: { source: tempo, service: engine-api }\n        signals:\n          cpu: { metric: CPUUtilization, stat: p99 }", "{ DBInstanceIdentifier: engine-1 } }\n        signals:\n          cpu: { metric: db.load.avg, dimensions: { Role: WRITER } }"},
+			"a Performance Insights signal takes only the dimension DBInstanceIdentifier",
+		},
 		{
 			"mixed metrics backends",
 			[2]string{"        signals:\n          requests:", "          staging:\n            metrics: { source: aws, namespace: AWS/RDS, dimensions: { A: b } }\n        signals:\n          requests:"},
@@ -1347,5 +1358,23 @@ func TestParseDataErrors(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseSignalsNamedLikePerformanceInsights(t *testing.T) {
+	custom := strings.Replace(backendsConfig, "namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine } }", "namespace: MyApp, dimensions: { Service: api } }", 1)
+	custom = strings.Replace(custom, "{ metric: CPUUtilization, stat: p99 }", "{ metric: db.client.operation.duration, stat: p99 }", 1)
+	cfg, err := Parse([]byte(custom), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Services["db"].Signals["cpu"].Query; got != `{"metric":"db.client.operation.duration","stat":"p99"}` {
+		t.Errorf("custom signal = %s", got)
+	}
+
+	instances := strings.Replace(backendsConfig, "{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [engine-1, engine-2] }", 1)
+	instances = strings.Replace(instances, "{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg, by: db.wait_event, dimensions: { DBInstanceIdentifier: engine-1 } }", 1)
+	if _, err := Parse([]byte(instances), env(backendsEnv())); err != nil {
+		t.Errorf("grouped signal of one instance: %v", err)
 	}
 }
