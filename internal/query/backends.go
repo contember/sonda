@@ -90,6 +90,9 @@ func (s *Service) logBackend(scope authz.LogScope) (logBackend, error) {
 	if cf, ok := scope.Cloudflare(); ok {
 		return newCloudflareLogs(cf, s.connectors.Cloudflare[cf.Source().Name]), nil
 	}
+	if alb, ok := scope.ALB(); ok {
+		return newALBLogs(alb, s.connectors.AWS[alb.Source().Name]), nil
+	}
 	if groups, ok := scope.CloudWatch(); ok {
 		return newCloudWatchLogs(groups, s.connectors.AWS[groups.Source().Name]), nil
 	}

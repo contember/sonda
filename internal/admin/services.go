@@ -138,6 +138,8 @@ func bindings(env *config.Environment) []bindingView {
 			add("logs", b.Source, "script "+b.Script)
 		case b.Project != "":
 			add("logs", b.Source, "project "+b.Project+", environment "+b.Environment)
+		case b.ALB != nil:
+			add("logs", b.Source, "access logs of "+b.ALB.LoadBalancer+" in s3://"+b.ALB.Bucket+"/"+b.ALB.Prefix)
 		default:
 			add("logs", b.Source, "log groups "+strings.Join(b.LogGroups, ", "))
 		}

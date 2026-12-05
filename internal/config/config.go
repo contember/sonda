@@ -217,14 +217,28 @@ type Selector struct {
 }
 
 // LogBinding scopes a log source to one service. Exactly one variant is set, by source type:
-// Selector (loki), Script (cloudflare), LogGroups (aws), Project with Environment (vercel).
+// Selector (loki), Script (cloudflare), LogGroups or ALB (aws), Project with Environment (vercel).
 type LogBinding struct {
 	Source      *Source
 	Selector    *Selector
 	Script      string
 	LogGroups   []string
+	ALB         *ALBLogs
 	Project     string
 	Environment string
+}
+
+// ALBLogs locates the access logs one Application Load Balancer writes to S3.
+type ALBLogs struct {
+	Bucket string
+	// Prefix is the bucket prefix the load balancer was configured with, without slashes at
+	// either end; empty for none.
+	Prefix       string
+	LoadBalancer string // the ARN
+	Account      string
+	Region       string
+	// FileID names the load balancer in the log file names, e.g. app.my-alb.50dc6c495c0c9188.
+	FileID string
 }
 
 func (b *LogBinding) Dialect() api.Dialect {
@@ -234,6 +248,9 @@ func (b *LogBinding) Dialect() api.Dialect {
 	case SourceCloudflare:
 		return api.DialectCloudflareQuery
 	case SourceAWS:
+		if b.ALB != nil {
+			return api.DialectALBAccessLog
+		}
 		return api.DialectLogsInsights
 	case SourceVercel:
 		return api.DialectVercelKQL

@@ -72,3 +72,18 @@ func consoleEscape(s string) string {
 	}
 	return b.String()
 }
+
+// ALBLogsSourceRef links to the S3 console folder of the access logs of the range's first day.
+func ALBLogsSourceRef(logs config.ALBLogs, query string, r api.TimeRange) api.SourceRef {
+	prefix := ""
+	if logs.Prefix != "" {
+		prefix = logs.Prefix + "/"
+	}
+	prefix += "AWSLogs/" + logs.Account + "/elasticloadbalancing/" + logs.Region + "/" + r.From.UTC().Format("2006/01/02") + "/"
+	return api.SourceRef{
+		Kind:  "s3",
+		Query: query,
+		URL: "https://" + logs.Region + ".console.aws.amazon.com/s3/buckets/" + url.PathEscape(logs.Bucket) +
+			"?region=" + url.QueryEscape(logs.Region) + "&prefix=" + url.QueryEscape(prefix),
+	}
+}

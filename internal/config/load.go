@@ -155,15 +155,18 @@ type rawErrorBinding struct {
 // rawBinding holds the fields of every log, metric and trace binding variant; the source
 // type decides which of them are allowed.
 type rawBinding struct {
-	Source      string            `yaml:"source"`
-	Selector    string            `yaml:"selector"`
-	Script      string            `yaml:"script"`
-	LogGroups   []string          `yaml:"log_groups"`
-	Namespace   string            `yaml:"namespace"`
-	Dimensions  map[string]string `yaml:"dimensions"`
-	Service     string            `yaml:"service"`
-	Project     string            `yaml:"project"`
-	Environment string            `yaml:"environment"`
+	Source       string            `yaml:"source"`
+	Selector     string            `yaml:"selector"`
+	Script       string            `yaml:"script"`
+	LogGroups    []string          `yaml:"log_groups"`
+	Bucket       string            `yaml:"bucket"`
+	Prefix       string            `yaml:"prefix"`
+	LoadBalancer string            `yaml:"load_balancer"`
+	Namespace    string            `yaml:"namespace"`
+	Dimensions   map[string]string `yaml:"dimensions"`
+	Service      string            `yaml:"service"`
+	Project      string            `yaml:"project"`
+	Environment  string            `yaml:"environment"`
 
 	DurableObjectNamespaces map[string]string `yaml:"durable_object_namespaces"`
 	D1Databases             map[string]string `yaml:"d1_databases"`
@@ -816,6 +819,11 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 		v.bindingFields(path, raw, src, "script")
 		binding.Script = v.script(path, raw.Script)
 	case SourceAWS:
+		if raw.Bucket != "" || raw.Prefix != "" || raw.LoadBalancer != "" {
+			v.bindingFields(path, raw, src, "bucket", "prefix", "load_balancer")
+			binding.ALB = v.albLogs(path, raw, src)
+			break
+		}
 		v.bindingFields(path, raw, src, "log_groups")
 		binding.LogGroups = v.logGroups(path, raw.LogGroups)
 	case SourceVercel:
@@ -1103,6 +1111,9 @@ func (v *validator) bindingFields(path string, raw rawBinding, src *Source, allo
 		{"selector", raw.Selector != ""},
 		{"script", raw.Script != ""},
 		{"log_groups", raw.LogGroups != nil},
+		{"bucket", raw.Bucket != ""},
+		{"prefix", raw.Prefix != ""},
+		{"load_balancer", raw.LoadBalancer != ""},
 		{"namespace", raw.Namespace != ""},
 		{"dimensions", raw.Dimensions != nil},
 		{"service", raw.Service != ""},
@@ -1226,6 +1237,39 @@ func (v *validator) logGroups(path string, raw []string) []string {
 		seen[group] = true
 	}
 	return raw
+}
+
+var (
+	albARN     = regexp.MustCompile(`^arn:aws[a-z-]*:elasticloadbalancing:([a-z0-9-]+):([0-9]{12}):loadbalancer/app/([A-Za-z0-9-]{1,32})/([0-9a-f]{1,32})$`)
+	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	s3Prefix   = regexp.MustCompile(`^[A-Za-z0-9!_.'()-]+(/[A-Za-z0-9!_.'()-]+)*$`)
+)
+
+// albLogs requires the ARN of an Application Load Balancer in the source's region, because its
+// region and account are part of every log key, and S3 is read in the source's region.
+func (v *validator) albLogs(path string, raw rawBinding, src *Source) *ALBLogs {
+	if !bucketName.MatchString(raw.Bucket) {
+		v.fail("%s.bucket: %q must be an S3 bucket name", path, raw.Bucket)
+	}
+	if raw.Prefix != "" && !s3Prefix.MatchString(raw.Prefix) {
+		v.fail("%s.prefix: %q must be a key prefix without a slash at either end", path, raw.Prefix)
+	}
+	m := albARN.FindStringSubmatch(raw.LoadBalancer)
+	if m == nil {
+		v.fail("%s.load_balancer: %q must be the ARN of an Application Load Balancer", path, raw.LoadBalancer)
+		return &ALBLogs{Bucket: raw.Bucket, Prefix: raw.Prefix, LoadBalancer: raw.LoadBalancer}
+	}
+	if src.AWS != nil && m[1] != src.AWS.Region {
+		v.fail("%s.load_balancer: %q is not in the region of source %s (%s)", path, raw.LoadBalancer, src.Name, src.AWS.Region)
+	}
+	return &ALBLogs{
+		Bucket:       raw.Bucket,
+		Prefix:       raw.Prefix,
+		LoadBalancer: raw.LoadBalancer,
+		Region:       m[1],
+		Account:      m[2],
+		FileID:       "app." + m[3] + "." + m[4],
+	}
 }
 
 // maxDimensionFilters is the limit of dimension filters in one ListMetrics call.
