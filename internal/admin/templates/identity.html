@@ -1,132 +1,221 @@
+{{define "rule-fields"}}{{with .Fields}}{{$project := .Project}}{{$env := .Environment}}
+<div id="rule-fields" class="rule-fields">
+  <label class="field">
+    <span class="field-label">Project</span>
+    <select class="input" id="rule-project" name="project" required hx-get="{{.URL}}" hx-trigger="change" hx-include="#rule-fields" hx-select="#rule-fields" hx-target="#rule-fields" hx-swap="outerHTML">
+      <option value=""{{if not $project}} selected{{end}} disabled>Choose a project</option>
+      <option value="*"{{if eq $project "*"}} selected{{end}}>* every project, also ones added later</option>
+      {{range .Projects}}<option value="{{.}}"{{if eq . $project}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <label class="field">
+    <span class="field-label">Environment</span>
+    <select class="input" id="rule-environment" name="environment" required hx-get="{{.URL}}" hx-trigger="change" hx-include="#rule-fields" hx-select="#rule-fields" hx-target="#rule-fields" hx-swap="outerHTML">
+      <option value=""{{if not $env}} selected{{end}} disabled>Choose an environment</option>
+      <option value="*"{{if eq $env "*"}} selected{{end}}>* every environment, also ones added later</option>
+      {{range .Environments}}<option value="{{.}}"{{if eq . $env}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <fieldset class="field capabilities">
+    <legend class="field-label">May read</legend>
+    <div class="check-list">
+      {{range .Capabilities}}
+      <label class="check-field{{if not .Offered}} subtle{{end}}"{{if not .Offered}} title="No service of the project configures it in this environment"{{end}}><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}{{if not .Offered}} disabled{{end}}> {{if eq .Value "*"}}<span class="pill pill-warning">*</span> every capability except data{{else}}{{.Label}}{{end}}</label>
+      {{end}}
+    </div>
+  </fieldset>
+  {{if .Reach}}
+  <p class="field-hint reach">Reaches {{len .Reach}} service {{if eq (len .Reach) 1}}environment{{else}}environments{{end}} today: {{range $i, $r := .ShownReach}}{{if $i}}, {{end}}{{$r}}{{end}}{{with .OtherReach}} and {{.}} more{{end}}.</p>
+  {{end}}
+</div>
+{{end}}{{end}}
+
+{{define "rule-projects"}}{{if .AnyProject}}<span class="pill pill-warning">*</span> <strong>every project</strong> <span class="subtle">also ones added later</span>{{else if .OtherProjects}}<details class="projects"><summary>{{range $i, $p := .ShownProjects}}{{if $i}}, {{end}}<strong>{{$p}}</strong>{{end}} and {{.OtherProjects}} {{if eq .OtherProjects 1}}other{{else}}others{{end}}</summary><p class="project-list">{{range $i, $p := .Projects}}{{if $i}}, {{end}}{{$p}}{{end}}</p></details>{{else}}{{range $i, $p := .Projects}}{{if $i}}, {{end}}<strong>{{$p}}</strong>{{end}}{{end}}{{end}}
+
+{{define "capability-pills"}}<span class="pills">{{range .}}{{if eq (print .) "*"}}<span class="pill pill-warning" title="Every capability except data, also ones added later">* every capability</span>{{else}}<span class="pill pill-accent">{{.}}</span>{{end}}{{end}}</span>{{end}}
+
 {{define "content"}}
-<form class="form" method="post" action="{{if .IsNew}}/admin/identities{{else}}/admin/identities/{{.Name}}{{end}}">
-  {{if .IsNew}}
+{{if .IsNew}}
+<form class="form" method="post" action="/admin/identities">
   <section class="card">
     <div class="card-header"><h2 class="card-title">Identity</h2></div>
     <div class="card-body">
       <label class="field narrow">
         <span class="field-label">Name</span>
-        <input class="input" name="name" value="{{.Name}}" required pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off">
+        <input class="input" name="name" value="{{.Name}}" required pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off"{{if .NameError}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+        {{with .NameError}}<span class="field-error" id="name-error">{{.}}</span>{{end}}
         <span class="field-hint">Lowercase letters, digits, '.', '_' and '-'. Shown in the audit log.</span>
       </label>
     </div>
   </section>
-  {{end}}
-
   <section class="card">
     <div class="card-header">
-      <h2 class="card-title">Grants</h2>
-      <span class="field-hint">A grant covers every listed service of the project. A dash means no service of the project configures the capability in that environment. <code>*</code> matches every project, environment or capability, including ones added to the configuration later; it never covers <code>data</code>.</span>
-    </div>
-    {{if .Stale}}
-    <div class="card-body">
-      <div class="alert alert-warning">
-        These stored grants refer to projects, services or capabilities that are no longer in the configuration. They have no effect, and saving removes them:
-        <ul>{{range .Stale}}<li>{{.}}</li>{{end}}</ul>
-      </div>
-    </div>
-    {{end}}
-    {{if .Matrix}}
-    <div class="table-wrap">
-    <table class="matrix">
-      <thead>
-        <tr><th>Project</th><th>Environment</th><th>Services</th>{{range .Capabilities}}<th class="check">{{if eq (print .) "*"}}<span title="Every capability except data, including ones added later">*</span>{{else}}{{.}}{{end}}</th>{{end}}</tr>
-      </thead>
-      <tbody>
-      {{range .Matrix}}
-        <tr{{if .Wildcard}} class="row-wildcard"{{end}}>
-          <td class="nowrap">{{if eq .Project "*"}}<code>*</code> <span class="muted">every project</span>{{else}}<strong>{{.Project}}</strong>{{end}}</td>
-          <td class="nowrap">{{if eq .Environment "*"}}<code>*</code> <span class="muted">every environment</span>{{else}}{{.Environment}}{{end}}</td>
-          <td class="muted">{{if .Wildcard}}today: {{end}}{{range $i, $s := .Services}}{{if $i}}, {{end}}{{$s}}{{end}}</td>
-          {{range .Cells}}
-          <td class="check">{{if .Available}}<input type="checkbox" name="grant" value="{{.Value}}" aria-label="{{.Label}}{{if .CoveredBy}} (covered by {{.CoveredBy}}){{end}}"{{if .Checked}} checked{{end}}>{{if .CoveredBy}}<span class="covered" title="Covered by {{.CoveredBy}}" aria-hidden="true">✓</span>{{end}}{{else}}<span class="subtle" title="No service of the project configures this in this environment">–</span>{{end}}</td>
-          {{end}}
-        </tr>
-      {{end}}
-      </tbody>
-    </table>
-    </div>
-    {{else}}
-    <div class="card-body"><p class="muted">The configuration has no projects.</p></div>
-    {{end}}
-    {{if .Coverage}}
-    <div class="card-body">
-      <h3 class="card-title">What the wildcard grants cover today</h3>
-      <p class="field-hint">Saved grants, resolved against the current configuration. A project, environment or capability added later is covered too.</p>
-      <div class="stack">
-      {{range .Coverage}}
-        <div><code>{{.Grant}}</code>
-          {{if .Covers}}<ul class="coverage">{{range .Covers}}<li><span class="muted nowrap">{{.Target}}</span> <span class="pills pills-inline">{{range .Capabilities}}<span class="pill pill-accent">{{.}}</span>{{end}}</span></li>{{end}}</ul>
-          {{else}}<span class="subtle">nothing configured yet</span>{{end}}
-        </div>
-      {{end}}
-      </div>
-    </div>
-    {{end}}
-  </section>
-
-  {{if .ServiceMatrix}}
-  <section class="card">
-    <div class="card-header">
-      <h2 class="card-title">Data</h2>
-      <span class="field-hint">Granted per service: a grant opens the data of that service only. No wildcard covers data.</span>
-    </div>
-    <div class="table-wrap">
-    <table class="matrix">
-      <thead>
-        <tr><th>Project</th><th>Service</th><th>Environment</th>{{range .ServiceCapabilities}}<th class="check">{{.}}</th>{{end}}</tr>
-      </thead>
-      <tbody>
-      {{range .ServiceMatrix}}
-        <tr>
-          <td class="nowrap"><strong>{{.Project}}</strong></td>
-          <td class="nowrap">{{.Service}}</td>
-          <td class="nowrap">{{.Environment}}</td>
-          {{range .Cells}}
-          <td class="check">{{if .Available}}<input type="checkbox" name="grant" value="{{.Value}}" aria-label="{{.Label}}"{{if .Checked}} checked{{end}}>{{else}}<span class="subtle" title="Not configured for this service environment">–</span>{{end}}</td>
-          {{end}}
-        </tr>
-      {{end}}
-      </tbody>
-    </table>
-    </div>
-  </section>
-  {{end}}
-
-  <section class="card">
-    <div class="card-header">
-      <h2 class="card-title">Public hosts</h2>
-      <span class="field-hint">Granted on its own: no project grant or <code>*</code> covers it.</span>
+      <h2 class="card-title">First grant</h2>
+      <span class="field-hint">Add more grants, data and public hosts, and override limits on the identity's page.</span>
     </div>
     <div class="card-body">
-      {{with .Handshake}}<label class="check-field"><input type="checkbox" name="grant" value="{{.Value}}" aria-label="{{.Label}}"{{if .Checked}} checked{{end}}> <code>handshake</code>: read the TLS certificate chain and key exchange, or the SSH host keys, that a public host presents. Sonda connects only to public addresses and never authenticates.</label>{{end}}
+      {{template "rule-fields" .}}
+      {{with .FieldsError}}<p class="field-error" role="alert">{{.}}</p>{{end}}
     </div>
   </section>
-
-  <section class="card">
-    <div class="card-header">
-      <h2 class="card-title">Limits</h2>
-      <span class="field-hint">An empty field uses the server default, shown in grey.</span>
-    </div>
-    <div class="card-body">
-      <div class="fields">
-        {{range .Limits}}
-        <label class="field">
-          <span class="field-label">{{.Label}}</span>
-          <input class="input" name="{{.Name}}" value="{{.Value}}" placeholder="{{.Default}}">
-        </label>
-        {{end}}
-      </div>
-    </div>
-  </section>
-
   <div class="actions">
-    <button type="submit" class="button">{{if .IsNew}}Create and show token{{else}}Save{{end}}</button>
+    <button type="submit" class="button">Create and show token</button>
     <a class="button button-secondary" href="/admin/identities">Cancel</a>
   </div>
 </form>
+{{else}}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Grants</h2>
+    <span class="field-hint">A grant opens capabilities in one environment of every service of a project. <code>*</code> also matches projects, environments and capabilities added later; it never covers data.</span>
+  </div>
+  {{if .Grants.Stale}}
+  <div class="card-body">
+    <div class="alert alert-warning">
+      These stored grants refer to projects, services or capabilities that are no longer in the configuration. They have no effect:
+      <ul>{{range .Grants.Stale}}<li>{{.Name}}</li>{{end}}</ul>
+    </div>
+    <form method="post" action="/admin/identities/{{.Name}}/grants">
+      {{range .Grants.Stale}}<input type="hidden" name="remove" value="{{.Value}}">{{end}}
+      <button type="submit" class="button button-secondary button-sm">Remove stale grants</button>
+    </form>
+  </div>
+  {{end}}
+  <form class="card-body add-grant" method="post" action="/admin/identities/{{.Name}}/grants">
+    <input type="hidden" name="form" value="add">
+    <h3 class="card-title">Add grant</h3>
+    {{template "rule-fields" .}}
+    {{with .FieldsError}}<p class="field-error" role="alert">{{.}}</p>{{end}}
+    <div class="actions"><button type="submit" class="button">Add grant</button></div>
+  </form>
+  {{if .Grants.Rules}}
+  <div class="table-wrap">
+  <table class="rules">
+    <thead>
+      <tr><th>Projects</th><th>Environment</th><th>May read</th><th>Reaches today</th><th class="end"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody>
+    {{range .Grants.Rules}}
+      <tr{{if .AnyProject}} class="row-wildcard"{{end}}>
+        <td>{{template "rule-projects" .}}</td>
+        <td class="nowrap">{{if eq .Environment "*"}}<span class="pill pill-warning">*</span> every environment{{else}}{{.Environment}}{{end}}</td>
+        <td>{{template "capability-pills" .Capabilities}}</td>
+        <td class="muted">
+          <span class="nowrap">{{.Covers}} service {{if eq .Covers 1}}environment{{else}}environments{{end}}</span>
+          {{with .CoveredBy}}<div class="subtle">already covered by {{range $i, $g := .}}{{if $i}}, {{end}}<code>{{$g}}</code>{{end}}</div>{{end}}
+        </td>
+        <td class="end nowrap">
+          <a class="button button-ghost button-sm" href="{{.EditURL}}" aria-label="Edit {{.Description}}">Edit</a>
+          <form class="inline-form" method="post" action="/admin/identities/{{$.Name}}/grants" hx-confirm="Remove {{.Description}} from {{$.Name}}?">
+            {{range .Values}}<input type="hidden" name="remove" value="{{.}}">{{end}}
+            <button type="submit" class="button button-ghost button-sm" aria-label="Remove {{.Description}}">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}
+  <div class="card-body"><p class="muted">No project grants yet.</p></div>
+  {{end}}
+  <details class="card-body effective">
+    <summary>Effective access today: {{.Grants.Covers}} service {{if eq .Grants.Covers 1}}environment{{else}}environments{{end}}</summary>
+    {{if .Access}}
+    <table>
+      <thead><tr><th>Service / environment</th><th>May read</th></tr></thead>
+      <tbody>
+      {{range .Access}}
+        <tr><td class="nowrap">{{.Target}}</td><td><span class="pills">{{range .Capabilities}}<span class="pill pill-accent">{{.}}</span>{{end}}</span></td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="muted">The grants open nothing in the current configuration.</p>{{end}}
+  </details>
+</section>
 
-{{if not .IsNew}}
+{{if or .Grants.Data .DataOptions}}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Data</h2>
+    <span class="field-hint">Granted per service: a grant opens the data of that service only. No wildcard covers data.</span>
+  </div>
+  {{if .Grants.Data}}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Project</th><th>Service</th><th>Environment</th><th class="end"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {{range .Grants.Data}}
+      <tr>
+        <td class="nowrap"><strong>{{.Project}}</strong></td>
+        <td class="nowrap">{{.Service}}</td>
+        <td class="nowrap">{{.Environment}}</td>
+        <td class="end">
+          <form class="inline-form" method="post" action="/admin/identities/{{$.Name}}/grants" hx-confirm="Remove data of {{.Service}} in {{.Environment}} from {{$.Name}}?">
+            <input type="hidden" name="remove" value="{{.Value}}">
+            <button type="submit" class="button button-ghost button-sm" aria-label="Remove data of {{.Service}} in {{.Environment}}">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{end}}
+  {{if .DataOptions}}
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/grants">
+    <div class="rule-fields">
+      <label class="field">
+        <span class="field-label">Service environment</span>
+        <select class="input" name="grant" required>
+          <option value="" selected disabled>Choose a service environment</option>
+          {{range .DataOptions}}<option value="{{.Value}}">{{.Project}} / {{.Service}} / {{.Environment}}</option>{{end}}
+        </select>
+      </label>
+      <button type="submit" class="button button-secondary">Grant data</button>
+    </div>
+  </form>
+  {{end}}
+</section>
+{{end}}
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Public hosts</h2>
+    <span class="field-hint">Granted on its own: no project grant or <code>*</code> covers it.</span>
+  </div>
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/grants">
+    <p><code>handshake</code>: read the TLS certificate chain and key exchange, or the SSH host keys, that a public host presents. Sonda connects only to public addresses and never authenticates.</p>
+    {{if .Grants.Handshake}}
+    <p><span class="pill pill-success">granted</span></p>
+    <input type="hidden" name="remove" value="{{.Handshake}}">
+    <div class="actions"><button type="submit" class="button button-secondary">Remove handshake</button></div>
+    {{else}}
+    <input type="hidden" name="grant" value="{{.Handshake}}">
+    <div class="actions"><button type="submit" class="button button-secondary">Grant handshake</button></div>
+    {{end}}
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Limits</h2>
+    <span class="field-hint">An empty field uses the server default, shown in grey.</span>
+  </div>
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/limits">
+    <div class="fields">
+      {{range .Limits}}
+      <label class="field">
+        <span class="field-label">{{.Label}}</span>
+        <input class="input" name="{{.Name}}" value="{{.Value}}" placeholder="{{.Default}}">
+      </label>
+      {{end}}
+    </div>
+    {{with .LimitsError}}<p class="field-error" role="alert">{{.}}</p>{{end}}
+    <div class="actions"><button type="submit" class="button button-secondary">Save limits</button></div>
+  </form>
+</section>
+
 <h2>Token and access</h2>
 {{if .SignIn}}
 <section class="card">

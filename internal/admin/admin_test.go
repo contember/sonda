@@ -35,7 +35,7 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	cfg, err := config.Parse([]byte(`
+	return newTestEnvConfig(t, `
 admin:
   token: `+adminToken+`
 sources:
@@ -60,7 +60,12 @@ projects:
         environments:
           production:
             alerts: { source: prom, selector: '{service="worker"}' }
-`), func(name string) (string, bool) {
+`)
+}
+
+func newTestEnvConfig(t *testing.T, yaml string) *testEnv {
+	t.Helper()
+	cfg, err := config.Parse([]byte(yaml), func(name string) (string, bool) {
 		if name == "SENTRY_TOKEN" {
 			return "token-secret", true
 		}
@@ -170,14 +175,18 @@ func TestCreateRotateAndDeleteIdentity(t *testing.T) {
 	env.login(t)
 
 	status, body := env.post(t, "/admin/identities", url.Values{
-		"name":                {"agent"},
-		"grant":               {logsGrant()},
-		"requests_per_minute": {"30"},
+		"name":        {"agent"},
+		"project":     {"api"},
+		"environment": {"production"},
+		"capability":  {"logs"},
 	})
 	if status != http.StatusOK {
 		t.Fatalf("create: status %d\n%s", status, body)
 	}
 	first := shownToken(t, body)
+	if status, body := env.post(t, "/admin/identities/agent/limits", url.Values{"requests_per_minute": {"30"}}); status != http.StatusSeeOther {
+		t.Fatalf("limits: status %d\n%s", status, body)
+	}
 	identity, err := env.authz.Authenticate(ctx, first)
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +225,7 @@ func TestCreateRotateAndDeleteIdentity(t *testing.T) {
 	for _, r := range records {
 		paths = append(paths, r.Path)
 	}
-	want := "/admin/identities/agent/delete /admin/identities/agent/token /admin/identities /admin/login"
+	want := "/admin/identities/agent/delete /admin/identities/agent/token /admin/identities/agent/limits /admin/identities /admin/login"
 	if got := strings.Join(paths, " "); got != want {
 		t.Errorf("audited admin actions: %s\nwant: %s", got, want)
 	}
@@ -233,9 +242,13 @@ func TestRejectsInvalidInput(t *testing.T) {
 	}{
 		{"unconfigured capability", url.Values{"name": {"agent"}, "grant": {unconfigured}}, "invalid grant"},
 		{"project data grant", url.Values{"name": {"agent"}, "grant": {grantValue(identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityData})}}, "invalid grant"},
-		{"no grant", url.Values{"name": {"agent"}}, "select at least one grant"},
+		{"no grant", url.Values{"name": {"agent"}}, "choose a project, an environment and at least one capability"},
 		{"bad name", url.Values{"name": {"Agent!"}, "grant": {logsGrant()}}, "name must be"},
-		{"bad limit", url.Values{"name": {"agent"}, "grant": {logsGrant()}, "max_range": {"soon"}}, "invalid duration"},
+		{"no capability", url.Values{"name": {"agent"}, "project": {"api"}, "environment": {"production"}}, "tick at least one capability"},
+		{"no environment", url.Values{"name": {"agent"}, "project": {"api"}, "capability": {"logs"}}, "choose an environment"},
+		{"unconfigured rule", url.Values{"name": {"agent"}, "project": {"api"}, "environment": {"production"}, "capability": {"logs", "metrics"}}, "metrics is not configured in production of api"},
+		{"unknown project", url.Values{"name": {"agent"}, "project": {"nope"}, "environment": {"production"}, "capability": {"logs"}}, "unknown project &#34;nope&#34;"},
+		{"data in a rule", url.Values{"name": {"agent"}, "project": {"*"}, "environment": {"production"}, "capability": {"data"}}, "invalid capability &#34;data&#34;"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -248,26 +261,30 @@ func TestRejectsInvalidInput(t *testing.T) {
 	if list, _ := env.store.List(context.Background()); len(list) != 0 {
 		t.Errorf("identities created from invalid input: %+v", list)
 	}
+	if status, _ := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {logsGrant()}}); status != http.StatusOK {
+		t.Fatalf("create: status %d", status)
+	}
+	status, body := env.post(t, "/admin/identities/agent/limits", url.Values{"max_range": {"soon"}})
+	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "invalid duration") {
+		t.Errorf("bad limit: status %d", status)
+	}
 }
 
 func TestDataIsGrantedPerService(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t)
-	resp, err := env.client.Get(env.server.URL + "/admin/identities/new")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	form := string(raw)
 	data := grantValue(identities.Grant{Service: "api", Environment: "production", Capability: api.CapabilityData})
-	if !strings.Contains(form, `value="`+template.HTMLEscapeString(data)+`"`) {
-		t.Fatalf("form lacks the service data grant %q:\n%s", data, form)
+	if status, _ := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {logsGrant()}}); status != http.StatusOK {
+		t.Fatalf("create: status %d", status)
 	}
-	if strings.Contains(form, `value="`+template.HTMLEscapeString(grantValue(identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityData}))+`"`) {
-		t.Error("form offers a project data grant")
+	_, page := env.get(t, "/admin/identities/agent")
+	if !strings.Contains(page, `<option value="`+template.HTMLEscapeString(data)+`">api / api / production</option>`) {
+		t.Fatalf("page does not offer the service data grant %q:\n%s", data, page)
 	}
-	status, body := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {data}})
+	if strings.Contains(page, `name="capability" value="data"`) {
+		t.Error("page offers data as a project capability")
+	}
+	status, body := env.post(t, "/admin/identities", url.Values{"name": {"reader"}, "grant": {data}})
 	if status != http.StatusOK {
 		t.Fatalf("create: status %d\n%s", status, body)
 	}
@@ -282,6 +299,21 @@ func TestDataIsGrantedPerService(t *testing.T) {
 	if _, err := env.authz.DataScope(identity, "api", "production"); err != nil {
 		t.Errorf("granted data scope: %v", err)
 	}
+	if status, body := env.post(t, "/admin/identities/agent/grants", url.Values{"grant": {data}}); status != http.StatusSeeOther {
+		t.Fatalf("grant data: status %d\n%s", status, body)
+	}
+	if got := storedGrants(t, env, "agent"); !slices.Contains(got, want[0]) {
+		t.Errorf("grants after adding data = %+v", got)
+	}
+}
+
+func storedGrants(t *testing.T, env *testEnv, name string) []identities.Grant {
+	t.Helper()
+	identity, err := env.store.Get(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity.Grants
 }
 
 func TestRejectsCrossOriginPost(t *testing.T) {
@@ -442,24 +474,21 @@ func TestWildcardGrant(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t)
 	env.login(t)
-	production := identities.Grant{Project: identities.Wildcard, Environment: "production", Capability: identities.AnyCapability}
 
 	_, form := env.get(t, "/admin/identities/new")
-	for _, g := range []identities.Grant{
-		production,
-		{Project: identities.Wildcard, Environment: identities.Wildcard, Capability: identities.AnyCapability},
-		{Project: identities.Wildcard, Environment: identities.Wildcard, Capability: api.CapabilityMetrics},
-		{Project: "api", Environment: identities.Wildcard, Capability: api.CapabilityLogs},
-		{Project: "api", Environment: "production", Capability: identities.AnyCapability},
-	} {
-		if !strings.Contains(form, `value="`+template.HTMLEscapeString(grantValue(g))+`"`) {
-			t.Errorf("form lacks the wildcard grant %s", grantName(g))
+	for _, want := range []string{`<option value="*">* every project`, `<option value="*">* every environment`, `name="capability" value="*"`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("form lacks %q", want)
 		}
 	}
 
-	status, body := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {grantValue(production)}})
+	status, body := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "project": {"*"}, "environment": {"production"}, "capability": {"*"}})
 	if status != http.StatusOK {
 		t.Fatalf("create: status %d\n%s", status, body)
+	}
+	want := []identities.Grant{{Project: identities.Wildcard, Environment: "production", Capability: identities.AnyCapability}}
+	if got := storedGrants(t, env, "agent"); !slices.Equal(got, want) {
+		t.Errorf("grants = %+v, want %+v", got, want)
 	}
 	identity, err := env.authz.Authenticate(ctx, shownToken(t, body))
 	if err != nil {
@@ -475,25 +504,20 @@ func TestWildcardGrant(t *testing.T) {
 		t.Error("a wildcard grant opened data")
 	}
 
-	_, edit := env.get(t, "/admin/identities/agent")
+	_, page := env.get(t, "/admin/identities/agent")
 	for _, want := range []string{
-		"What the wildcard grants cover today",
-		`<code>* / production / *</code>`,
-		`api / production</span> <span class="pills pills-inline"><span class="pill pill-accent">logs</span></span>`,
-		`worker / production</span> <span class="pills pills-inline"><span class="pill pill-accent">alerts</span></span>`,
-		`aria-label="api / production / logs (covered by every project / production / every capability)"`,
-		`aria-label="api / every environment / metrics"`,
+		`<strong>every project</strong> <span class="subtle">also ones added later</span>`,
+		`* every capability</span>`,
+		"2 service environments",
+		"Effective access today: 2 service environments",
 	} {
-		if !strings.Contains(edit, want) {
-			t.Errorf("edit page lacks %q", want)
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %q", want)
 		}
 	}
-	if strings.Contains(edit, "pill-accent\">data") {
-		t.Error("edit page shows data as covered")
-	}
 	_, list := env.get(t, "/admin/identities")
-	if !strings.Contains(list, "covers 2 service environments today") {
-		t.Errorf("list lacks the coverage count:\n%s", list)
+	if !strings.Contains(list, "<strong>every project</strong>") || !strings.Contains(list, "· 2 service environments today") {
+		t.Errorf("list lacks the wildcard and its coverage:\n%s", list)
 	}
 	_, services := env.get(t, "/admin/services")
 	if _, worker, _ := strings.Cut(services, ">worker</h3>"); !strings.Contains(worker, `rowspan="1">1</td>`) {
@@ -506,11 +530,6 @@ func TestHandshakeIsGrantedOnItsOwn(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t)
 	handshake := identities.Grant{Capability: api.CapabilityHandshake}
-	_, form := env.get(t, "/admin/identities/new")
-	if !strings.Contains(form, `value="`+template.HTMLEscapeString(grantValue(handshake))+`"`) {
-		t.Fatalf("form lacks the handshake grant:\n%s", form)
-	}
-
 	everything := identities.Grant{Project: identities.Wildcard, Environment: identities.Wildcard, Capability: identities.AnyCapability}
 	status, body := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {grantValue(everything)}})
 	if status != http.StatusOK {
@@ -525,7 +544,10 @@ func TestHandshakeIsGrantedOnItsOwn(t *testing.T) {
 		t.Error("a wildcard grant opened handshakes")
 	}
 
-	if status, body := env.post(t, "/admin/identities/agent", url.Values{"grant": {grantValue(handshake)}}); status != http.StatusSeeOther {
+	if _, page := env.get(t, "/admin/identities/agent"); !strings.Contains(page, `name="grant" value="`+template.HTMLEscapeString(grantValue(handshake))+`"`) {
+		t.Fatalf("page does not offer the handshake grant:\n%s", page)
+	}
+	if status, body := env.post(t, "/admin/identities/agent/grants", url.Values{"grant": {grantValue(handshake)}, "remove": {grantValue(everything)}}); status != http.StatusSeeOther {
 		t.Fatalf("update: status %d\n%s", status, body)
 	}
 	identity, err = env.authz.Authenticate(ctx, token)
@@ -539,7 +561,7 @@ func TestHandshakeIsGrantedOnItsOwn(t *testing.T) {
 		t.Error("the handshake grant opened a service")
 	}
 	_, edit := env.get(t, "/admin/identities/agent")
-	if !strings.Contains(edit, `aria-label="public hosts / handshake" checked`) {
+	if !strings.Contains(edit, "Remove handshake") {
 		t.Errorf("edit page does not show the grant:\n%s", edit)
 	}
 	_, list := env.get(t, "/admin/identities")

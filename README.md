@@ -415,11 +415,16 @@ admin:
 
 ### Pages
 
-- **Identities**: create an identity, select its grants in a project environment × capability matrix,
-  including wildcard rows (`project / *`, `* / environment`, `* / *`) and a `*` capability column,
-  and `data` in a separate service environment matrix. The edit page lists what each saved
-  wildcard grant covers today, and marks the cells it already covers; override limits, rotate or revoke its token. Changes apply to the next request; no restart.
-  A token is shown once; Sonda stores only its SHA-256.
+- **Identities**: the list shows each identity's grants as a short line (a few projects and
+  "and N others"), expandable to every grant. An identity's page lists its project grants as
+  rules: the projects (or `*`), the environment (or `*`) and the capabilities, one row for every
+  project that shares an environment and capabilities, with the service environments the rule
+  reaches today and the wildcard grants that already cover it. A grant is added by picking a
+  project and an environment and ticking capabilities; a rule's page edits its projects and
+  capabilities. `*` stays its own rule, never a list of today's projects. `data` is granted per
+  service environment, `handshake` on its own; the effective access per service environment is
+  behind a disclosure. Override limits, rotate or revoke the token. Changes apply to the next
+  request; no restart. A token is shown once; Sonda stores only its SHA-256.
 - **Services**: a read-only view of the configuration: projects, their services and
   environments, what each capability reads, and the sources. It shows no credentials.
 - **Audit log**: every agent request, every admin action and sign-in, filterable by identity.
