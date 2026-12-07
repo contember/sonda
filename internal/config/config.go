@@ -269,7 +269,7 @@ type MetricBinding struct {
 	CloudflareResources map[telemetry.CloudflareResource]map[string]string
 	Namespace           string
 	// Dimensions maps each dimension to its allowed values; a metric is read once per
-	// combination of them.
+	// combination of them. Empty for a custom namespace bound as a whole.
 	Dimensions map[string][]string
 }
 

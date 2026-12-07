@@ -902,9 +902,22 @@ func (v *validator) metricBinding(path string, raw rawBinding, sources map[strin
 			v.fail("%s.namespace is required for aws sources", path)
 		}
 		binding.Namespace = raw.Namespace
-		binding.Dimensions = v.dimensions(path, raw.Dimensions)
+		binding.Dimensions = v.metricDimensions(path, raw.Namespace, raw.Dimensions)
 	}
 	return binding
+}
+
+// metricDimensions lets a custom namespace omit dimensions: the application publishes it, so
+// the namespace alone is the scope, and its metrics may have no dimensions at all. An AWS/
+// namespace holds every resource of its service in the account, so it needs dimensions.
+func (v *validator) metricDimensions(path, namespace string, raw map[string]dimensionValues) map[string][]string {
+	if raw != nil {
+		return v.dimensions(path, raw)
+	}
+	if strings.HasPrefix(namespace, "AWS/") {
+		v.fail("%s.dimensions are required for namespace %s, which holds every resource of its AWS service; only a custom namespace may omit them", path, namespace)
+	}
+	return map[string][]string{}
 }
 
 // alertBinding takes a Prometheus selector; alerts carry the labels of the series their rule

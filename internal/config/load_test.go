@@ -448,6 +448,18 @@ func TestParseALBLogsBinding(t *testing.T) {
 	}
 }
 
+func TestParseCustomNamespaceWithoutDimensions(t *testing.T) {
+	text := strings.Replace(backendsConfig, "namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine }", "namespace: shop/prod", 1)
+	cfg, err := Parse([]byte(text), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics := cfg.Services["db"].Environments["production"].Metrics
+	if metrics.Namespace != "shop/prod" || metrics.Dimensions == nil || len(metrics.Dimensions) != 0 {
+		t.Errorf("metrics = %+v", metrics)
+	}
+}
+
 func TestParseBackends(t *testing.T) {
 	cfg, err := Parse([]byte(backendsConfig), env(backendsEnv()))
 	if err != nil {
@@ -559,7 +571,8 @@ func TestParseBackendErrors(t *testing.T) {
 		{"aws logs with namespace", [2]string{"logs: { source: aws,", "logs: { source: aws, namespace: AWS/RDS,"}, "logs.namespace is not allowed for aws sources"},
 
 		{"aws metrics without namespace", [2]string{"namespace: AWS/RDS, ", ""}, "metrics.namespace is required"},
-		{"aws metrics without dimensions", [2]string{", dimensions: { DBClusterIdentifier: engine }", ""}, "dimensions must have 1 to 10 entries"},
+		{"aws metrics without dimensions", [2]string{", dimensions: { DBClusterIdentifier: engine }", ""}, "metrics.dimensions are required for namespace AWS/RDS"},
+		{"aws metrics with empty dimensions", [2]string{"{ DBClusterIdentifier: engine }", "{}"}, "dimensions must have 1 to 10 entries"},
 		{"aws metrics with too many dimensions", [2]string{"{ DBClusterIdentifier: engine }", "{ A: a, B: b, C: c, D: d, E: e, F: f, G: g, H: h, I: i, J: j, K: k }"}, "dimensions must have 1 to 10 entries"},
 		{"duplicate dimension value", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [a, a] }"}, `dimensions.DBInstanceIdentifier: "a" is listed twice`},
 		{"empty dimension list", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [] }"}, "must not be empty"},

@@ -251,6 +251,54 @@ func TestScopeCloudWatchMetric(t *testing.T) {
 	}
 }
 
+// A custom namespace bound without dimensions reads its metrics that have none, and an agent
+// dimension narrows to a metric of the namespace that has it.
+func TestScopeCloudWatchMetricWithoutDimensions(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+sources:
+  aws: { type: aws, region: eu-west-1 }
+projects:
+  shop:
+    services:
+      worker:
+        environments:
+          production:
+            metrics: { source: aws, namespace: shop/prod }
+`), func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := &authz.Identity{Name: "agent", Grants: []identities.Grant{{Project: "shop", Environment: "production", Capability: api.CapabilityMetrics}}}
+	metricScope, err := authz.New(cfg, nil).MetricScope(identity, "worker", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, _ := metricScope.CloudWatch()
+	if series := CloudWatchSeries(scope); len(series) != 1 || len(series[0]) != 0 {
+		t.Errorf("CloudWatchSeries = %v, want one series without dimensions", series)
+	}
+	tests := []struct {
+		in   string
+		want map[string]string
+	}{
+		{`{"metric":"CheckpointLag","stat":"Minimum"}`, map[string]string{}},
+		{`{"metric":"Requests","stat":"Sum","dimensions":{"Route":"/orders"}}`, map[string]string{"Route": "/orders"}},
+	}
+	for _, tt := range tests {
+		m, err := ScopeCloudWatchMetric(scope, tt.in)
+		if err != nil {
+			t.Errorf("%s: %v", tt.in, err)
+			continue
+		}
+		if series := m.Series(); m.Namespace() != "shop/prod" || len(series) != 1 || !maps.Equal(series[0], tt.want) {
+			t.Errorf("%s: got %s", tt.in, m)
+		}
+	}
+	if _, err := ScopeCloudWatchMetric(scope, `{"metric":"CPUUtilization","stat":"Average","namespace":"AWS/EC2"}`); err == nil {
+		t.Error("a query named another namespace")
+	}
+}
+
 func TestScopeCloudWatchMetricRejects(t *testing.T) {
 	_, scope := cloudWatchScopes(t)
 	for _, in := range []string{
