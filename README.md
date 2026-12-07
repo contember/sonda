@@ -126,9 +126,12 @@ parts that matter for security:
     files. They carry the clients' IP addresses, usually end users' ones.
   - CloudWatch metrics `namespace` and `dimensions`: 1 to 10 dimensions. A dimension may list
     values, e.g. `DBInstanceIdentifier: [db-1, db-2]`, at most 20 combinations; a query reads
-    one series per combination. A custom namespace (not `AWS/…`) may omit `dimensions`: the
-    whole namespace is then the scope, including metrics published without dimensions. A binding of `AWS/RDS` with only `DBInstanceIdentifier` also
-    reads Performance Insights (`db.load.avg` by tokenized SQL or wait event).
+    one series per combination. A binding of `AWS/RDS` with only `DBInstanceIdentifier` also
+    reads Performance Insights (`db.load.avg` by tokenized SQL or wait event). A namespace the
+    application publishes itself may omit `dimensions`: the whole namespace is then the scope,
+    including metrics without dimensions, so it must hold only this service's metrics. Sonda
+    refuses that for `AWS/…` and the other namespaces AWS publishes (`ECS/ContainerInsights`,
+    `CWAgent`, …).
   - Tempo `service`: the `resource.service.name` of the service's spans.
   - Sentry errors `project` and `environment`, and optionally `query`: Sentry search terms ANDed
     with every issue and event search, for services that share a project, e.g.

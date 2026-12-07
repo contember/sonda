@@ -907,17 +907,29 @@ func (v *validator) metricBinding(path string, raw rawBinding, sources map[strin
 	return binding
 }
 
+// awsPublishedNamespaces are namespaces AWS features publish outside AWS/. Like an AWS/
+// namespace, each holds the metrics of every resource of its feature in the account.
+var awsPublishedNamespaces = []string{
+	"ApplicationSignals", "CWAgent", "CloudWatchSynthetics", "ContainerInsights",
+	"ECS/ContainerInsights", "Glue", "LambdaInsights",
+}
+
 // metricDimensions lets a custom namespace omit dimensions: the application publishes it, so
-// the namespace alone is the scope, and its metrics may have no dimensions at all. An AWS/
-// namespace holds every resource of its service in the account, so it needs dimensions.
+// the namespace alone is the scope, and its metrics may have no dimensions at all. A namespace
+// AWS publishes holds every resource of its service in the account, so it needs dimensions.
 func (v *validator) metricDimensions(path, namespace string, raw map[string]dimensionValues) map[string][]string {
-	if raw != nil {
-		return v.dimensions(path, raw)
+	awsPublished := strings.HasPrefix(namespace, "AWS/") || slices.Contains(awsPublishedNamespaces, namespace)
+	if raw == nil {
+		if awsPublished {
+			v.fail("%s.dimensions are required for namespace %s, which holds every resource of its AWS service; only a custom namespace may omit them", path, namespace)
+		}
+		return map[string][]string{}
 	}
-	if strings.HasPrefix(namespace, "AWS/") {
-		v.fail("%s.dimensions are required for namespace %s, which holds every resource of its AWS service; only a custom namespace may omit them", path, namespace)
+	if len(raw) == 0 && !awsPublished {
+		v.fail("%s.dimensions must not be empty; leave it out to bind the whole namespace %s", path, namespace)
+		return map[string][]string{}
 	}
-	return map[string][]string{}
+	return v.dimensions(path, raw)
 }
 
 // alertBinding takes a Prometheus selector; alerts carry the labels of the series their rule

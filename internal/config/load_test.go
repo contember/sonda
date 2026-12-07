@@ -573,6 +573,8 @@ func TestParseBackendErrors(t *testing.T) {
 		{"aws metrics without namespace", [2]string{"namespace: AWS/RDS, ", ""}, "metrics.namespace is required"},
 		{"aws metrics without dimensions", [2]string{", dimensions: { DBClusterIdentifier: engine }", ""}, "metrics.dimensions are required for namespace AWS/RDS"},
 		{"aws metrics with empty dimensions", [2]string{"{ DBClusterIdentifier: engine }", "{}"}, "dimensions must have 1 to 10 entries"},
+		{"aws-published namespace without dimensions", [2]string{"namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine }", "namespace: ECS/ContainerInsights"}, "metrics.dimensions are required for namespace ECS/ContainerInsights"},
+		{"custom namespace with empty dimensions", [2]string{"namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine }", "namespace: shop/prod, dimensions: {}"}, "leave it out to bind the whole namespace shop/prod"},
 		{"aws metrics with too many dimensions", [2]string{"{ DBClusterIdentifier: engine }", "{ A: a, B: b, C: c, D: d, E: e, F: f, G: g, H: h, I: i, J: j, K: k }"}, "dimensions must have 1 to 10 entries"},
 		{"duplicate dimension value", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [a, a] }"}, `dimensions.DBInstanceIdentifier: "a" is listed twice`},
 		{"empty dimension list", [2]string{"{ DBClusterIdentifier: engine }", "{ DBInstanceIdentifier: [] }"}, "must not be empty"},
