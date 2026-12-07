@@ -35,6 +35,20 @@ import (
 type upstreams struct {
 	mu      sync.Mutex
 	queries []string
+	// promError, when set, makes Prometheus reject range queries as bad_data with this message.
+	promError string
+}
+
+func (u *upstreams) rejectPromQueries(message string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.promError = message
+}
+
+func (u *upstreams) promRejection() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.promError
 }
 
 func (u *upstreams) record(q string) {
@@ -53,9 +67,10 @@ func (u *upstreams) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
 		u.record(r.FormValue("query"))
-		if strings.Contains(r.FormValue("query"), "rejected_upstream") {
+		if message := u.promRejection(); message != "" {
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: metric name must not be set twice"}`)
+			reply, _ := json.Marshal(map[string]string{"status": "error", "errorType": "bad_data", "error": message})
+			w.Write(reply)
 			return
 		}
 		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"api"},"values":[[1700000000,"1"],[1700000060,"3"]]}]}}`)
@@ -354,9 +369,10 @@ func TestMetricsQueryIsScopedUpstream(t *testing.T) {
 
 func TestMetricsQueryRejectedUpstreamKeepsTheReason(t *testing.T) {
 	env := newTestEnv(t)
+	env.upstream.rejectPromQueries(`invalid parameter "query": 1:1: parse error: metric name must not be set twice`)
 	var errResp api.ErrorResponse
 	status := env.call(t, "agent-token", "POST", "/v1/services/api/metrics/query",
-		api.MetricQueryRequest{Query: `rejected_upstream`}, &errResp)
+		api.MetricQueryRequest{Query: `up`}, &errResp)
 	if status != http.StatusBadRequest || errResp.Error.Code != api.CodeInvalidQuery {
 		t.Fatalf("status %d, error %+v", status, errResp.Error)
 	}
