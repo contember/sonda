@@ -116,7 +116,8 @@ parts that matter for security:
 
 - **Bindings** are the scoping boundary. Every query of the service is restricted to them:
   - Loki and Prometheus `selector`: must contain an `=` or `=~` matcher that rejects the empty
-    value, and the labels must really identify the service in your data.
+    value, and the labels must really identify the service in your data. A Prometheus selector
+    must not match the metric name (`__name__`): queries name their own metrics.
   - Cloudflare `script`: the Worker script name. Metrics bindings can also map the service's
     Durable Object namespaces, D1 databases, queues and R2 buckets by name to their IDs
     (`durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets`).

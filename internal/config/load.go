@@ -1616,7 +1616,16 @@ func parseLogSelector(selector string) ([]*labels.Matcher, error) {
 }
 
 func parseMetricSelector(selector string) ([]*labels.Matcher, error) {
-	return parser.NewParser(parser.Options{}).ParseMetricSelector(selector)
+	matchers, err := parser.NewParser(parser.Options{}).ParseMetricSelector(selector)
+	if err != nil {
+		return nil, err
+	}
+	// The scope is appended to every selector of a query, and PromQL refuses a selector
+	// that names its metric twice. Alerts carry no metric name, so there it matches nothing.
+	if slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return m.Name == model.MetricNameLabel }) {
+		return nil, errors.New("must not match the metric name (__name__ or a name before the braces); queries name their own metrics and alerts carry none. Match a label instead")
+	}
+	return matchers, nil
 }
 
 // restrictsScope requires a positive matcher, because a negative one like job!="" still
