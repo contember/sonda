@@ -68,16 +68,20 @@ func New(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.
 }
 
 func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, log *slog.Logger) (http.Handler, error) {
-	pages, err := parsePages()
+	static, err := fs.Sub(assets, "static")
+	if err != nil {
+		return nil, err
+	}
+	versions, err := staticVersions(static)
+	if err != nil {
+		return nil, err
+	}
+	pages, err := parsePages(versions)
 	if err != nil {
 		return nil, err
 	}
 	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: time.Now}
 
-	static, err := fs.Sub(assets, "static")
-	if err != nil {
-		return nil, err
-	}
 	// Pages every signed-in person may see.
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /admin/{$}", h.home)
@@ -108,7 +112,7 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	authed.Handle("/admin/", h.requireAdmin(managed))
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /admin/static/", http.StripPrefix("/admin/static/", http.FileServerFS(static)))
+	mux.Handle("GET "+staticPrefix, staticHandler(static, versions))
 	mux.HandleFunc("GET /admin/login", h.loginForm)
 	if cfg.Admin.Token != "" {
 		mux.HandleFunc("POST /admin/login", h.breakGlassLogin)
@@ -441,9 +445,10 @@ func (h *Handler) serverError(w http.ResponseWriter, err error) {
 
 var pageNames = []string{"login", "refused", "me", "identities", "identity", "grant-edit", "token", "services", "audit", "signing-keys"}
 
-func parsePages() (map[string]*template.Template, error) {
+func parsePages(staticVersions map[string]string) (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
-		"time": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
+		"time":   func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
+		"static": staticURL(staticVersions),
 	}
 	pages := map[string]*template.Template{}
 	for _, name := range pageNames {

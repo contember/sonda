@@ -6,8 +6,8 @@
 <!-- Swap 401 and 422 responses too: they carry the form with its error message. -->
 <meta name="htmx-config" content='{"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"401","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
 <title>{{.Title}} · Sonda admin</title>
-<link rel="stylesheet" href="/admin/static/style.css">
-<script src="/admin/static/htmx.min.js" defer></script>
+<link rel="stylesheet" href="{{static "style.css"}}">
+<script src="{{static "htmx.min.js"}}" defer></script>
 </head>
 <body hx-boost="true">
 {{if .Nav}}
