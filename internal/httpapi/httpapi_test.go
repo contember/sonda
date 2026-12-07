@@ -53,6 +53,11 @@ func (u *upstreams) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
 		u.record(r.FormValue("query"))
+		if strings.Contains(r.FormValue("query"), "rejected_upstream") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: metric name must not be set twice"}`)
+			return
+		}
 		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"api"},"values":[[1700000000,"1"],[1700000060,"3"]]}]}}`)
 	})
 	mux.HandleFunc("/loki/api/v1/query", func(w http.ResponseWriter, r *http.Request) {
@@ -344,6 +349,19 @@ func TestMetricsQueryIsScopedUpstream(t *testing.T) {
 	}
 	if len(resp.Data.Series) != 1 || *resp.Data.Series[0].Summary.Last != 3 {
 		t.Errorf("series = %+v", resp.Data.Series)
+	}
+}
+
+func TestMetricsQueryRejectedUpstreamKeepsTheReason(t *testing.T) {
+	env := newTestEnv(t)
+	var errResp api.ErrorResponse
+	status := env.call(t, "agent-token", "POST", "/v1/services/api/metrics/query",
+		api.MetricQueryRequest{Query: `rejected_upstream`}, &errResp)
+	if status != http.StatusBadRequest || errResp.Error.Code != api.CodeInvalidQuery {
+		t.Fatalf("status %d, error %+v", status, errResp.Error)
+	}
+	if want := "metric name must not be set twice"; !strings.Contains(errResp.Error.Message, want) {
+		t.Errorf("message %q does not contain %q", errResp.Error.Message, want)
 	}
 }
 
