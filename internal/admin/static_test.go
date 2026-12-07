@@ -46,6 +46,17 @@ func TestStaticAssetsAreVersioned(t *testing.T) {
 	}
 }
 
+// A missing asset may exist on a newer instance during a rollout, so its 404 must not be
+// cached either.
+func TestMissingStaticAssetIsNotCached(t *testing.T) {
+	env := newTestEnv(t)
+	for _, path := range []string{"/admin/static/new.js?v=0000000000000000", "/admin/static/new.js", "/admin/static/"} {
+		if got := fetchStatus(t, env, path, http.StatusNotFound).Header.Get("Cache-Control"); got != "no-cache" {
+			t.Errorf("%s: Cache-Control %q", path, got)
+		}
+	}
+}
+
 func TestStaticVersionFollowsContent(t *testing.T) {
 	a, err := staticVersions(fstest.MapFS{"style.css": {Data: []byte("a")}})
 	if err != nil {
@@ -62,6 +73,11 @@ func TestStaticVersionFollowsContent(t *testing.T) {
 
 func fetch(t *testing.T, env *testEnv, path string) *http.Response {
 	t.Helper()
+	return fetchStatus(t, env, path, http.StatusOK)
+}
+
+func fetchStatus(t *testing.T, env *testEnv, path string, status int) *http.Response {
+	t.Helper()
 	resp, err := env.client.Get(env.server.URL + path)
 	if err != nil {
 		t.Fatal(err)
@@ -71,8 +87,8 @@ func fetch(t *testing.T, env *testEnv, path string) *http.Response {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("%s: status %d", path, resp.StatusCode)
+	if resp.StatusCode != status {
+		t.Fatalf("%s: status %d, want %d", path, resp.StatusCode, status)
 	}
 	return resp
 }

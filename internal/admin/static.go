@@ -48,7 +48,15 @@ func staticHandler(static fs.FS, versions map[string]string) http.Handler {
 	files := http.FileServerFS(static)
 	return http.StripPrefix(staticPrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
-		if version, ok := versions[name]; ok && r.URL.Query().Get("v") == version {
+		version, ok := versions[name]
+		if !ok {
+			// Answered here, not by the file server: its error replies drop Cache-Control, and
+			// an edge would then cache the 404 of an asset a newer instance already has.
+			w.Header().Set("Cache-Control", "no-cache")
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("v") == version {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
