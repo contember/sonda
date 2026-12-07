@@ -1621,9 +1621,9 @@ func parseMetricSelector(selector string) ([]*labels.Matcher, error) {
 		return nil, err
 	}
 	// The scope is appended to every selector of a query, and PromQL refuses a selector
-	// that names its metric twice, so a metric name in the scope breaks every named query.
+	// that names its metric twice. Alerts carry no metric name, so there it matches nothing.
 	if slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return m.Name == model.MetricNameLabel }) {
-		return nil, errors.New("must not match the metric name (__name__ or a name before the braces); every query of the service would fail. Match a label instead")
+		return nil, errors.New("must not match the metric name (__name__ or a name before the braces); queries name their own metrics and alerts carry none. Match a label instead")
 	}
 	return matchers, nil
 }
