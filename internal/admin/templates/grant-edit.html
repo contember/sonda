@@ -1,7 +1,6 @@
 {{define "content"}}
 <form class="form" method="post" action="/admin/identities/{{.Identity}}/grants">
   <input type="hidden" name="form" value="edit">
-  <input type="hidden" name="rule" value="{{.Rule.EditQuery}}">
   <input type="hidden" name="environment" value="{{.Rule.Environment}}">
   {{range .Rule.Values}}<input type="hidden" name="remove" value="{{.}}">{{end}}
   <section class="card">

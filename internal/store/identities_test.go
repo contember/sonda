@@ -77,8 +77,10 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 		t.Errorf("duplicate token: %v", err)
 	}
 
-	// Update replaces the grants of every kind. A server-wide grant names nothing and sorts
-	// first; a wildcard sorts before names.
+	// ChangeGrants removes and adds grants of every kind and keeps the limits. A server-wide
+	// grant names nothing and sorts first; a wildcard sorts before names. A grant both removed
+	// and added stays.
+	kept := created.Grants[2]
 	newGrants := []identities.Grant{
 		{Capability: api.CapabilityHandshake},
 		{Service: "billing-db", Environment: "staging", Capability: api.CapabilityData},
@@ -86,15 +88,32 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 		{Project: "billing", Environment: identities.Wildcard, Capability: identities.AnyCapability},
 		{Project: "billing", Environment: "staging", Capability: api.CapabilityMetrics},
 	}
-	if err := st.Update(ctx, "agent", newGrants, identities.LimitOverrides{}); err != nil {
+	if err := st.ChangeGrants(ctx, "agent", created.Grants, append([]identities.Grant{kept}, newGrants...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ChangeGrants(ctx, "agent", []identities.Grant{kept}, nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := st.Get(ctx, "agent")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(updated.Grants, newGrants) || updated.Limits != (identities.LimitOverrides{}) {
-		t.Errorf("after update: grants %+v, limits %+v", updated.Grants, updated.Limits)
+	if !reflect.DeepEqual(updated.Grants, newGrants) || !reflect.DeepEqual(updated.Limits, created.Limits) {
+		t.Errorf("after changing grants: grants %+v, limits %+v", updated.Grants, updated.Limits)
+	}
+	// SetLimits keeps the grants.
+	if err := st.SetLimits(ctx, "agent", identities.LimitOverrides{}); err != nil {
+		t.Fatal(err)
+	}
+	if updated, _ = st.Get(ctx, "agent"); !reflect.DeepEqual(updated.Grants, newGrants) || updated.Limits != (identities.LimitOverrides{}) {
+		t.Errorf("after setting limits: grants %+v, limits %+v", updated.Grants, updated.Limits)
+	}
+	// The last grant stays: the change is refused as a whole.
+	if err := st.ChangeGrants(ctx, "agent", newGrants, nil); !errors.Is(err, identities.ErrNoGrants) {
+		t.Errorf("removing every grant: %v", err)
+	}
+	if updated, _ = st.Get(ctx, "agent"); !reflect.DeepEqual(updated.Grants, newGrants) {
+		t.Errorf("a refused change removed grants: %+v", updated.Grants)
 	}
 	// Wildcard grants live in their own table, which an older Sonda does not read.
 	var exact, wildcard int
@@ -138,7 +157,8 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 		t.Errorf("grants survived delete: %+v", got.Grants)
 	}
 	for _, err := range []error{
-		st.Update(ctx, "nope", nil, identities.LimitOverrides{}),
+		st.ChangeGrants(ctx, "nope", nil, []identities.Grant{{Capability: api.CapabilityHandshake}}),
+		st.SetLimits(ctx, "nope", identities.LimitOverrides{}),
 		st.SetTokenHash(ctx, "nope", sha256.Sum256([]byte("four"))),
 	} {
 		if !errors.Is(err, identities.ErrNotFound) {

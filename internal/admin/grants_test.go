@@ -64,7 +64,7 @@ func TestGrantsViewGroupsRules(t *testing.T) {
 	h := &Handler{cfg: env.cfg}
 	logsEverywhere := projectGrant(identities.Wildcard, "production", api.CapabilityLogs)
 	data := identities.Grant{Service: "alpha-web", Environment: "production", Capability: api.CapabilityData}
-	v := h.grantsView([]identities.Grant{
+	stored := []identities.Grant{
 		projectGrant("alpha", "production", api.CapabilityMetrics),
 		projectGrant("alpha", "production", api.CapabilityLogs),
 		projectGrant("bravo", "production", api.CapabilityLogs),
@@ -74,7 +74,8 @@ func TestGrantsViewGroupsRules(t *testing.T) {
 		projectGrant("gone", "production", api.CapabilityLogs),
 		data,
 		{Capability: api.CapabilityHandshake},
-	})
+	}
+	v := h.grantsView(stored)
 
 	type row struct {
 		any      bool
@@ -113,6 +114,44 @@ func TestGrantsViewGroupsRules(t *testing.T) {
 	if len(v.Stale) != 1 || v.Stale[0].Name != "gone / production / logs" {
 		t.Errorf("stale = %+v", v.Stale)
 	}
+	// Every stored grant is shown exactly once: in a rule, as data, as handshake or as stale.
+	var shown []string
+	for _, r := range v.Rules {
+		shown = append(shown, r.Values...)
+	}
+	for _, d := range v.Data {
+		shown = append(shown, d.Value)
+	}
+	for _, g := range v.Stale {
+		shown = append(shown, g.Value)
+	}
+	if v.Handshake {
+		shown = append(shown, grantValue(identities.Grant{Capability: api.CapabilityHandshake}))
+	}
+	var storedValues []string
+	for _, g := range stored {
+		storedValues = append(storedValues, grantValue(g))
+	}
+	slices.Sort(shown)
+	slices.Sort(storedValues)
+	if !slices.Equal(shown, storedValues) {
+		t.Errorf("shown grants = %v\nwant %v", shown, storedValues)
+	}
+}
+
+func TestCoveredByIgnoresTheRulesOwnGrants(t *testing.T) {
+	env := newProjectsEnv(t)
+	h := &Handler{cfg: env.cfg}
+	// alpha's rule holds both grants; only the * grant outside it covers it.
+	v := h.grantsView([]identities.Grant{
+		projectGrant("alpha", "production", api.CapabilityLogs),
+		projectGrant("alpha", "production", identities.AnyCapability),
+		projectGrant(identities.Wildcard, "production", identities.AnyCapability),
+	})
+	i := slices.IndexFunc(v.Rules, func(r grantRule) bool { return !r.AnyProject })
+	if got := v.Rules[i].CoveredBy; !slices.Equal(got, []string{"* / production / *"}) {
+		t.Errorf("covered by %v", got)
+	}
 }
 
 func TestOverviewSummarizesGrants(t *testing.T) {
@@ -124,6 +163,14 @@ func TestOverviewSummarizesGrants(t *testing.T) {
 	}
 	createWithGrants(t, env, "agent", grants...)
 	createWithGrants(t, env, "everything", projectGrant(identities.Wildcard, identities.Wildcard, identities.AnyCapability))
+	h := &Handler{cfg: env.cfg}
+	s := h.accessSummary([]identities.Grant{
+		{Service: "alpha-web", Environment: "production", Capability: api.CapabilityData},
+		{Service: "alpha-web", Environment: "stage", Capability: api.CapabilityData},
+	})
+	if len(s.Shown) != 1 || s.Others != 0 {
+		t.Errorf("data of one service in two environments: shown %+v and %d others", s.Shown, s.Others)
+	}
 
 	_, list := env.get(t, "/admin/identities")
 	for _, want := range []string{
@@ -176,7 +223,7 @@ func TestAddEditAndRemoveGrantRules(t *testing.T) {
 	}
 
 	// Editing drops bravo, adds delta and metrics; nothing else of the identity changes.
-	form := url.Values{"form": {"edit"}, "rule": {"c=logs&e=production"}, "environment": {"production"}, "project": {"alpha", "charlie", "delta"}, "capability": {"logs", "metrics"}}
+	form := url.Values{"form": {"edit"}, "environment": {"production"}, "project": {"alpha", "charlie", "delta"}, "capability": {"logs", "metrics"}}
 	for _, p := range []string{"alpha", "bravo", "charlie"} {
 		form.Add("remove", grantValue(projectGrant(p, "production", api.CapabilityLogs)))
 	}
@@ -198,7 +245,6 @@ func TestAddEditAndRemoveGrantRules(t *testing.T) {
 	// shows the edit page again with what was posted.
 	form.Set("project", "alpha")
 	form.Set("capability", "logs")
-	form.Set("rule", "c=logs&c=metrics&e=production")
 	form.Add("capability", "errors")
 	status, body := env.post(t, "/admin/identities/agent/grants", form)
 	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "errors is not configured in production of alpha") || !strings.Contains(body, `name="capability" value="errors" checked`) {
@@ -237,6 +283,50 @@ func TestAddEditAndRemoveGrantRules(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/admin/identities/agent" {
 		t.Errorf("stale edit link: status %d, location %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+// A refused edit shows the edit page for the grants it was opened with, not for the rule as
+// stored now: saving it again must not remove grants another change added meanwhile.
+func TestRefusedEditKeepsItsGrants(t *testing.T) {
+	env := newProjectsEnv(t)
+	env.login(t)
+	alpha := projectGrant("alpha", "production", api.CapabilityLogs)
+	bravo := projectGrant("bravo", "production", api.CapabilityLogs)
+	createWithGrants(t, env, "agent", alpha)
+	// Another administrator adds bravo to the same rule while the edit page of alpha is open.
+	if status, _ := env.post(t, "/admin/identities/agent/grants", url.Values{"grant": {grantValue(bravo)}}); status != http.StatusSeeOther {
+		t.Fatalf("add bravo: status %d", status)
+	}
+	form := url.Values{"form": {"edit"}, "environment": {"production"}, "remove": {grantValue(alpha)}, "project": {"alpha"}, "capability": {"logs", "errors"}}
+	status, body := env.post(t, "/admin/identities/agent/grants", form)
+	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "errors is not configured") {
+		t.Fatalf("refused edit: status %d\n%s", status, body)
+	}
+	if strings.Contains(body, `value="`+template.HTMLEscapeString(grantValue(bravo))+`"`) {
+		t.Errorf("the edit page shown again removes bravo:\n%s", body)
+	}
+	form.Set("capability", "metrics")
+	if status, body := env.post(t, "/admin/identities/agent/grants", form); status != http.StatusSeeOther {
+		t.Fatalf("corrected edit: status %d\n%s", status, body)
+	}
+	want := []identities.Grant{bravo, projectGrant("alpha", "production", api.CapabilityMetrics)}
+	if got := storedGrants(t, env, "agent"); !sameGrants(got, want) {
+		t.Errorf("grants = %+v, want %+v", got, want)
+	}
+}
+
+func TestEditPageOfAWildcardRule(t *testing.T) {
+	env := newProjectsEnv(t)
+	env.login(t)
+	createWithGrants(t, env, "agent", projectGrant(identities.Wildcard, "production", api.CapabilityLogs))
+	status, page := env.get(t, "/admin/identities/agent/grants/edit?"+url.Values{"p": {"*"}, "e": {"production"}, "c": {"logs"}}.Encode())
+	if status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	// The wildcard is posted as itself, never as a list of today's projects.
+	if !strings.Contains(page, `<input type="hidden" name="project" value="*">`) || strings.Contains(page, `name="project" value="alpha"`) {
+		t.Errorf("edit page of the * rule:\n%s", page)
 	}
 }
 

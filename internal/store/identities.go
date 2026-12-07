@@ -82,24 +82,55 @@ func (s *Store) Create(ctx context.Context, identity identities.Identity) error 
 	})
 }
 
-func (s *Store) Update(ctx context.Context, name string, grants []identities.Grant, limits identities.LimitOverrides) error {
+// ChangeGrants removes the grants in remove and adds those in add in one transaction, so
+// concurrent changes of other grants or of the limits are kept.
+func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []identities.Grant) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx,
-			`UPDATE identities SET max_range_ms = $1, max_log_lines = $2, max_response_bytes = $3,
-				query_timeout_ms = $4, concurrent_queries = $5, requests_per_minute = $6
-			 WHERE name = $7`,
-			millis(limits.MaxRange), limits.MaxLogLines, limits.MaxResponseBytes,
-			millis(limits.QueryTimeout), limits.ConcurrentQueries, limits.RequestsPerMinute, name)
+		// Locks the identity, so concurrent changes cannot both remove its last grant.
+		result, err := tx.ExecContext(ctx, `UPDATE identities SET created_at = created_at WHERE name = $1`, name)
 		if err := requireOneRow(result, err); err != nil {
 			return err
 		}
-		for _, table := range []string{"identity_grants", "identity_service_grants", "identity_wildcard_grants", "identity_server_grants"} {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE identity = $1`, name); err != nil {
+		for _, g := range remove {
+			table, target := grantTable(g)
+			query := `DELETE FROM ` + table + ` WHERE identity = $1 AND ` + target + ` = $2 AND environment = $3 AND capability = $4`
+			args := []any{name, grantTarget(g), g.Environment, string(g.Capability)}
+			if target == "" {
+				query = `DELETE FROM ` + table + ` WHERE identity = $1 AND capability = $2`
+				args = []any{name, string(g.Capability)}
+			}
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err
 			}
 		}
-		return insertGrants(ctx, tx, name, grants)
+		if err := insertGrants(ctx, tx, name, add); err != nil {
+			return err
+		}
+		var left int
+		err = tx.QueryRowContext(ctx,
+			`SELECT (SELECT COUNT(*) FROM identity_grants WHERE identity = $1)
+				+ (SELECT COUNT(*) FROM identity_service_grants WHERE identity = $1)
+				+ (SELECT COUNT(*) FROM identity_wildcard_grants WHERE identity = $1)
+				+ (SELECT COUNT(*) FROM identity_server_grants WHERE identity = $1)`, name).Scan(&left)
+		if err != nil {
+			return err
+		}
+		if left == 0 {
+			return identities.ErrNoGrants
+		}
+		return nil
 	})
+}
+
+// SetLimits replaces the limit overrides and keeps the grants.
+func (s *Store) SetLimits(ctx context.Context, name string, limits identities.LimitOverrides) error {
+	result, err := s.db.ExecContext(ctx,
+		`UPDATE identities SET max_range_ms = $1, max_log_lines = $2, max_response_bytes = $3,
+			query_timeout_ms = $4, concurrent_queries = $5, requests_per_minute = $6
+		 WHERE name = $7`,
+		millis(limits.MaxRange), limits.MaxLogLines, limits.MaxResponseBytes,
+		millis(limits.QueryTimeout), limits.ConcurrentQueries, limits.RequestsPerMinute, name)
+	return requireOneRow(result, err)
 }
 
 func (s *Store) SetTokenHash(ctx context.Context, name string, hash [sha256.Size]byte) error {
@@ -152,30 +183,43 @@ func insertGrants(ctx context.Context, tx *sql.Tx, name string, grants []identit
 		if !g.Valid() {
 			return fmt.Errorf("invalid grant %+v of identity %q: a %s grant names a project or a service, not both, a service grant takes no wildcard, and a server-wide grant names neither", g, name, g.Capability)
 		}
-		if identities.ServerWide(g.Capability) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO identity_server_grants (identity, capability) VALUES ($1, $2)
+		table, target := grantTable(g)
+		if target == "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (identity, capability) VALUES ($1, $2)
 			 ON CONFLICT DO NOTHING`, name, string(g.Capability)); err != nil {
 				return err
 			}
 			continue
 		}
-		query := `INSERT INTO identity_grants (identity, project, environment, capability) VALUES ($1, $2, $3, $4)
-			 ON CONFLICT DO NOTHING`
-		target := g.Project
-		if g.HasWildcard() {
-			query = `INSERT INTO identity_wildcard_grants (identity, project, environment, capability) VALUES ($1, $2, $3, $4)
-			 ON CONFLICT DO NOTHING`
-		}
-		if identities.PerService(g.Capability) {
-			query = `INSERT INTO identity_service_grants (identity, service, environment, capability) VALUES ($1, $2, $3, $4)
-			 ON CONFLICT DO NOTHING`
-			target = g.Service
-		}
-		if _, err := tx.ExecContext(ctx, query, name, target, g.Environment, string(g.Capability)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (identity, `+target+`, environment, capability) VALUES ($1, $2, $3, $4)
+			 ON CONFLICT DO NOTHING`, name, grantTarget(g), g.Environment, string(g.Capability)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// grantTable names the table of a valid grant and the column of its project or service; a
+// server-wide grant has no such column. Wildcard and server-wide grants have tables of their
+// own, which an older Sonda does not read.
+func grantTable(g identities.Grant) (table, target string) {
+	switch {
+	case identities.ServerWide(g.Capability):
+		return "identity_server_grants", ""
+	case identities.PerService(g.Capability):
+		return "identity_service_grants", "service"
+	case g.HasWildcard():
+		return "identity_wildcard_grants", "project"
+	default:
+		return "identity_grants", "project"
+	}
+}
+
+func grantTarget(g identities.Grant) string {
+	if identities.PerService(g.Capability) {
+		return g.Service
+	}
+	return g.Project
 }
 
 func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {

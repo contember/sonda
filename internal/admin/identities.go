@@ -250,7 +250,7 @@ func (h *Handler) renderIdentity(w http.ResponseWriter, r *http.Request, status 
 }
 
 // changeGrants removes the posted grants of an identity and adds the posted ones, so one form
-// adds, edits or removes a rule.
+// adds, edits or removes a rule. The store applies both at once and keeps every other grant.
 func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 	identity, ok := h.getIdentity(w, r)
 	if !ok {
@@ -270,29 +270,22 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 		}
 		removed = append(removed, g)
 	}
-	grants := slices.DeleteFunc(slices.Clone(identity.Grants), func(g identities.Grant) bool { return slices.Contains(removed, g) })
-	for _, g := range added {
-		if !slices.Contains(grants, g) {
-			grants = append(grants, g)
-		}
-	}
 	if err == nil && len(added) == 0 && len(removed) == 0 {
 		err = errNoGrant
 	}
-	if err == nil && len(grants) == 0 {
-		err = errors.New("an identity needs at least one grant; delete the identity instead")
+	if err == nil {
+		err = h.identities.ChangeGrants(r.Context(), identity.Name, removed, added)
+		if errors.Is(err, identities.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil && !errors.Is(err, identities.ErrNoGrants) {
+			h.serverError(w, err)
+			return
+		}
 	}
 	if err != nil {
 		h.renderGrantsError(w, r, identity, err)
-		return
-	}
-	err = h.identities.Update(r.Context(), identity.Name, grants, identity.Limits)
-	if errors.Is(err, identities.ErrNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		h.serverError(w, err)
 		return
 	}
 	h.log.Info("identity grants changed", "identity", identity.Name, "added", len(added), "removed", len(removed))
@@ -302,13 +295,10 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 // renderGrantsError shows the error at the form that was posted, with what was posted.
 func (h *Handler) renderGrantsError(w http.ResponseWriter, r *http.Request, identity identities.Identity, err error) {
 	if r.PostFormValue("form") == "edit" {
-		rule, ok := findRule(h.grantsView(identity.Grants), r.PostFormValue("rule"))
-		if !ok {
-			redirect(w, r, "/admin/identities/"+identity.Name)
+		if rule, ok := postedRule(r.PostForm); ok {
+			h.renderRuleEdit(w, r, http.StatusUnprocessableEntity, identity.Name, rule, r.PostForm, err.Error())
 			return
 		}
-		h.renderRuleEdit(w, r, http.StatusUnprocessableEntity, identity.Name, rule, r.PostForm, err.Error())
-		return
 	}
 	fields := url.Values{}
 	if r.PostFormValue("form") == "add" {
@@ -365,6 +355,30 @@ func (h *Handler) renderRuleEdit(w http.ResponseWriter, r *http.Request, status 
 	h.render(w, r, status, "grant-edit", view{Title: "Edit grant", Lead: "Of " + name + ": " + rule.Description() + ".", Back: "/admin/identities/" + name, Nav: "identities", Error: message, Data: page})
 }
 
+// postedRule is the rule an edit form was opened for, read from the grants it posts to remove.
+// The stored rule may have gained projects since; showing those would make the next save remove
+// grants the editor never saw.
+func postedRule(form url.Values) (grantRule, bool) {
+	rule := grantRule{Environment: form.Get("environment"), Values: form["remove"]}
+	for _, value := range rule.Values {
+		g, err := parseGrantValue(value)
+		if err != nil || g.Service != "" || identities.ServerWide(g.Capability) || g.Environment != rule.Environment {
+			return grantRule{}, false
+		}
+		if g.Project == identities.Wildcard {
+			rule.AnyProject = true
+		} else if !slices.Contains(rule.Projects, g.Project) {
+			rule.Projects = append(rule.Projects, g.Project)
+		}
+		if !slices.Contains(rule.Capabilities, g.Capability) {
+			rule.Capabilities = append(rule.Capabilities, g.Capability)
+		}
+	}
+	sort.Strings(rule.Projects)
+	sortCapabilities(rule.Capabilities)
+	return rule, len(rule.Values) > 0 && rule.AnyProject != (len(rule.Projects) > 0)
+}
+
 // findRule finds the rule that grantRule.EditQuery identifies.
 func findRule(v grantsView, query string) (grantRule, bool) {
 	q, err := url.ParseQuery(query)
@@ -400,7 +414,7 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 		h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, "")
 		return
 	}
-	err = h.identities.Update(r.Context(), identity.Name, identity.Grants, limits)
+	err = h.identities.SetLimits(r.Context(), identity.Name, limits)
 	if errors.Is(err, identities.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -677,20 +691,6 @@ func grantName(g identities.Grant) string {
 		return grantTarget(g) + " / " + string(g.Capability)
 	}
 	return grantTarget(g) + " / " + g.Environment + " / " + string(g.Capability)
-}
-
-// grantLabel spells out the wildcards of grantName, because screen readers often skip "*".
-func grantLabel(g identities.Grant) string {
-	if identities.ServerWide(g.Capability) {
-		return grantName(g)
-	}
-	spell := func(value, words string) string {
-		if value == identities.Wildcard {
-			return words
-		}
-		return value
-	}
-	return spell(grantTarget(g), "every project") + " / " + spell(g.Environment, "every environment") + " / " + spell(string(g.Capability), "every capability")
 }
 
 // grantValue encodes a grant as a checkbox value. Names come from the config and may contain

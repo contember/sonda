@@ -195,12 +195,13 @@ func (h *Handler) grantsView(grants []identities.Grant) grantsView {
 	return v
 }
 
-// coveredBy names the wildcard grants among all that already open every grant of the rule,
+// coveredBy names the wildcard grants outside the rule that already open every grant of it,
 // or nothing when some grant of the rule opens more than they do.
 func coveredBy(rule, all []identities.Grant) []string {
 	var names []string
 	for _, g := range rule {
-		i := slices.IndexFunc(all, func(w identities.Grant) bool { return w != g && w.HasWildcard() && subsumes(w, g) })
+		// A grant of the rule itself goes with the rule, so it cannot cover it.
+		i := slices.IndexFunc(all, func(w identities.Grant) bool { return !slices.Contains(rule, w) && w.HasWildcard() && subsumes(w, g) })
 		if i < 0 {
 			return nil
 		}
@@ -267,7 +268,9 @@ func (h *Handler) accessSummary(grants []identities.Grant) accessSummary {
 		targets = append(targets, summaryTarget{Name: p})
 	}
 	for _, d := range s.Data {
-		targets = append(targets, summaryTarget{Name: "data of " + d.Service})
+		if t := (summaryTarget{Name: "data of " + d.Service}); !slices.Contains(targets, t) {
+			targets = append(targets, t)
+		}
 	}
 	if s.Handshake {
 		targets = append(targets, summaryTarget{Name: "public hosts"})
