@@ -116,7 +116,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `logs` | `vercel` | `project` (the ID `prj_…`; Vercel returns nothing for a name) + Vercel `environment`, e.g. `production`, `preview` |
   | `metrics` | `prometheus` | `selector`, e.g. `{job="engine", namespace="prod"}` |
   | `metrics` | `cloudflare` | `script`; optional `durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets` (resource name → ID) |
-  | `metrics` | `aws` | `namespace` + `dimensions` (1 to 10; a value or a list of values, at most 20 combinations) |
+  | `metrics` | `aws` | `namespace` + `dimensions` (1 to 10; a value or a list of values, at most 20 combinations); a namespace the application publishes may omit `dimensions`, which binds the whole namespace |
   | `traces` | `tempo` | `service` (`resource.service.name`) |
   | `traces` | `cloudflare` | `script` |
   | `traces` | `sentry` | `project` + Sentry `environment` |
@@ -249,8 +249,9 @@ fails), source URLs with a fragment or with `@` after the authority (an unencode
 username, a query or a fragment, a source type not allowed for the capability, binding fields of another
 source type, unparsable selectors or signals, selectors without an `=` or `=~` matcher that
 rejects the empty value (e.g. `{job!=""}` selects nearly everything), log group lists that are
-empty, longer than 50, duplicated, or contain `*` or ARNs, CloudWatch bindings with no or more
-than 10 dimensions,
+empty, longer than 50, duplicated, or contain `*` or ARNs, CloudWatch bindings with an empty
+or longer than 10 dimension map, or without dimensions on a namespace AWS publishes (`AWS/…`,
+`ECS/ContainerInsights`, `CWAgent`, …),
 signals whose form does not match the metrics backend, data bindings without a valid project
 slug or with `deny_fields` not in `Entity.field` or `*.field` form, a Contember source without
 a bearer key, and an admin token shorter than 32 characters. Credentials written into the file
@@ -987,9 +988,10 @@ Neither accepts query text from the agent:
   come from the binding. An agent dimension with a scope key and a different value is
   `invalid_query`; others are added, up to 30 in all. Sonda sends one `MetricStat` per
   combination of the binding's dimension values (an agent dimension with a listed key narrows
-  it to that value, which must be listed), each a series labeled with its dimensions. Its period
-  is the step rounded up to whole minutes and capped at the range; the response reports it as
-  the step. `Expression` is never sent: metric math, `SEARCH` and Metrics Insights select
+  it to that value, which must be listed), each a series labeled with its dimensions. A
+  binding without dimensions reads one series with only the agent's dimensions, none for a
+  metric published without them. Its period is the step rounded up to whole minutes and
+  capped at the range; the response reports it as the step. `Expression` is never sent: metric math, `SEARCH` and Metrics Insights select
   metrics across namespaces and dimensions, and no dimension can be added to them to restrict
   the result.
 - Performance Insights: a metric named `db.*` or `os.*` without a `stat` (`{metric, by, limit,
