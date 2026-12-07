@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,6 +33,72 @@ func TestRefusesGrantsOfTheWrongKind(t *testing.T) {
 			if err := st.Create(context.Background(), id); err == nil {
 				t.Errorf("stored %+v", g)
 			}
+		}
+	})
+}
+
+// A row an older Sonda wrote, which Valid now rejects, is read back and can be removed.
+func TestRemovesALegacyGrant(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		logs := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityLogs}
+		if err := st.Create(ctx, identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{logs}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.ExecContext(ctx, `INSERT INTO identity_grants (identity, project, environment, capability) VALUES ('agent', 'api', 'production', 'data')`); err != nil {
+			t.Fatal(err)
+		}
+		legacy := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityData}
+		if got, _ := st.Get(ctx, "agent"); !slices.Contains(got.Grants, legacy) {
+			t.Fatalf("legacy grant not read: %+v", got.Grants)
+		}
+		if err := st.ChangeGrants(ctx, "agent", []identities.Grant{legacy}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := st.Get(ctx, "agent"); !reflect.DeepEqual(got.Grants, []identities.Grant{logs}) {
+			t.Errorf("grants after removing the legacy one = %+v", got.Grants)
+		}
+	})
+}
+
+// A change that removes one of the last two grants waits for a concurrent change that removes
+// the other, then finds none left and is refused: the identity keeps a grant.
+func TestConcurrentChangesKeepALastGrant(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		a := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityLogs}
+		b := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityErrors}
+		if err := st.Create(ctx, identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{a, b}}); err != nil {
+			t.Fatal(err)
+		}
+		// The concurrent change: it holds the identity and has removed b, not yet committed.
+		tx, err := st.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Ends the transaction also when the test fails early; the schema cleanup waits for it.
+		t.Cleanup(func() { _ = tx.Rollback() })
+		if _, err := tx.ExecContext(ctx, `UPDATE identities SET created_at = created_at WHERE name = 'agent'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := deleteGrant(ctx, tx, "agent", b); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- st.ChangeGrants(ctx, "agent", []identities.Grant{a}, nil) }()
+		select {
+		case err := <-done:
+			t.Fatalf("ChangeGrants did not wait for the concurrent change: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, identities.ErrNoGrants) {
+			t.Errorf("removing the last grant after the concurrent change: %v", err)
+		}
+		if got, _ := st.Get(ctx, "agent"); !reflect.DeepEqual(got.Grants, []identities.Grant{a}) {
+			t.Errorf("grants = %+v, want only %+v", got.Grants, a)
 		}
 	})
 }

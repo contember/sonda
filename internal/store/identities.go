@@ -92,14 +92,7 @@ func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []ide
 			return err
 		}
 		for _, g := range remove {
-			table, target := grantTable(g)
-			query := `DELETE FROM ` + table + ` WHERE identity = $1 AND ` + target + ` = $2 AND environment = $3 AND capability = $4`
-			args := []any{name, grantTarget(g), g.Environment, string(g.Capability)}
-			if target == "" {
-				query = `DELETE FROM ` + table + ` WHERE identity = $1 AND capability = $2`
-				args = []any{name, string(g.Capability)}
-			}
-			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			if err := deleteGrant(ctx, tx, name, g); err != nil {
 				return err
 			}
 		}
@@ -176,6 +169,33 @@ func (s *Store) grants(ctx context.Context, where string, args ...any) (map[stri
 		byIdentity[identity] = append(byIdentity[identity], identities.Grant{Project: project, Service: service, Environment: environment, Capability: parsed})
 	}
 	return byIdentity, rows.Err()
+}
+
+// deleteGrant deletes the grant by the columns it was read from, as grants reads them, not by
+// its kind: a stored row an older Sonda wrote, which Valid now rejects, can then be removed too.
+func deleteGrant(ctx context.Context, tx *sql.Tx, name string, g identities.Grant) error {
+	var queries []string
+	args := []any{name, g.Environment, string(g.Capability)}
+	switch {
+	case g.Service != "":
+		queries = []string{`DELETE FROM identity_service_grants WHERE identity = $1 AND environment = $2 AND capability = $3 AND service = $4`}
+		args = append(args, g.Service)
+	case g.Project != "":
+		queries = []string{
+			`DELETE FROM identity_grants WHERE identity = $1 AND environment = $2 AND capability = $3 AND project = $4`,
+			`DELETE FROM identity_wildcard_grants WHERE identity = $1 AND environment = $2 AND capability = $3 AND project = $4`,
+		}
+		args = append(args, g.Project)
+	default:
+		queries = []string{`DELETE FROM identity_server_grants WHERE identity = $1 AND capability = $2`}
+		args = []any{name, string(g.Capability)}
+	}
+	for _, query := range queries {
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func insertGrants(ctx context.Context, tx *sql.Tx, name string, grants []identities.Grant) error {
