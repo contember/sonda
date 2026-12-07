@@ -1,0 +1,48 @@
+{{define "content"}}
+<form class="form" method="post" action="/admin/identities/{{.Identity}}/grants">
+  <input type="hidden" name="form" value="edit">
+  <input type="hidden" name="environment" value="{{.Rule.Environment}}">
+  {{range .Rule.Values}}<input type="hidden" name="remove" value="{{.}}">{{end}}
+  <section class="card">
+    <div class="card-header"><h2 class="card-title">May read</h2></div>
+    <div class="card-body">
+      <div class="check-list">
+        {{range .Capabilities}}
+        <label class="check-field"><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{if eq .Value "*"}}<span class="pill pill-warning">*</span> every capability except data{{else}}{{.Label}}{{end}}</label>
+        {{end}}
+      </div>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">Projects</h2>
+      <span class="field-hint">Environment {{if eq .Rule.Environment "*"}}<span class="pill pill-warning">*</span> every environment{{else}}<strong>{{.Rule.Environment}}</strong>{{end}}. To grant another environment, add a grant on the identity's page.</span>
+    </div>
+    <div class="card-body">
+      {{if .Rule.AnyProject}}
+      <input type="hidden" name="project" value="*">
+      <p><span class="pill pill-warning">*</span> <strong>every project</strong> <span class="subtle">also ones added later</span></p>
+      {{else}}
+      <fieldset class="field">
+        <legend class="field-label">The capabilities above apply to each ticked project</legend>
+        <div class="check-grid">
+          {{range .Projects}}{{if .Checked}}<label class="check-field"><input type="checkbox" name="project" value="{{.Name}}" checked> {{.Name}}</label>{{end}}{{end}}
+        </div>
+        {{with .OtherProjects}}
+        <details class="more-projects">
+          <summary>Add projects: {{len .}} more {{if eq (len .) 1}}project has{{else}}projects have{{end}} this environment</summary>
+          <div class="check-grid">
+            {{range .}}<label class="check-field"><input type="checkbox" name="project" value="{{.Name}}"> {{.Name}}</label>{{end}}
+          </div>
+        </details>
+        {{end}}
+      </fieldset>
+      {{end}}
+    </div>
+  </section>
+  <div class="actions sticky-actions">
+    <button type="submit" class="button">Save grant</button>
+    <a class="button button-secondary" href="/admin/identities/{{.Identity}}">Cancel</a>
+  </div>
+</form>
+{{end}}

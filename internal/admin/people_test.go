@@ -133,6 +133,17 @@ func TestPersonSeesOnlyWhatTheirGrantsOpen(t *testing.T) {
 	if status, _ := env.post(t, "/admin/identities", url.Values{"name": {"mine"}, "grant": {logsGrant()}}); status != http.StatusForbidden {
 		t.Errorf("create identity by a person who is not an administrator: status %d", status)
 	}
+	if status, _ := env.get(t, "/admin/identities/alice/grants/edit?e=production&c=logs"); status != http.StatusForbidden {
+		t.Errorf("GET the grant edit page by a person who is not an administrator: status %d", status)
+	}
+	for path, form := range map[string]url.Values{
+		"/admin/identities/alice/grants": {"grant": {grantValue(identities.Grant{Capability: api.CapabilityHandshake})}},
+		"/admin/identities/alice/limits": {"requests_per_minute": {"1000"}},
+	} {
+		if status, _ := env.post(t, path, form); status != http.StatusForbidden {
+			t.Errorf("POST %s by a person who is not an administrator: status %d", path, status)
+		}
+	}
 	got := strings.Join(env.auditIdentities(t), "\n")
 	if !strings.Contains(got, "person:alice GET /admin/oauth/callback") || !strings.Contains(got, "person:alice POST /admin/identities") {
 		t.Errorf("audit:\n%s", got)

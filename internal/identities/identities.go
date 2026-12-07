@@ -19,6 +19,9 @@ import (
 var (
 	ErrNotFound = errors.New("identity not found")
 	ErrExists   = errors.New("identity already exists")
+	// ErrNoGrants refuses a change that would leave an identity without grants; such an
+	// identity is deleted instead.
+	ErrNoGrants = errors.New("an identity needs at least one grant; delete the identity instead")
 )
 
 type Identity struct {
@@ -142,8 +145,11 @@ type Store interface {
 	List(ctx context.Context) ([]Identity, error)
 	Get(ctx context.Context, name string) (Identity, error)
 	Create(ctx context.Context, identity Identity) error
-	// Update replaces the grants and limit overrides.
-	Update(ctx context.Context, name string, grants []Grant, limits LimitOverrides) error
+	// ChangeGrants removes and adds grants atomically, keeping the others and the limits. It
+	// returns ErrNoGrants when no grant would be left.
+	ChangeGrants(ctx context.Context, name string, remove, add []Grant) error
+	// SetLimits replaces the limit overrides, keeping the grants.
+	SetLimits(ctx context.Context, name string, limits LimitOverrides) error
 	SetTokenHash(ctx context.Context, name string, hash [sha256.Size]byte) error
 	Delete(ctx context.Context, name string) error
 }

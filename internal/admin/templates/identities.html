@@ -11,11 +11,21 @@
     <tr>
       <td class="nowrap"><a href="/admin/identities/{{.Name}}"><strong>{{.Name}}</strong></a>{{with .Person}} <span class="pill {{if .Admin}}pill-info{{else}}pill-success{{end}}">{{if .Admin}}person, admin{{else}}person{{end}}</span>{{end}}</td>
       <td>
-        <div class="stack">
-        {{range .Grants}}
-          <div><span class="muted nowrap">{{.Target}}</span> <span class="pills pills-inline">{{range .Capabilities}}<span class="pill pill-accent">{{.}}</span>{{end}}</span>{{if .Wildcard}} <span class="subtle nowrap">covers {{.Covers}} service {{if eq .Covers 1}}environment{{else}}environments{{end}} today</span>{{end}}</div>
+        {{with .Access}}
+        {{if .Shown}}
+        <details class="access">
+          <summary>{{range $i, $t := .Shown}}{{if $i}}, {{end}}{{if $t.Wildcard}}<span class="pill pill-warning">*</span> {{end}}<strong>{{$t.Name}}</strong>{{end}}{{with .Others}} and {{.}} {{if eq . 1}}other{{else}}others{{end}}{{end}} <span class="subtle nowrap">· {{.Covers}} service {{if eq .Covers 1}}environment{{else}}environments{{end}} today</span></summary>
+          <ul class="access-list">
+          {{range .Rules}}
+            <li>{{template "rule-pills" .Capabilities}} in {{if eq .Environment "*"}}<span class="pill pill-warning">*</span> every environment{{else}}{{.Environment}}{{end}} of {{if .AnyProject}}<span class="pill pill-warning">*</span> every project{{else}}{{range $i, $p := .Projects}}{{if $i}}, {{end}}{{$p}}{{end}}{{end}}</li>
+          {{end}}
+          {{range .Data}}<li><span class="pill pill-accent">data</span> in {{.Environment}} of service {{.Service}}</li>{{end}}
+          {{if .Handshake}}<li><span class="pill pill-accent">handshake</span> of public hosts</li>{{end}}
+          </ul>
+        </details>
         {{else}}<span class="subtle">none</span>{{end}}
-        </div>
+        {{with .Stale}}<div class="subtle">{{len .}} stale {{if eq (len .) 1}}grant{{else}}grants{{end}} without effect</div>{{end}}
+        {{end}}
       </td>
       <td>{{range .Limits}}<div><code>{{.}}</code></div>{{else}}<span class="subtle">server defaults</span>{{end}}</td>
       <td class="nowrap muted">{{time .CreatedAt}}</td>
@@ -31,3 +41,5 @@
 </div>
 {{end}}
 {{end}}
+
+{{define "rule-pills"}}<span class="pills pills-inline">{{range .}}{{if eq (print .) "*"}}<span class="pill pill-warning">* every capability</span>{{else}}<span class="pill pill-accent">{{.}}</span>{{end}}{{end}}</span>{{end}}

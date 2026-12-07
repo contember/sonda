@@ -89,7 +89,9 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	managed.HandleFunc("GET /admin/identities/new", h.newIdentity)
 	managed.HandleFunc("POST /admin/identities", h.createIdentity)
 	managed.HandleFunc("GET /admin/identities/{name}", h.editIdentity)
-	managed.HandleFunc("POST /admin/identities/{name}", h.updateIdentity)
+	managed.HandleFunc("POST /admin/identities/{name}/grants", h.changeGrants)
+	managed.HandleFunc("GET /admin/identities/{name}/grants/edit", h.editRule)
+	managed.HandleFunc("POST /admin/identities/{name}/limits", h.updateLimits)
 	managed.HandleFunc("POST /admin/identities/{name}/token", h.rotateToken)
 	managed.HandleFunc("POST /admin/identities/{name}/delete", h.deleteIdentity)
 	if client != nil {
@@ -404,6 +406,11 @@ type view struct {
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, page string, v view) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if status == http.StatusUnprocessableEntity {
+		// A form shown again with its error keeps the page's URL; the POST-only action URL
+		// would fail on reload.
+		w.Header().Set("HX-Push-Url", "false")
+	}
 	w.WriteHeader(status)
 	a := actorFrom(r.Context())
 	v.Admin = a.admin()
@@ -432,7 +439,7 @@ func (h *Handler) serverError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-var pageNames = []string{"login", "refused", "me", "identities", "identity", "token", "services", "audit", "signing-keys"}
+var pageNames = []string{"login", "refused", "me", "identities", "identity", "grant-edit", "token", "services", "audit", "signing-keys"}
 
 func parsePages() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{

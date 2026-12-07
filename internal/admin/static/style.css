@@ -253,11 +253,7 @@ tbody:last-child > tr:last-child > td,
 tbody:last-child > tr:last-child > th { border-bottom: 0; }
 tbody tr { transition: background var(--transition); }
 tbody tr:hover > td { background: var(--surface-muted); }
-th.check, td.check { text-align: center; width: 1%; }
 tr.row-wildcard > td { background: var(--surface-muted); }
-td.check:has(.covered) { white-space: nowrap; }
-td.check .covered { margin-left: 2px; color: var(--accent); font-size: var(--text-xs); }
-.coverage { margin: 2px 0 6px; padding-left: 18px; }
 td.end, th.end { text-align: right; font-variant-numeric: tabular-nums; }
 td.wrap { overflow-wrap: break-word; word-break: normal; min-width: 20ch; }
 td pre { margin: 6px 0 0; white-space: pre-wrap; }
@@ -435,3 +431,25 @@ tbody:last-of-type > tr > td.env-count { border-bottom: 0; }
 .signed-in-as { margin: 0 0 8px; font-size: var(--text-sm); color: var(--text-subtle); overflow-wrap: anywhere; }
 .break-glass { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 .break-glass summary { cursor: pointer; font-size: var(--text-sm); color: var(--text-subtle); margin-bottom: 12px; }
+
+/* Grants */
+
+.rule-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; }
+.rule-fields .reach { flex-basis: 100%; }
+fieldset.field { margin: 0; padding: 0; border: 0; min-width: 0; }
+fieldset.field legend { padding: 0; margin-bottom: 4px; }
+.check-list { display: flex; flex-wrap: wrap; gap: 4px 16px; min-height: var(--control-height); align-items: center; }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 16px; }
+.check-field.subtle { color: var(--text-subtle); cursor: not-allowed; }
+.field-error { color: var(--danger-text); font-size: var(--text-sm); }
+.add-grant { border-bottom: 1px solid var(--border); }
+.inline-form { display: inline; }
+details.projects summary, details.access summary { color: var(--text); font-size: var(--text-md); }
+.project-list { margin-top: 4px; color: var(--text-muted); overflow-wrap: anywhere; }
+.access-list { margin: 6px 0 0; padding-left: 18px; color: var(--text-muted); }
+.access-list > li + li { margin-top: 4px; }
+details.effective table { margin-top: 12px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.more-projects { margin-top: 12px; }
+.more-projects .check-grid { margin-top: 8px; }
+.sticky-actions { position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--border); }

@@ -185,7 +185,12 @@ func (h *Handler) renderIdentityError(w http.ResponseWriter, r *http.Request, na
 		h.serverError(w, getErr)
 		return
 	}
-	h.renderFormError(w, r, h.identityForm(false, name, identity.Grants, identity.Limits), err)
+	page, pageErr := h.identityPage(r, identity, nil)
+	if pageErr != nil {
+		h.serverError(w, pageErr)
+		return
+	}
+	h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, err.Error())
 }
 
 // accessPage shows a person what their identity's grants open with the current configuration.

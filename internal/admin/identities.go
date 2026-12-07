@@ -23,18 +23,14 @@ type identityRow struct {
 	// Person is set when a person signs in as the identity.
 	Person    *store.Person
 	CreatedAt time.Time
-	Grants    []grantSummary
+	Access    accessSummary
 	Limits    []string
 }
 
-// grantSummary is the capabilities an identity has in one project environment.
+// grantSummary is the capabilities an identity has in one target, e.g. a service environment.
 type grantSummary struct {
 	Target       string
 	Capabilities []string
-	// Wildcard is set when the target or a capability is a wildcard; Covers then counts the
-	// service environments its grants open with the current configuration.
-	Wildcard bool
-	Covers   int
 }
 
 func (h *Handler) listIdentities(w http.ResponseWriter, r *http.Request) {
@@ -54,66 +50,82 @@ func (h *Handler) listIdentities(w http.ResponseWriter, r *http.Request) {
 			Name:      identity.Name,
 			Person:    people[identity.Name],
 			CreatedAt: identity.CreatedAt,
-			Grants:    h.summarizeGrants(identity.Grants),
+			Access:    h.accessSummary(identity.Grants),
 			Limits:    summarizeLimits(identity.Limits),
 		})
 	}
 	h.render(w, r, http.StatusOK, "identities", view{Title: "Identities", Lead: "Agents and the services they may query. Changes apply to the next request.", Nav: "identities", Data: rows})
 }
 
-// identityForm is the model of the create and edit page.
-type identityForm struct {
+// identityPage is the model of the create page and of an identity's page.
+type identityPage struct {
 	IsNew bool
 	Name  string
-	// Capabilities are the columns of Matrix, granted per project.
-	Capabilities []api.Capability
-	Matrix       []matrixRow
-	// ServiceMatrix holds the per-service capabilities, one row per service environment.
-	ServiceCapabilities []api.Capability
-	ServiceMatrix       []serviceMatrixRow
-	// Handshake is the server-wide grant of reading handshakes of public hosts.
-	Handshake matrixCell
-	Limits    []limitField
-	// Stale lists stored grants for projects or capabilities that are no longer configured.
-	Stale []string
-	// Coverage lists what each stored wildcard grant opens with the current configuration.
-	Coverage []wildcardCoverage
+	// NameError is shown at the name field of the create page.
+	NameError string
+	// Fields add a project grant; on the create page they are the first grant.
+	Fields      ruleFields
+	FieldsError string
+	Grants      grantsView
+	// Access is what all grants open today, by service environment.
+	Access []grantSummary
+	// DataOptions are the service environments whose data can still be granted.
+	DataOptions []dataGrant
+	Handshake   string
+	Limits      []limitField
+	LimitsError string
 	// SignIn is set when people sign in through admin.oauth and can be linked to an identity.
 	SignIn bool
-	// Person is the person linked to an existing identity, if any.
+	// Person is the person linked to the identity, if any.
 	Person *store.Person
 }
 
-type matrixRow struct {
-	Project     string
-	Environment string
-	// Services are the services that have the environment, which a grant of the row covers.
-	Services []string
-	// Wildcard is set when the project or the environment is a wildcard.
-	Wildcard bool
-	Cells    []matrixCell
+// ruleFields are the project, environment and capabilities of a grant being added.
+type ruleFields struct {
+	// URL is the page requested again with the chosen values, to offer what they allow.
+	URL          string
+	Projects     []string
+	Project      string
+	Environments []string
+	Environment  string
+	Capabilities []capabilityOption
+	// Reach lists the service environments the chosen project and environment reach today.
+	Reach []string
 }
 
-type wildcardCoverage struct {
-	Grant string
-	// Covers are the capabilities the grant opens, by service environment.
-	Covers []grantSummary
+// ShownReach are the first service environments of Reach.
+func (f ruleFields) ShownReach() []string {
+	return f.Reach[:min(len(f.Reach), shownProjects)]
 }
 
-type serviceMatrixRow struct {
-	Project     string
-	Service     string
-	Environment string
-	Cells       []matrixCell
+// OtherReach counts the service environments ShownReach leaves out.
+func (f ruleFields) OtherReach() int {
+	return max(len(f.Reach)-shownProjects, 0)
 }
 
-type matrixCell struct {
-	Available bool
-	Checked   bool
-	Value     string
-	Label     string
-	// CoveredBy names a selected wildcard grant that already covers this unselected cell.
-	CoveredBy string
+type capabilityOption struct {
+	Value   string
+	Label   string
+	Offered bool
+	Checked bool
+}
+
+// ruleEdit is the model of the page that edits one grant rule.
+type ruleEdit struct {
+	Identity     string
+	Rule         grantRule
+	Projects     []projectOption
+	Capabilities []capabilityOption
+}
+
+// OtherProjects are the offered projects the rule does not name.
+func (e ruleEdit) OtherProjects() []projectOption {
+	return slices.DeleteFunc(slices.Clone(e.Projects), func(p projectOption) bool { return p.Checked })
+}
+
+type projectOption struct {
+	Name    string
+	Checked bool
 }
 
 type limitField struct {
@@ -124,18 +136,29 @@ type limitField struct {
 }
 
 func (h *Handler) newIdentity(w http.ResponseWriter, r *http.Request) {
-	form := h.identityForm(true, "", nil, identities.LimitOverrides{})
-	h.render(w, r, http.StatusOK, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Data: form})
+	page := identityPage{IsNew: true, Fields: h.ruleFields("/admin/identities/new", r.URL.Query())}
+	h.render(w, r, http.StatusOK, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Data: page})
 }
 
 func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
-	grants, limits, err := h.parseIdentityForm(r)
-	if err == nil {
-		err = identities.ValidateName(name)
+	page := identityPage{IsNew: true, Name: name, Fields: h.ruleFields("/admin/identities/new", r.PostForm)}
+	grants, err := h.parseGrants(r.PostForm)
+	if err == nil && len(grants) == 0 {
+		err = errNoGrant
 	}
 	if err != nil {
-		h.renderFormError(w, r, h.identityForm(true, name, grants, limits), err)
+		page.FieldsError = err.Error()
+	}
+	if err := identities.ValidateName(name); err != nil {
+		page.NameError = err.Error()
+	}
+	if page.FieldsError != "" || page.NameError != "" {
+		h.render(w, r, http.StatusUnprocessableEntity, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Data: page})
 		return
 	}
 	token, hash := identities.NewToken()
@@ -143,11 +166,11 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		Name:        name,
 		TokenSHA256: hash,
 		Grants:      grants,
-		Limits:      limits,
 		CreatedAt:   h.now(),
 	})
 	if errors.Is(err, identities.ErrExists) {
-		h.renderFormError(w, r, h.identityForm(true, name, grants, limits), fmt.Errorf("identity %q already exists", name))
+		page.NameError = fmt.Sprintf("identity %q already exists", name)
+		h.render(w, r, http.StatusUnprocessableEntity, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Data: page})
 		return
 	}
 	if err != nil {
@@ -158,32 +181,240 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 	h.renderToken(w, r, name, token)
 }
 
+var errNoGrant = errors.New("choose a project, an environment and at least one capability")
+
 func (h *Handler) editIdentity(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.getIdentity(w, r)
+	if !ok {
+		return
+	}
+	page, err := h.identityPage(r, identity, r.URL.Query())
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	h.renderIdentity(w, r, http.StatusOK, page, "")
+}
+
+// getIdentity loads the identity named in the path, or answers the request itself.
+func (h *Handler) getIdentity(w http.ResponseWriter, r *http.Request) (identities.Identity, bool) {
 	identity, err := h.identities.Get(r.Context(), r.PathValue("name"))
 	if errors.Is(err, identities.ErrNotFound) {
 		http.NotFound(w, r)
-		return
+		return identity, false
 	}
 	if err != nil {
 		h.serverError(w, err)
-		return
+		return identity, false
 	}
-	form := h.identityForm(false, identity.Name, identity.Grants, identity.Limits)
-	if err := h.addPerson(r, &form); err != nil {
-		h.serverError(w, err)
-		return
-	}
-	h.render(w, r, http.StatusOK, "identity", view{Title: identity.Name, Back: "/admin/identities", Nav: "identities", Data: form})
+	return identity, true
 }
 
-func (h *Handler) updateIdentity(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	grants, limits, err := h.parseIdentityForm(r)
-	if err != nil {
-		h.renderFormError(w, r, h.identityForm(false, name, grants, limits), err)
+// identityPage builds the page of an existing identity; fields prefill the add form.
+func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fields url.Values) (identityPage, error) {
+	page := identityPage{
+		Name:   identity.Name,
+		Fields: h.ruleFields("/admin/identities/"+identity.Name, fields),
+		Grants: h.grantsView(identity.Grants),
+		Access: h.coverage(identity.Grants),
+		Limits: h.limitFields(identity.Limits),
+		SignIn: h.signin != nil,
+	}
+	for i := range page.Grants.Rules {
+		page.Grants.Rules[i].EditURL = "/admin/identities/" + identity.Name + "/grants/edit?" + page.Grants.Rules[i].EditQuery()
+	}
+	page.Handshake = grantValue(identities.Grant{Capability: api.CapabilityHandshake})
+	for _, svcName := range sortedKeys(h.cfg.Services) {
+		svc := h.cfg.Services[svcName]
+		for _, envName := range sortedKeys(svc.Environments) {
+			g := identities.Grant{Service: svcName, Environment: envName, Capability: api.CapabilityData}
+			if slices.Contains(svc.Environments[envName].Capabilities(), api.CapabilityData) && !slices.Contains(identity.Grants, g) {
+				page.DataOptions = append(page.DataOptions, dataGrant{Project: svc.Project.Name, Service: svcName, Environment: envName, Value: grantValue(g)})
+			}
+		}
+	}
+	if h.signin == nil {
+		return page, nil
+	}
+	person, err := h.store.PersonByIdentity(r.Context(), identity.Name)
+	if errors.Is(err, store.ErrPersonNotFound) {
+		return page, nil
+	}
+	page.Person = &person
+	return page, err
+}
+
+func (h *Handler) renderIdentity(w http.ResponseWriter, r *http.Request, status int, page identityPage, message string) {
+	lead := fmt.Sprintf("Opens %d service %s today.", page.Grants.Covers, plural(page.Grants.Covers, "environment", "environments"))
+	h.render(w, r, status, "identity", view{Title: page.Name, Lead: lead, Back: "/admin/identities", Nav: "identities", Error: message, Data: page})
+}
+
+// changeGrants removes the posted grants of an identity and adds the posted ones, so one form
+// adds, edits or removes a rule. The store applies both at once and keeps every other grant.
+func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.getIdentity(w, r)
+	if !ok {
 		return
 	}
-	err = h.identities.Update(r.Context(), name, grants, limits)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	added, err := h.parseGrants(r.PostForm)
+	var removed []identities.Grant
+	for _, value := range r.PostForm["remove"] {
+		g, parseErr := parseGrantValue(value)
+		if parseErr != nil {
+			err = errors.Join(err, fmt.Errorf("invalid grant %q", value))
+			continue
+		}
+		removed = append(removed, g)
+	}
+	if err == nil && len(added) == 0 && len(removed) == 0 {
+		err = errNoGrant
+	}
+	if err == nil {
+		err = h.identities.ChangeGrants(r.Context(), identity.Name, removed, added)
+		if errors.Is(err, identities.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil && !errors.Is(err, identities.ErrNoGrants) {
+			h.serverError(w, err)
+			return
+		}
+	}
+	if err != nil {
+		h.renderGrantsError(w, r, identity, err)
+		return
+	}
+	h.log.Info("identity grants changed", "identity", identity.Name, "added", len(added), "removed", len(removed))
+	redirect(w, r, "/admin/identities/"+identity.Name)
+}
+
+// renderGrantsError shows the error at the form that was posted, with what was posted.
+func (h *Handler) renderGrantsError(w http.ResponseWriter, r *http.Request, identity identities.Identity, err error) {
+	if r.PostFormValue("form") == "edit" {
+		if rule, ok := postedRule(r.PostForm); ok {
+			h.renderRuleEdit(w, r, http.StatusUnprocessableEntity, identity.Name, rule, r.PostForm, err.Error())
+			return
+		}
+	}
+	fields := url.Values{}
+	if r.PostFormValue("form") == "add" {
+		fields = r.PostForm
+	}
+	page, pageErr := h.identityPage(r, identity, fields)
+	if pageErr != nil {
+		h.serverError(w, pageErr)
+		return
+	}
+	if r.PostFormValue("form") == "add" {
+		page.FieldsError = err.Error()
+		h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, "")
+		return
+	}
+	h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, err.Error())
+}
+
+func (h *Handler) editRule(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.getIdentity(w, r)
+	if !ok {
+		return
+	}
+	rule, ok := findRule(h.grantsView(identity.Grants), r.URL.RawQuery)
+	if !ok {
+		// The rule changed since the page that links here was shown.
+		redirect(w, r, "/admin/identities/"+identity.Name)
+		return
+	}
+	h.renderRuleEdit(w, r, http.StatusOK, identity.Name, rule, nil, "")
+}
+
+// renderRuleEdit shows the rule's projects and capabilities, checked as posted or, without a
+// post, as stored.
+func (h *Handler) renderRuleEdit(w http.ResponseWriter, r *http.Request, status int, name string, rule grantRule, posted url.Values, message string) {
+	checkedProjects, checkedCaps := rule.Projects, make([]string, 0, len(rule.Capabilities))
+	for _, c := range rule.Capabilities {
+		checkedCaps = append(checkedCaps, string(c))
+	}
+	if posted != nil {
+		checkedProjects, checkedCaps = posted["project"], posted["capability"]
+	}
+	page := ruleEdit{Identity: name, Rule: rule}
+	if !rule.AnyProject {
+		for _, p := range sortedKeys(h.cfg.Projects) {
+			if rule.Environment == identities.Wildcard || slices.Contains(h.environments(p), rule.Environment) || slices.Contains(rule.Projects, p) {
+				page.Projects = append(page.Projects, projectOption{Name: p, Checked: slices.Contains(checkedProjects, p)})
+			}
+		}
+	}
+	for _, c := range projectCapabilities() {
+		page.Capabilities = append(page.Capabilities, capabilityOption{Value: string(c), Label: capabilityLabel(c), Offered: true, Checked: slices.Contains(checkedCaps, string(c))})
+	}
+	h.render(w, r, status, "grant-edit", view{Title: "Edit grant", Lead: "Of " + name + ": " + rule.Description() + ".", Back: "/admin/identities/" + name, Nav: "identities", Error: message, Data: page})
+}
+
+// postedRule is the rule an edit form was opened for, read from the grants it posts to remove.
+// The stored rule may have gained projects since; showing those would make the next save remove
+// grants the editor never saw.
+func postedRule(form url.Values) (grantRule, bool) {
+	rule := grantRule{Environment: form.Get("environment"), Values: form["remove"]}
+	for _, value := range rule.Values {
+		g, err := parseGrantValue(value)
+		if err != nil || g.Service != "" || identities.ServerWide(g.Capability) || g.Environment != rule.Environment {
+			return grantRule{}, false
+		}
+		if g.Project == identities.Wildcard {
+			rule.AnyProject = true
+		} else if !slices.Contains(rule.Projects, g.Project) {
+			rule.Projects = append(rule.Projects, g.Project)
+		}
+		if !slices.Contains(rule.Capabilities, g.Capability) {
+			rule.Capabilities = append(rule.Capabilities, g.Capability)
+		}
+	}
+	sort.Strings(rule.Projects)
+	sortCapabilities(rule.Capabilities)
+	return rule, len(rule.Values) > 0 && rule.AnyProject != (len(rule.Projects) > 0)
+}
+
+// findRule finds the rule that grantRule.EditQuery identifies.
+func findRule(v grantsView, query string) (grantRule, bool) {
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return grantRule{}, false
+	}
+	caps := make([]api.Capability, 0, len(q["c"]))
+	for _, c := range q["c"] {
+		caps = append(caps, api.Capability(c))
+	}
+	sortCapabilities(caps)
+	i := slices.IndexFunc(v.Rules, func(r grantRule) bool { return r.matches(q.Get("p") == identities.Wildcard, q.Get("e"), caps) })
+	if i < 0 {
+		return grantRule{}, false
+	}
+	return v.Rules[i], true
+}
+
+func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
+	identity, ok := h.getIdentity(w, r)
+	if !ok {
+		return
+	}
+	limits, err := parseLimits(r)
+	if err != nil {
+		page, pageErr := h.identityPage(r, identity, nil)
+		if pageErr != nil {
+			h.serverError(w, pageErr)
+			return
+		}
+		page.Limits = h.limitFields(limits)
+		page.LimitsError = err.Error()
+		h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, "")
+		return
+	}
+	err = h.identities.SetLimits(r.Context(), identity.Name, limits)
 	if errors.Is(err, identities.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -192,8 +423,8 @@ func (h *Handler) updateIdentity(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
-	h.log.Info("identity updated", "identity", name)
-	redirect(w, r, "/admin/identities")
+	h.log.Info("identity limits changed", "identity", identity.Name)
+	redirect(w, r, "/admin/identities/"+identity.Name)
 }
 
 func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
@@ -241,30 +472,6 @@ func (h *Handler) renderToken(w http.ResponseWriter, r *http.Request, name, toke
 	h.render(w, r, http.StatusOK, "token", view{Title: "Token for " + name, Back: "/admin/identities", Nav: "identities", Data: page})
 }
 
-func (h *Handler) renderFormError(w http.ResponseWriter, r *http.Request, form identityForm, err error) {
-	title := form.Name
-	if form.IsNew {
-		title = "New identity"
-	} else if personErr := h.addPerson(r, &form); personErr != nil {
-		h.serverError(w, personErr)
-		return
-	}
-	h.render(w, r, http.StatusUnprocessableEntity, "identity", view{Title: title, Back: "/admin/identities", Nav: "identities", Error: err.Error(), Data: form})
-}
-
-// addPerson shows the identity's person link on its edit page.
-func (h *Handler) addPerson(r *http.Request, form *identityForm) error {
-	if h.signin == nil {
-		return nil
-	}
-	person, err := h.store.PersonByIdentity(r.Context(), form.Name)
-	if errors.Is(err, store.ErrPersonNotFound) {
-		return nil
-	}
-	form.Person = &person
-	return err
-}
-
 // people maps identity names to the people linked to them.
 func (h *Handler) people(r *http.Request) (map[string]*store.Person, error) {
 	list, err := h.store.People(r.Context())
@@ -275,113 +482,143 @@ func (h *Handler) people(r *http.Request) (map[string]*store.Person, error) {
 	return people, err
 }
 
-func (h *Handler) identityForm(isNew bool, name string, grants []identities.Grant, limits identities.LimitOverrides) identityForm {
-	form := identityForm{IsNew: isNew, Name: name, Limits: h.limitFields(limits), SignIn: h.signin != nil}
-	for _, capability := range api.Capabilities {
-		if identities.PerService(capability) {
-			form.ServiceCapabilities = append(form.ServiceCapabilities, capability)
-		} else {
-			form.Capabilities = append(form.Capabilities, capability)
-		}
+// ruleFields offers the projects, the environments of the chosen project and the capabilities
+// it configures there. A wildcard can always be chosen: it also covers what is added later.
+func (h *Handler) ruleFields(pageURL string, chosen url.Values) ruleFields {
+	f := ruleFields{URL: pageURL, Projects: sortedKeys(h.cfg.Projects)}
+	if p := chosen.Get("project"); p == identities.Wildcard || h.cfg.Projects[p] != nil {
+		f.Project = p
 	}
-	form.Capabilities = append(form.Capabilities, identities.AnyCapability)
-	handshake := identities.Grant{Capability: api.CapabilityHandshake}
-	form.Handshake = matrixCell{Available: true, Checked: slices.Contains(grants, handshake), Value: grantValue(handshake), Label: grantLabel(handshake)}
-	servicesByEnv := map[string][]string{}
-	var allServices []string
-	for _, projectName := range sortedKeys(h.cfg.Projects) {
-		project := h.cfg.Projects[projectName]
-		projectServicesByEnv := map[string][]string{}
-		for _, svcName := range sortedKeys(project.Services) {
-			allServices = append(allServices, svcName)
-			for envName := range project.Services[svcName].Environments {
-				projectServicesByEnv[envName] = append(projectServicesByEnv[envName], svcName)
-				servicesByEnv[envName] = append(servicesByEnv[envName], svcName)
+	f.Environments = h.environments(f.Project)
+	if env := chosen.Get("environment"); env == identities.Wildcard || slices.Contains(f.Environments, env) {
+		f.Environment = env
+	}
+	if f.Environment == "" && f.Project != "" && f.Project != identities.Wildcard && len(f.Environments) == 1 {
+		f.Environment = f.Environments[0]
+	}
+	exact := f.Project != "" && f.Project != identities.Wildcard && f.Environment != "" && f.Environment != identities.Wildcard
+	for _, c := range projectCapabilities() {
+		offered := !exact || c == identities.AnyCapability || h.cfg.Projects[f.Project].Offers(f.Environment, c)
+		f.Capabilities = append(f.Capabilities, capabilityOption{Value: string(c), Label: capabilityLabel(c), Offered: offered, Checked: offered && slices.Contains(chosen["capability"], string(c))})
+	}
+	if f.Project != "" && f.Environment != "" {
+		for _, svcName := range sortedKeys(h.cfg.Services) {
+			svc := h.cfg.Services[svcName]
+			if f.Project != identities.Wildcard && svc.Project.Name != f.Project {
+				continue
 			}
-		}
-		for _, envName := range sortedKeys(projectServicesByEnv) {
-			form.Matrix = append(form.Matrix, h.matrixRow(projectName, envName, projectServicesByEnv[envName], form.Capabilities, grants))
-		}
-		form.Matrix = append(form.Matrix, h.matrixRow(projectName, identities.Wildcard, sortedKeys(project.Services), form.Capabilities, grants))
-		for _, svcName := range sortedKeys(project.Services) {
-			svc := project.Services[svcName]
 			for _, envName := range sortedKeys(svc.Environments) {
-				row := serviceMatrixRow{Project: projectName, Service: svcName, Environment: envName}
-				offered := false
-				for _, capability := range form.ServiceCapabilities {
-					grant := identities.Grant{Service: svcName, Environment: envName, Capability: capability}
-					available := slices.Contains(svc.Environments[envName].Capabilities(), capability)
-					offered = offered || available
-					row.Cells = append(row.Cells, matrixCell{Available: available, Checked: slices.Contains(grants, grant), Value: grantValue(grant), Label: grantLabel(grant)})
-				}
-				if offered {
-					form.ServiceMatrix = append(form.ServiceMatrix, row)
+				if f.Environment == identities.Wildcard || envName == f.Environment {
+					f.Reach = append(f.Reach, svcName+" / "+envName)
 				}
 			}
 		}
 	}
-	if len(h.cfg.Projects) > 0 {
-		for _, envName := range sortedKeys(servicesByEnv) {
-			services := servicesByEnv[envName]
-			sort.Strings(services)
-			form.Matrix = append(form.Matrix, h.matrixRow(identities.Wildcard, envName, services, form.Capabilities, grants))
-		}
-		sort.Strings(allServices)
-		form.Matrix = append(form.Matrix, h.matrixRow(identities.Wildcard, identities.Wildcard, allServices, form.Capabilities, grants))
-	}
-	for _, g := range grants {
-		if !h.configured(g) {
-			form.Stale = append(form.Stale, grantName(g))
-		} else if g.HasWildcard() {
-			form.Coverage = append(form.Coverage, wildcardCoverage{Grant: grantName(g), Covers: h.coverage([]identities.Grant{g})})
-		}
-	}
-	return form
+	return f
 }
 
-// matrixRow builds the project grant cells of one project (or *) and environment (or *). A cell
-// with a wildcard can always be selected: it also covers what the configuration adds later.
-func (h *Handler) matrixRow(project, env string, services []string, capabilities []api.Capability, grants []identities.Grant) matrixRow {
-	row := matrixRow{Project: project, Environment: env, Services: services, Wildcard: project == identities.Wildcard || env == identities.Wildcard}
-	for _, capability := range capabilities {
-		grant := identities.Grant{Project: project, Environment: env, Capability: capability}
-		cell := matrixCell{
-			Available: grant.HasWildcard() || h.cfg.Projects[project].Offers(env, capability),
-			Checked:   slices.Contains(grants, grant),
-			Value:     grantValue(grant),
-			Label:     grantLabel(grant),
-		}
-		if !cell.Checked {
-			for _, g := range grants {
-				if g.HasWildcard() && g.Covers(project, "", env, capability) {
-					cell.CoveredBy = grantLabel(g)
-					break
-				}
+// environments lists the environments of the project's services, or of all services for no
+// project or the * project.
+func (h *Handler) environments(project string) []string {
+	envs := map[string]bool{}
+	for _, svc := range h.cfg.Services {
+		if project == "" || project == identities.Wildcard || svc.Project.Name == project {
+			for env := range svc.Environments {
+				envs[env] = true
 			}
 		}
-		row.Cells = append(row.Cells, cell)
 	}
-	return row
+	return sortedKeys(envs)
 }
 
-// parseIdentityForm returns what it could parse also on error, so the form can be shown again.
-func (h *Handler) parseIdentityForm(r *http.Request) ([]identities.Grant, identities.LimitOverrides, error) {
-	if err := r.ParseForm(); err != nil {
-		return nil, identities.LimitOverrides{}, err
+// projectCapabilities are the capabilities a project grant may name, the wildcard last.
+func projectCapabilities() []api.Capability {
+	var caps []api.Capability
+	for _, c := range api.Capabilities {
+		if !identities.PerService(c) {
+			caps = append(caps, c)
+		}
 	}
+	return append(caps, identities.AnyCapability)
+}
+
+func capabilityLabel(c api.Capability) string {
+	if c == identities.AnyCapability {
+		return "* every capability except data"
+	}
+	return string(c)
+}
+
+// parseGrants reads the grants a form adds: a project grant rule, whose project, environment
+// and capabilities expand to one grant per project and capability, and encoded grants.
+func (h *Handler) parseGrants(form url.Values) ([]identities.Grant, error) {
 	var errs []error
 	var grants []identities.Grant
-	for _, value := range r.PostForm["grant"] {
-		grant, err := parseGrantValue(value)
-		if err != nil || !h.configured(grant) {
+	add := func(g identities.Grant) {
+		if !slices.Contains(grants, g) {
+			grants = append(grants, g)
+		}
+	}
+	projects := slices.DeleteFunc(slices.Clone(form["project"]), func(p string) bool { return p == "" })
+	env := form.Get("environment")
+	if len(projects) > 0 || env != "" || len(form["capability"]) > 0 {
+		var caps []api.Capability
+		for _, raw := range form["capability"] {
+			c, err := identities.ParseCapability(raw)
+			if err != nil || identities.PerService(c) || identities.ServerWide(c) {
+				errs = append(errs, fmt.Errorf("invalid capability %q", raw))
+				continue
+			}
+			caps = append(caps, c)
+		}
+		switch {
+		case len(projects) == 0:
+			errs = append(errs, errors.New("choose a project"))
+		case env == "":
+			errs = append(errs, errors.New("choose an environment"))
+		case len(caps) == 0 && len(errs) == 0:
+			errs = append(errs, errors.New("tick at least one capability"))
+		}
+		unconfigured := map[api.Capability][]string{}
+		for _, p := range projects {
+			if p != identities.Wildcard && h.cfg.Projects[p] == nil {
+				errs = append(errs, fmt.Errorf("unknown project %q", p))
+				continue
+			}
+			if env == "" {
+				continue
+			}
+			for _, c := range caps {
+				g := identities.Grant{Project: p, Environment: env, Capability: c}
+				if !h.configured(g) {
+					unconfigured[c] = append(unconfigured[c], p)
+					continue
+				}
+				add(g)
+			}
+		}
+		for _, c := range caps {
+			if ps := unconfigured[c]; len(ps) > 0 {
+				errs = append(errs, fmt.Errorf("%s is not configured in %s of %s", capabilityWords(c), env, strings.Join(ps, ", ")))
+			}
+		}
+	}
+	for _, value := range form["grant"] {
+		g, err := parseGrantValue(value)
+		if err != nil || !h.configured(g) {
 			errs = append(errs, fmt.Errorf("invalid grant %q", value))
 			continue
 		}
-		grants = append(grants, grant)
+		add(g)
 	}
-	if len(grants) == 0 && len(errs) == 0 {
-		errs = append(errs, errors.New("select at least one grant"))
+	return grants, errors.Join(errs...)
+}
+
+func parseLimits(r *http.Request) (identities.LimitOverrides, error) {
+	if err := r.ParseForm(); err != nil {
+		return identities.LimitOverrides{}, err
 	}
+	var errs []error
 	limits := identities.LimitOverrides{
 		MaxRange:          parseDuration(r, "max_range", &errs),
 		MaxLogLines:       parsePositive(r, "max_log_lines", &errs),
@@ -390,7 +627,14 @@ func (h *Handler) parseIdentityForm(r *http.Request) ([]identities.Grant, identi
 		ConcurrentQueries: parsePositive(r, "concurrent_queries", &errs),
 		RequestsPerMinute: parsePositive(r, "requests_per_minute", &errs),
 	}
-	return grants, limits, errors.Join(errs...)
+	return limits, errors.Join(errs...)
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // configured reports whether the grant points at a configured capability. Grants for
@@ -447,20 +691,6 @@ func grantName(g identities.Grant) string {
 		return grantTarget(g) + " / " + string(g.Capability)
 	}
 	return grantTarget(g) + " / " + g.Environment + " / " + string(g.Capability)
-}
-
-// grantLabel spells out the wildcards of grantName, because screen readers often skip "*".
-func grantLabel(g identities.Grant) string {
-	if identities.ServerWide(g.Capability) {
-		return grantName(g)
-	}
-	spell := func(value, words string) string {
-		if value == identities.Wildcard {
-			return words
-		}
-		return value
-	}
-	return spell(grantTarget(g), "every project") + " / " + spell(g.Environment, "every environment") + " / " + spell(string(g.Capability), "every capability")
 }
 
 // grantValue encodes a grant as a checkbox value. Names come from the config and may contain
@@ -543,32 +773,19 @@ func formatInt(n *int) string {
 	return strconv.Itoa(*n)
 }
 
-// summarizeGrants groups grants by project environment, e.g. "shop / production" with
-// errors and logs. A group with a wildcard counts the service environments it covers today.
+// summarizeGrants groups grants by target, e.g. "shop / production" with errors and logs.
 func (h *Handler) summarizeGrants(grants []identities.Grant) []grantSummary {
-	byTarget := map[string][]identities.Grant{}
+	byTarget := map[string][]string{}
 	for _, g := range grants {
 		target := grantTarget(g)
 		if !identities.ServerWide(g.Capability) {
 			target += " / " + g.Environment
 		}
-		byTarget[target] = append(byTarget[target], g)
+		byTarget[target] = append(byTarget[target], string(g.Capability))
 	}
 	summary := make([]grantSummary, 0, len(byTarget))
 	for _, target := range sortedKeys(byTarget) {
-		group := grantSummary{Target: target}
-		covered := map[string]bool{}
-		for _, g := range byTarget[target] {
-			group.Capabilities = append(group.Capabilities, string(g.Capability))
-			if g.HasWildcard() {
-				group.Wildcard = true
-				for _, c := range h.coverage([]identities.Grant{g}) {
-					covered[c.Target] = true
-				}
-			}
-		}
-		group.Covers = len(covered)
-		summary = append(summary, group)
+		summary = append(summary, grantSummary{Target: target, Capabilities: byTarget[target]})
 	}
 	return summary
 }
