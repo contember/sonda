@@ -1337,15 +1337,17 @@ reach the server itself, e.g. to check which keys an issuer publishes. It needs 
   `query_timeout`; the body at most 256 KiB (`too_large`), response headers at most 64 KiB.
   No retries.
 - **Answer.** The body must be JSON (`not_json`) with a `keys` array of objects (`not_jwks`,
-  also when a `kid`, `kty`, `alg`, `use`, `crv` or `n` is not a string). Each key gives `kid`,
+  also when a `kid`, `kty`, `alg`, `use` or `crv` is not a string). Each key gives `kid`,
   `kty`, `alg`, `use` and `crv`, `null` where absent, and `keyBits`: the RSA modulus length
   read from `n`, the curve size of an EC key (`P-256`, `P-384`, `P-521`, `secp256k1`), else
-  `null`. An RSA key without a valid `n` fails with `bad_key`. `privateMembers` is true when
+  `null`. An RSA key without a base64url string `n` fails with `bad_key`. `privateMembers` is true when
   any key carries `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth` or `k`, or has `kty` `oct`. The raw
   body and every key value (`n`, `e`, `x`, `y` and the private members) stay in Sonda. The
   strings are cleaned and capped like other server-chosen text and listed in `meta.untrusted`.
-- **Audit.** The query line is `jwks <url> address=<address>`, with `reason=<reason>` on
-  failure, or the refused raw URL.
+- **Errors.** Messages carry fixed text and the host only, never what the server sent: Go's
+  errors may quote a malformed answer.
+- **Audit.** The query line is `jwks "<url>" address=<address>` (the URL quoted), with
+  `reason=<reason>` on failure, or the refused raw URL.
 
 ## 10. CLI
 

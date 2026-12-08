@@ -91,11 +91,13 @@ func (p *Prober) JWKS(ctx context.Context, t JWKSTarget) (api.JWKS, error) {
 }
 
 // fetch GETs the URL over a connection to the vetted address and returns at most maxJWKSBytes of
-// a 200 answer. The transport has no proxy, no cookie jar and no keep-alive.
+// a 200 answer. One round trip: no proxy, no cookie jar, no keep-alive, no redirect. Error
+// messages carry fixed text only, since Go's errors may quote what the server sent.
 func (p *Prober) fetch(ctx context.Context, t JWKSTarget, addr netip.Addr) ([]byte, error) {
 	transport := &http.Transport{
-		// The vetted address is dialed whatever address the transport asks for.
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		// The vetted address is dialed whatever address the transport asks for. The request's
+		// context, not the transport's, gives the connection its deadline.
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return p.connect(ctx, addr, t.Port)
 		},
 		TLSClientConfig:        &tls.Config{ServerName: t.Host, RootCAs: p.roots, MinVersion: tls.VersionTLS12},
@@ -103,19 +105,13 @@ func (p *Prober) fetch(ctx context.Context, t JWKSTarget, addr netip.Addr) ([]by
 		MaxResponseHeaderBytes: maxJWKSHeaderBytes,
 	}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.URL.String(), nil)
 	if err != nil {
 		return nil, apierr.InvalidRequest("url is not a valid request URL")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "sonda")
-	resp, err := client.Do(req)
+	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		if e, ok := apierr.As(err); ok {
 			return nil, e
@@ -123,11 +119,11 @@ func (p *Prober) fetch(ctx context.Context, t JWKSTarget, addr netip.Addr) ([]by
 		if isTimeout(ctx, err) {
 			return nil, timedOut("fetching the key set from %s timed out", t.Host)
 		}
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
+		var verifyErr *tls.CertificateVerificationError
+		if errors.As(err, &verifyErr) {
+			return nil, failed(api.ReasonConnectFailed, "the TLS certificate of %s port %d does not verify", t.Host, t.Port)
 		}
-		return nil, failed(api.ReasonConnectFailed, "request to %s port %d failed: %s", t.Host, t.Port, clean(err.Error()))
+		return nil, failed(api.ReasonConnectFailed, "request to %s port %d failed", t.Host, t.Port)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -174,16 +170,12 @@ func parseKey(i int, members map[string]json.RawMessage) (api.JWK, bool, error) 
 		return api.JWK{}, false, failed(api.ReasonNotJWKS, "key %d is not an object", i)
 	}
 	values := map[string]*string{}
-	for _, name := range []string{"kid", "kty", "alg", "use", "crv", "n"} {
-		raw, ok := members[name]
-		if !ok || string(raw) == "null" {
-			continue
-		}
-		var s string
-		if json.Unmarshal(raw, &s) != nil {
+	for _, name := range []string{"kid", "kty", "alg", "use", "crv"} {
+		s, ok := stringMember(members, name)
+		if !ok {
 			return api.JWK{}, false, failed(api.ReasonNotJWKS, "member %s of key %d is not a string", name, i)
 		}
-		values[name] = &s
+		values[name] = s
 	}
 	key := api.JWK{
 		Kid: cleanPtr(values["kid"]),
@@ -204,7 +196,8 @@ func parseKey(i int, members map[string]json.RawMessage) (api.JWK, bool, error) 
 	}
 	switch kty {
 	case "RSA":
-		bits := modulusBits(values["n"])
+		n, _ := stringMember(members, "n")
+		bits := modulusBits(n)
 		if bits == 0 {
 			return api.JWK{}, false, failed(api.ReasonBadKey, "key %d is an RSA key without a valid modulus n", i)
 		}
@@ -215,6 +208,20 @@ func parseKey(i int, members map[string]json.RawMessage) (api.JWK, bool, error) 
 		}
 	}
 	return key, private, nil
+}
+
+// stringMember returns a string member, nil when it is absent or null; ok is false for another
+// type.
+func stringMember(members map[string]json.RawMessage, name string) (*string, bool) {
+	raw, present := members[name]
+	if !present || string(raw) == "null" {
+		return nil, true
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return nil, false
+	}
+	return &s, true
 }
 
 // modulusBits is the length of a base64url modulus without leading zeros, 0 if it is missing or

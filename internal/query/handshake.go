@@ -67,7 +67,7 @@ func (s *Service) JWKS(ctx context.Context, identity *authz.Identity, rawURL str
 		return api.Response[api.JWKS]{}, err
 	}
 	result, err := s.connectors.Handshake.JWKS(ctx, target)
-	recordFetch(ctx, fmt.Sprintf("jwks %.255s", target.URL), result.Address, err)
+	recordFetch(ctx, fmt.Sprintf("jwks %.255q", target.URL), result.Address, err)
 	if err != nil {
 		return api.Response[api.JWKS]{}, err
 	}

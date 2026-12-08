@@ -834,7 +834,7 @@ func TestHandshakeNeedsItsOwnGrant(t *testing.T) {
 		`prober /v1/handshake/tls 400 invalid_request tls host="www.example.com" port="22"`,
 		`prober /v1/handshake/tls 400 invalid_request tls host="127.0.0.1" port=""`,
 		"prober /v1/handshake/ssh 503 upstream_error ssh missing.example.com:22 reason=dns_failed",
-		"prober /v1/jwks 503 upstream_error jwks https://www.example.com/jwks address=93.184.215.14 reason=connect_failed",
+		`prober /v1/jwks 503 upstream_error jwks "https://www.example.com/jwks" address=93.184.215.14 reason=connect_failed`,
 		`prober /v1/jwks 400 invalid_request jwks url="http://www.example.com/jwks"`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

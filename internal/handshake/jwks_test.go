@@ -1,6 +1,8 @@
 package handshake
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -30,14 +32,21 @@ var b64 = base64.RawURLEncoding.EncodeToString
 // and trusts the root.
 func jwksServer(t *testing.T, handler http.Handler) (*Prober, *fakeDialer) {
 	t.Helper()
-	root := ca(t, "Example Root", ecKey(t), nil)
+	config, roots := trustedTLS(t)
 	server := httptest.NewUnstartedServer(handler)
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCertificate(leaf(t, ecKey(t), root, nil), root)}}
+	server.TLS = config
 	server.StartTLS()
 	t.Cleanup(server.Close)
+	return newProber(t, server.Listener.Addr().String(), roots)
+}
+
+// trustedTLS is a server config for www.example.com and the roots that trust it.
+func trustedTLS(t *testing.T) (*tls.Config, *x509.CertPool) {
+	t.Helper()
+	root := ca(t, "Example Root", ecKey(t), nil)
 	roots := x509.NewCertPool()
 	roots.AddCert(root.cert)
-	return newProber(t, server.Listener.Addr().String(), roots)
+	return &tls.Config{Certificates: []tls.Certificate{tlsCertificate(leaf(t, ecKey(t), root, nil), root)}}, roots
 }
 
 func serveBody(body string) http.Handler {
@@ -228,6 +237,7 @@ func TestJWKSFailures(t *testing.T) {
 		{"RSA with a null n", `{"keys":[{"kty":"RSA","n":null}]}`, 0, api.ReasonBadKey},
 		{"RSA with an empty n", `{"keys":[{"kty":"RSA","n":""}]}`, 0, api.ReasonBadKey},
 		{"RSA n not base64url", `{"keys":[{"kty":"RSA","n":"a+b/"}]}`, 0, api.ReasonBadKey},
+		{"RSA n not a string", `{"keys":[{"kty":"RSA","n":5}]}`, 0, api.ReasonBadKey},
 		{"too large", `{"keys":[]}` + strings.Repeat(" ", maxJWKSBytes), 0, api.ReasonTooLarge},
 	} {
 		p, _ := jwksServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -261,6 +271,59 @@ func TestJWKSDoesNotFollowRedirects(t *testing.T) {
 	if len(paths) != 1 || len(dialer.dialed) != 1 {
 		t.Errorf("requested %v, dialed %v", paths, dialer.dialed)
 	}
+
+	// A Location that does not parse is still the status.
+	p, _ = jwksServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://[invalid")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	_, err = fetchJWKS(p, "https://www.example.com/jwks")
+	wantReason(t, err, api.CodeUpstreamError, "status_301")
+}
+
+// A server that answers with the key set in place of an HTTP status line must not get it into
+// the error, which Go's transport quotes.
+func TestJWKSErrorsDoNotQuoteTheServer(t *testing.T) {
+	config, roots := trustedTLS(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = conn.Read(make([]byte, 4096))
+				_, _ = conn.Write([]byte(`{"keys":[{"kty":"oct","k":"SECRETVALUE"}]}` + "\r\n\r\n"))
+			}()
+		}
+	}()
+	p, _ := newProber(t, ln.Addr().String(), roots)
+	_, err = fetchJWKS(p, "https://www.example.com/jwks")
+	wantReason(t, err, api.CodeUpstreamError, api.ReasonConnectFailed)
+	if err != nil && strings.Contains(err.Error(), "SECRETVALUE") {
+		t.Errorf("error quotes the server: %v", err)
+	}
+}
+
+func TestJWKSBoundsADecompressedBody(t *testing.T) {
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	_, _ = zw.Write([]byte(`{"keys":[]}` + strings.Repeat(" ", 4*maxJWKSBytes)))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := jwksServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(compressed.Bytes())
+	}))
+	_, err := fetchJWKS(p, "https://www.example.com/jwks")
+	wantReason(t, err, api.CodeUpstreamError, api.ReasonTooLarge)
 }
 
 func TestJWKSConnectionFailures(t *testing.T) {
@@ -270,6 +333,9 @@ func TestJWKSConnectionFailures(t *testing.T) {
 	p, _ := newProber(t, untrusted.Listener.Addr().String(), nil)
 	_, err := fetchJWKS(p, "https://www.example.com/jwks")
 	wantReason(t, err, api.CodeUpstreamError, api.ReasonConnectFailed)
+	if err != nil && !strings.Contains(err.Error(), "does not verify") {
+		t.Errorf("untrusted chain: %v", err)
+	}
 
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -284,20 +350,34 @@ func TestJWKSConnectionFailures(t *testing.T) {
 	_, err = fetchJWKS(p, "https://missing.example.com/jwks")
 	wantReason(t, err, api.CodeUpstreamError, api.ReasonDNSFailed)
 
+	// A server that stalls in the TLS handshake, before its headers or in the body times out.
 	release := make(chan struct{})
-	p, _ = jwksServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	defer close(release)
+	stall := func() {
 		select {
 		case <-release:
 		case <-time.After(5 * time.Second):
 		}
+	}
+	silent := listen(t, func(conn net.Conn) {
+		stall()
+		conn.Close()
+	})
+	silentProber, _ := newProber(t, silent, nil)
+	beforeHeaders, _ := jwksServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { stall() }))
+	inBody, _ := jwksServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[`))
+		w.(http.Flusher).Flush()
+		stall()
 	}))
-	defer close(release)
-	p.jwksTimeout = 300 * time.Millisecond
-	start := time.Now()
-	_, err = fetchJWKS(p, "https://www.example.com/jwks")
-	wantReason(t, err, api.CodeTimeout, api.ReasonTimeout)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("timed out after %v, the bound is 300ms", elapsed)
+	for name, p := range map[string]*Prober{"TLS handshake": silentProber, "before headers": beforeHeaders, "in body": inBody} {
+		p.jwksTimeout = 300 * time.Millisecond
+		start := time.Now()
+		_, err = fetchJWKS(p, "https://www.example.com/jwks")
+		t.Run(name, func(t *testing.T) { wantReason(t, err, api.CodeTimeout, api.ReasonTimeout) })
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("%s: timed out after %v, the bound is 300ms", name, elapsed)
+		}
 	}
 }
 
