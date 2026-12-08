@@ -222,3 +222,8 @@ func (s *Server) handshakeSSH(r *http.Request) (any, error) {
 	params := r.URL.Query()
 	return s.query.HandshakeSSH(r.Context(), identityFrom(r.Context()), params.Get("host"), params.Get("port"))
 }
+
+// jwks takes an https URL and no range: it reads the key set now.
+func (s *Server) jwks(r *http.Request) (any, error) {
+	return s.query.JWKS(r.Context(), identityFrom(r.Context()), r.URL.Query().Get("url"))
+}

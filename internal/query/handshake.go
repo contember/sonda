@@ -15,6 +15,7 @@ import (
 var (
 	tlsHandshakeUntrusted = []string{"data.chain[].subject", "data.chain[].issuer", "data.chain[].names", "data.verifyError"}
 	sshHandshakeUntrusted = []string{"data.banner", "data.kex", "data.hostKeyAlgorithms"}
+	jwksUntrusted         = []string{"data.keys[].kid", "data.keys[].kty", "data.keys[].alg", "data.keys[].use", "data.keys[].crv"}
 )
 
 // HandshakeTLS reports what a public TLS server presents in a handshake.
@@ -53,6 +54,26 @@ func (s *Service) HandshakeSSH(ctx context.Context, identity *authz.Identity, ho
 	return api.Response[api.SSHHandshake]{Data: result, Meta: api.Meta{Untrusted: sshHandshakeUntrusted}}, nil
 }
 
+// JWKS reads a public JSON Web Key Set and describes its keys without their key material.
+func (s *Service) JWKS(ctx context.Context, identity *authz.Identity, rawURL string) (api.Response[api.JWKS], error) {
+	if err := s.authz.Handshake(identity); err != nil {
+		return api.Response[api.JWKS]{}, err
+	}
+	target, err := handshake.ParseJWKSURL(rawURL)
+	if err != nil {
+		if record := audit.FromContext(ctx); record != nil {
+			record.AddQuery("", "", fmt.Sprintf("jwks url=%.255q", rawURL))
+		}
+		return api.Response[api.JWKS]{}, err
+	}
+	result, err := s.connectors.Handshake.JWKS(ctx, target)
+	recordFetch(ctx, fmt.Sprintf("jwks %.255s", target.URL), result.Address, err)
+	if err != nil {
+		return api.Response[api.JWKS]{}, err
+	}
+	return api.Response[api.JWKS]{Data: result, Meta: api.Meta{Untrusted: jwksUntrusted}}, nil
+}
+
 // recordRefusedTarget audits a host or port that was refused before any lookup, e.g. an IP
 // address, quoted and cut to a bounded length.
 func recordRefusedTarget(ctx context.Context, protocol, host, port string) {
@@ -61,14 +82,17 @@ func recordRefusedTarget(ctx context.Context, protocol, host, port string) {
 	}
 }
 
-// recordHandshake audits the host, port, the address connected to and the failure reason. The
-// request belongs to no service.
 func recordHandshake(ctx context.Context, protocol string, target handshake.Target, address string, err error) {
+	recordFetch(ctx, fmt.Sprintf("%s %s:%d", protocol, target.Host, target.Port), address, err)
+}
+
+// recordFetch audits the target, the address connected to and the failure reason. The request
+// belongs to no service.
+func recordFetch(ctx context.Context, line, address string, err error) {
 	record := audit.FromContext(ctx)
 	if record == nil {
 		return
 	}
-	line := fmt.Sprintf("%s %s:%d", protocol, target.Host, target.Port)
 	if address != "" {
 		line += " address=" + address
 	}

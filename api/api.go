@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,7 +49,7 @@ type ErrorBody struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
 	// Reason narrows the code from a fixed set, so a caller can store it without parsing the
-	// message. Only the handshake endpoints set it so far.
+	// message. Only the handshake and JWKS endpoints set it so far.
 	Reason ErrorReason `json:"reason,omitempty"`
 }
 
@@ -60,7 +61,16 @@ const (
 	ReasonConnectFailed   ErrorReason = "connect_failed"
 	ReasonHandshakeFailed ErrorReason = "handshake_failed"
 	ReasonTimeout         ErrorReason = "timeout"
+	ReasonTooLarge        ErrorReason = "too_large"
+	ReasonNotJSON         ErrorReason = "not_json"
+	ReasonNotJWKS         ErrorReason = "not_jwks"
+	ReasonBadKey          ErrorReason = "bad_key"
 )
+
+// ReasonStatus is the reason for an HTTP answer other than 200: status_<code>.
+func ReasonStatus(code int) ErrorReason {
+	return ErrorReason("status_" + strconv.Itoa(code))
+}
 
 type ErrorCode string
 
@@ -88,8 +98,8 @@ const (
 	CapabilityResources Capability = "resources"
 	CapabilityAlerts    Capability = "alerts"
 	CapabilityData      Capability = "data"
-	// CapabilityHandshake reads the TLS or SSH handshake of a public host. It belongs to no
-	// service, so it is not in Capabilities, and only a grant naming it opens it.
+	// CapabilityHandshake reads the TLS or SSH handshake or the JWKS of a public host. It
+	// belongs to no service, so it is not in Capabilities, and only a grant naming it opens it.
 	CapabilityHandshake Capability = "handshake"
 )
 
@@ -1165,4 +1175,27 @@ type HostKey struct {
 	KeyBits      *int   `json:"keyBits"`
 	// SHA256 is the OpenSSH fingerprint, SHA256:<base64 without padding>.
 	SHA256 string `json:"sha256"`
+}
+
+// JWKS is the parsed view of a public JSON Web Key Set. It carries no key material.
+type JWKS struct {
+	// URL is the fetched URL.
+	URL string `json:"url"`
+	// Address is the vetted address Sonda connected to.
+	Address string `json:"address"`
+	Keys    []JWK  `json:"keys"`
+	// PrivateMembers reports that a key carries a private member (d, p, q, dp, dq, qi, oth, k)
+	// or is symmetric (kty oct): a set that should not be public.
+	PrivateMembers bool `json:"privateMembers"`
+}
+
+// JWK is one key of a set; a member the key does not carry is null.
+type JWK struct {
+	Kid *string `json:"kid"`
+	Kty *string `json:"kty"`
+	Alg *string `json:"alg"`
+	Use *string `json:"use"`
+	Crv *string `json:"crv"`
+	// KeyBits is the RSA modulus length or the EC curve size; null otherwise.
+	KeyBits *int `json:"keyBits"`
 }

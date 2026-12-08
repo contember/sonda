@@ -6,8 +6,8 @@ Sonda is a self-hostable, read-only gateway that gives AI agents one credential 
 service-centric interface to production telemetry in Sentry, Loki, Prometheus, Cloudflare
 Workers Observability, AWS CloudWatch and Grafana Tempo, to what runs in Kubernetes and ECS
 the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
-resources, to application data in Contember projects, and to the TLS and SSH handshakes of
-public hosts.
+resources, to application data in Contember projects, and to the TLS and SSH handshakes and
+public JSON Web Key Sets of public hosts.
 It stores no telemetry and no data. It queries sources on demand, enforces per-service
 authorization, and returns compact, evidence-carrying responses.
 
@@ -62,6 +62,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Access unit | A project owns services; grants are `(project, environment, capability)` | Grants per service; named sets of service grants; a project with several bindings per capability instead of services | A product spans several platforms, and its agents need all of them. Grants per service must be repeated for every new service. A project with several bindings per capability would lose the one dialect per capability that native queries and signals rely on. |
 | Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
+| JWKS reads | `GET /v1/jwks` under the `handshake` grant: one credential-free GET of a public key set, answered with each key's public description and a `privateMembers` flag | A new capability; returning the body; following redirects | An identity that cannot reach a server itself needs to see which keys it publishes. It reaches the same public addresses as a handshake, so the same grant fits. The body may hold private members, so it never leaves Sonda. A redirect would need every hop re-vetted; refusing it keeps one vetted address per request, and a key set is served at its URL. |
 | Workspaces | One server = one workspace | Multi-workspace in v1 | No current need. Nothing in the model prevents adding it later. |
 
 ## 2. Domain model
@@ -277,7 +278,7 @@ internal/insights  Logs Insights lexer that splits a query into stages
 internal/gqlguard  GraphQL checker for the Contember Content API: normalizes and validates a query against the role's schema
 internal/telemetry backend-neutral records: log streams, spans, trace summaries, structured metric queries
 internal/issuer    OIDC issuer of Sonda's own identity: signing keys, discovery, JWKS, tokens
-internal/handshake TLS and SSH handshake reader for public hosts: host and port parsing, the public address check, timeouts
+internal/handshake TLS and SSH handshake and JWKS reader for public hosts: host, port and URL parsing, the public address check, timeouts
 internal/connector
   upstream/        HTTP client per source: auth, headers, error mapping
   awsauth/         AWS configuration per aws source (default chain or Sonda's identity), EKS tokens
@@ -1259,6 +1260,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
 | `/v1/handshake/tls` | `handshake` | `host`, `port` (443 or 8443, default 443) → protocol, key exchange group, cipher suite, the served chain (at most 10, leaf first) with key algorithm and size, signature algorithm, issuer, validity and the leaf's names, and whether it verifies against the system roots |
 | `/v1/handshake/ssh` | `handshake` | `host`, `port` (1-65535, default 22) → banner, offered key exchanges and host key algorithms, and the host key of each type with its fingerprint |
+| `/v1/jwks` | `handshake` | `url` (https) → the fetched URL, the address connected to, each key's `kid`, `kty`, `alg`, `use`, `crv` and `keyBits`, and `privateMembers`; never the body or key material |
 
 `metrics/query` takes the query as a string in every dialect; for Cloudflare and CloudWatch it
 holds JSON.
@@ -1273,7 +1275,9 @@ An error may carry `error.reason`, one of a fixed set, so a caller can store it 
 the message, which may quote values. The handshake endpoints set it: `dns_failed`,
 `connect_failed`, `handshake_failed` (with `upstream_error`), `timeout` (with `timeout`), and
 `not_public` (with `invalid_request`). A malformed host or port is `invalid_request` without a
-reason.
+reason. `/v1/jwks` sets the same except `handshake_failed`, and with `upstream_error` also
+`status_<n>` (an HTTP status other than 200, e.g. `status_404`), `too_large`, `not_json`,
+`not_jwks` and `bad_key`.
 
 ### Handshake reads
 
@@ -1314,6 +1318,34 @@ the `handshake` grant gets `not_found`, as for an unknown service.
   listed in `meta.untrusted`.
 - **Audit.** The record has no service; its query line is `tls <host>:<port>
   address=<address>`, with `reason=<reason>` on failure, or the refused raw host and port.
+
+### JWKS reads
+
+`GET /v1/jwks?url=<https URL>` reads a public JSON Web Key Set for an identity that cannot
+reach the server itself, e.g. to check which keys an issuer publishes. It needs the
+`handshake` grant (`not_found` without it) and has no side effects.
+
+- **URL.** `https` only, a DNS name (not an IP address), no user information; port 443
+  unless the URL names another. The fragment is dropped; path and query are sent as given.
+- **Address.** As for the handshakes: resolved once, every address public and none a source of
+  this Sonda (`not_public`), the vetted address dialed directly. The TLS chain is verified for
+  the host against the system roots; a chain that does not verify fails with `connect_failed`.
+- **Request.** One `GET` with `Accept: application/json` and `User-Agent: sonda`; no cookies,
+  no `Authorization`, no proxy, no keep-alive. Redirects are not followed: a `3xx` is
+  `status_<n>` like any status other than 200.
+- **Bounds.** 10 s for the whole request (connect 5 s), within the identity's
+  `query_timeout`; the body at most 256 KiB (`too_large`), response headers at most 64 KiB.
+  No retries.
+- **Answer.** The body must be JSON (`not_json`) with a `keys` array of objects (`not_jwks`,
+  also when a `kid`, `kty`, `alg`, `use`, `crv` or `n` is not a string). Each key gives `kid`,
+  `kty`, `alg`, `use` and `crv`, `null` where absent, and `keyBits`: the RSA modulus length
+  read from `n`, the curve size of an EC key (`P-256`, `P-384`, `P-521`, `secp256k1`), else
+  `null`. An RSA key without a valid `n` fails with `bad_key`. `privateMembers` is true when
+  any key carries `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth` or `k`, or has `kty` `oct`. The raw
+  body and every key value (`n`, `e`, `x`, `y` and the private members) stay in Sonda. The
+  strings are cleaned and capped like other server-chosen text and listed in `meta.untrusted`.
+- **Audit.** The query line is `jwks <url> address=<address>`, with `reason=<reason>` on
+  failure, or the refused raw URL.
 
 ## 10. CLI
 
@@ -1541,7 +1573,9 @@ Rules:
   key for them and returns public data only, never certificate or key bytes. What a firewall
   opens to Sonda's egress address alone is visible to a granted identity. Refusing the addresses
   of the sources also refuses other hosts that share such an address, e.g. sites on the same
-  CDN address as a source's API.
+  CDN address as a source's API. A JWKS read is one credential-free `GET` to such an address;
+  it returns only the public description of the keys, so a response that is not a key set
+  reveals no more than its status and that it is not one.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,
   `ssm:GetParameter*`, `kms:Decrypt` and `s3:GetObject` to Sonda's role, so a later broad grant
   cannot open them. An explicit Deny wins over every Allow: if Sonda reads log groups encrypted

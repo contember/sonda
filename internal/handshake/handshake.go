@@ -1,7 +1,8 @@
 // Package handshake reads what a public TLS or SSH server presents in its handshake: the
 // certificate chain and key exchange of TLS, the host keys and offered algorithms of SSH. It
-// connects only to vetted public addresses, sends no application data and never authenticates.
-// It is bound to no configured source; the hosts of the sources are refused.
+// also reads a public JSON Web Key Set with one credential-free GET. It connects only to vetted
+// public addresses and never authenticates. It is bound to no configured source; the hosts of
+// the sources are refused.
 package handshake
 
 import (
@@ -34,6 +35,7 @@ const (
 	tlsTimeout     = 10 * time.Second
 	sshTimeout     = 15 * time.Second
 	sshConnTimeout = 5 * time.Second
+	jwksTimeout    = 10 * time.Second
 
 	maxChain       = 10
 	maxNames       = 100
@@ -72,6 +74,7 @@ type Prober struct {
 	tlsTimeout     time.Duration
 	sshTimeout     time.Duration
 	sshConnTimeout time.Duration
+	jwksTimeout    time.Duration
 }
 
 func New(o Options) *Prober {
@@ -84,6 +87,7 @@ func New(o Options) *Prober {
 		tlsTimeout:     tlsTimeout,
 		sshTimeout:     sshTimeout,
 		sshConnTimeout: sshConnTimeout,
+		jwksTimeout:    jwksTimeout,
 	}
 	if p.resolver == nil {
 		p.resolver = net.DefaultResolver
