@@ -769,6 +769,9 @@ func TestHandshakeNeedsItsOwnGrant(t *testing.T) {
 		if status := env.call(t, token, "GET", "/v1/handshake/ssh?host=www.example.com", nil, nil); status != http.StatusNotFound {
 			t.Errorf("%s ssh: %d", token, status)
 		}
+		if status := env.call(t, token, "GET", "/v1/jwks?url=https://www.example.com/jwks", nil, nil); status != http.StatusNotFound {
+			t.Errorf("%s jwks: %d", token, status)
+		}
 	}
 	// The grant opens no service.
 	var services api.Response[[]api.ServiceSummary]
@@ -798,13 +801,21 @@ func TestHandshakeNeedsItsOwnGrant(t *testing.T) {
 		errResp.Error.Code != api.CodeUpstreamError || errResp.Error.Reason != api.ReasonDNSFailed {
 		t.Errorf("unknown host: %d %+v", status, errResp)
 	}
+	// The test server's chain is not trusted; the reason comes in the error shape.
+	if status := env.call(t, "prober-token", "GET", "/v1/jwks?url=https://www.example.com/jwks", nil, &errResp); status != http.StatusServiceUnavailable ||
+		errResp.Error.Code != api.CodeUpstreamError || errResp.Error.Reason != api.ReasonConnectFailed {
+		t.Errorf("jwks: %d %+v", status, errResp)
+	}
+	if status := env.call(t, "prober-token", "GET", "/v1/jwks?url=http://www.example.com/jwks", nil, &errResp); status != http.StatusBadRequest || errResp.Error.Code != api.CodeInvalidRequest {
+		t.Errorf("jwks over http: %d %+v", status, errResp)
+	}
 
 	db, err := sql.Open("sqlite", env.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT identity, path, status, error_code, queries FROM audit_log WHERE identity = 'prober' AND path LIKE '/v1/handshake/%' ORDER BY id`)
+	rows, err := db.Query(`SELECT identity, path, status, error_code, queries FROM audit_log WHERE identity = 'prober' AND (path LIKE '/v1/handshake/%' OR path = '/v1/jwks') ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -823,6 +834,8 @@ func TestHandshakeNeedsItsOwnGrant(t *testing.T) {
 		`prober /v1/handshake/tls 400 invalid_request tls host="www.example.com" port="22"`,
 		`prober /v1/handshake/tls 400 invalid_request tls host="127.0.0.1" port=""`,
 		"prober /v1/handshake/ssh 503 upstream_error ssh missing.example.com:22 reason=dns_failed",
+		`prober /v1/jwks 503 upstream_error jwks "https://www.example.com/jwks" address=93.184.215.14 reason=connect_failed`,
+		`prober /v1/jwks 400 invalid_request jwks url="http://www.example.com/jwks"`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("audit log:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

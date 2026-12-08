@@ -170,7 +170,8 @@ parts that matter for security:
   added later. The other positions still match exactly, so `engine / * / *` opens nothing of
   another project. `*` is whole-position only (no `eng*`), and no wildcard covers `data`: data
   grants name their service and environment. `*` cannot name a project or an environment.
-- **The `handshake` grant** lets an identity read the TLS or SSH handshake of any public host.
+- **The `handshake` grant** lets an identity read the TLS or SSH handshake, or a public JWKS
+  (`GET /v1/jwks`), of any public host.
   It belongs to no project, and no other grant or wildcard covers it.
 - **Provider credentials** come from environment variables or, for AWS, the default credential
   chain or Sonda's own identity (below). `${NAME}` reads the variable `NAME`; when it is unset
@@ -450,6 +451,7 @@ The CLI is a thin client over the API in `api/`. All endpoints need
 | `GET /v1/services/{s}/metrics`, `/signals/{name}`; `POST /metrics/query` | `metrics` |
 | `POST /v1/services/{s}/traces/search`, `/traces/query`; `GET /traces/{id}` | `traces` |
 | `GET /v1/services/{s}/data/schema`; `POST /data/query` | `data` |
+| `GET /v1/handshake/tls`, `/v1/handshake/ssh`, `/v1/jwks` | `handshake` |
 | `GET /v1/results/{id}` | the identity that created it |
 
 Time ranges: `env`, `since` (`30m`, `6h`, `2d`) or `from`/`to` (RFC 3339) as query

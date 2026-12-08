@@ -185,7 +185,7 @@
     <span class="field-hint">Granted on its own: no project grant or <code>*</code> covers it.</span>
   </div>
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/grants">
-    <p><code>handshake</code>: read the TLS certificate chain and key exchange, or the SSH host keys, that a public host presents. Sonda connects only to public addresses and never authenticates.</p>
+    <p><code>handshake</code>: read the TLS certificate chain and key exchange, or the SSH host keys, that a public host presents, or the public description of a JSON Web Key Set it serves over https. Sonda connects only to public addresses and never authenticates.</p>
     {{if .Grants.Handshake}}
     <p><span class="pill pill-success">granted</span></p>
     <input type="hidden" name="remove" value="{{.Handshake}}">
