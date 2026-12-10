@@ -392,12 +392,20 @@ served.
 - **What a person sees.** *My access* shows the identity's grants and the service environments
   those open today. An administrator manages identities, grants and signing keys and reads the
   audit log.
-- **Sessions** last 1 hour and are stored server-side, with the role the token named at sign-in.
-  Sign-out deletes the session, and so does starting a new sign-in in the same browser. Unlinking
-  a person or deleting their identity ends their sessions at once, except an administrator's by
-  role. Revoking the person or a role at the authorization server takes effect when the session
-  ends: at most 1 hour, or sooner when they sign in again. Sessions opened by a Sonda older than
-  the roles support end at the upgrade; those people sign in again.
+- **Sessions** last at most 1 hour and are stored server-side, with the role the latest access
+  token named. Sign-out deletes the session, and so does starting a new sign-in in the same
+  browser. Unlinking a person or deleting their identity ends their sessions at once, except an
+  administrator's by role.
+- **Revocation.** A role is used only while the access token that named it is valid. Once it
+  expires, the next request first refreshes it with the refresh token Sonda keeps for the
+  session, and takes the role from the new token. So revoking the person or a role at the
+  authorization server takes effect within its access token lifetime (5 minutes for fabrika
+  IAM): a lost `sonda-admin` with `sonda-viewer` kept turns the session into a viewer's, and a
+  refused refresh, or a token with no Sonda role, ends the session (audited as
+  `(refused) <subject>`). When the server cannot be reached, the request is refused with 503
+  and the session is kept. Sonda's client metadata asks for the `refresh_token` grant; with a
+  server that issues no refresh token, the session ends with the access token. Sessions opened
+  by a Sonda older than this end at the upgrade; those people sign in again.
 - **Break-glass.** `admin.token` still signs in, as a full administrator. Every attempt and every
   request of such a session, reads included, is in the audit log as `(break-glass)`. Changing the
   token ends those sessions. Bootstrap the first administrator with it: sign in with the token,

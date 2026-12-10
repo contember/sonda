@@ -92,7 +92,7 @@ func (c *Client) ClientMetadata() ClientMetadata {
 		ClientID:                c.clientID,
 		ClientName:              "Sonda admin",
 		RedirectURIs:            []string{c.redirectURI},
-		GrantTypes:              []string{"authorization_code"},
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
 		ResponseTypes:           []string{"code"},
 		TokenEndpointAuthMethod: "none",
 	}
@@ -201,50 +201,101 @@ type Callback struct {
 	Issuer string
 }
 
+// Tokens is what a code exchange or a refresh gives.
+type Tokens struct {
+	Person Person
+	// ExpiresAt is when the access token stops vouching for the person and their role.
+	ExpiresAt time.Time
+	// RefreshToken is empty when the server issued none.
+	RefreshToken string
+}
+
+// ErrRefused is the server's OAuth error answer to a token request: the grant is gone, so the
+// person's session must end. Other errors (network, server failure) may pass.
+var ErrRefused = errors.New("authorization server refused the token request")
+
 // Exchange redeems the code and verifies the access token it returns.
-func (c *Client) Exchange(ctx context.Context, cb Callback, attempt Attempt) (Person, error) {
+func (c *Client) Exchange(ctx context.Context, cb Callback, attempt Attempt) (Tokens, error) {
 	meta, err := c.serverMetadata(ctx)
 	if err != nil {
-		return Person{}, err
+		return Tokens{}, err
 	}
 	// RFC 9207: a response from another server must not be redeemed here (mix-up attack).
 	if cb.Issuer != "" && cb.Issuer != c.issuer || cb.Issuer == "" && meta.IssuerParameterSupported {
-		return Person{}, fmt.Errorf("authorization response issuer %q does not match %q", cb.Issuer, c.issuer)
+		return Tokens{}, fmt.Errorf("authorization response issuer %q does not match %q", cb.Issuer, c.issuer)
 	}
-	form := url.Values{
+	return c.requestTokens(ctx, meta, url.Values{
 		"grant_type":    {"authorization_code"},
 		"client_id":     {c.clientID},
 		"code":          {cb.Code},
 		"redirect_uri":  {c.redirectURI},
 		"code_verifier": {attempt.Verifier},
 		"resource":      {c.resource},
+	})
+}
+
+// Refresh redeems a refresh token for a new access token, which names the person's current role.
+// The server rotates the refresh token, so the old one must not be presented again.
+func (c *Client) Refresh(ctx context.Context, refreshToken string) (Tokens, error) {
+	meta, err := c.serverMetadata(ctx)
+	if err != nil {
+		return Tokens{}, err
 	}
+	tokens, err := c.requestTokens(ctx, meta, url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {c.clientID},
+		"refresh_token": {refreshToken},
+		"resource":      {c.resource},
+	})
+	if err == nil && tokens.RefreshToken == "" {
+		// RFC 6749 §6: a server that does not rotate leaves the old refresh token valid.
+		tokens.RefreshToken = refreshToken
+	}
+	return tokens, err
+}
+
+func (c *Client) requestTokens(ctx context.Context, meta *serverMetadata, form url.Values) (Tokens, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, meta.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return Person{}, err
+		return Tokens{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	var response struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		Error       string `json:"error"`
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		RefreshToken string `json:"refresh_token"`
+		Error        string `json:"error"`
 	}
 	status, err := c.doJSON(req, &response)
+	// RFC 6749 §5.2: an error answer is 400, or 401 for client authentication.
+	if (status == http.StatusBadRequest || status == http.StatusUnauthorized) && response.Error != "" {
+		return Tokens{}, fmt.Errorf("token request: %w: status %d, error %q", ErrRefused, status, response.Error)
+	}
 	if err != nil {
-		return Person{}, fmt.Errorf("token request: %w", err)
+		return Tokens{}, fmt.Errorf("token request: %w", err)
 	}
 	if status != http.StatusOK {
-		return Person{}, fmt.Errorf("token request: status %d, error %q", status, response.Error)
+		return Tokens{}, fmt.Errorf("token request: status %d, error %q", status, response.Error)
 	}
 	if !strings.EqualFold(response.TokenType, "Bearer") || response.AccessToken == "" {
-		return Person{}, errors.New("token response has no bearer access token")
+		return Tokens{}, errors.New("token response has no bearer access token")
 	}
-	return c.Verify(ctx, response.AccessToken)
+	person, expiresAt, err := c.verify(ctx, response.AccessToken)
+	if err != nil {
+		return Tokens{}, err
+	}
+	return Tokens{Person: person, ExpiresAt: expiresAt, RefreshToken: response.RefreshToken}, nil
 }
 
 // Verify checks an access token issued for this client and resource to a person.
 func (c *Client) Verify(ctx context.Context, token string) (Person, error) {
+	person, _, err := c.verify(ctx, token)
+	return person, err
+}
+
+// verify also returns when the token expires.
+func (c *Client) verify(ctx context.Context, token string) (Person, time.Time, error) {
 	encodedHeader, rest, _ := strings.Cut(token, ".")
 	encodedPayload, encodedSignature, _ := strings.Cut(rest, ".")
 	var header struct {
@@ -253,24 +304,24 @@ func (c *Client) Verify(ctx context.Context, token string) (Person, error) {
 		Kid string `json:"kid"`
 	}
 	if err := decodeSegment(encodedHeader, &header); err != nil {
-		return Person{}, fmt.Errorf("token header: %w", err)
+		return Person{}, time.Time{}, fmt.Errorf("token header: %w", err)
 	}
 	// RFC 9068 §4: an access token is typed, so an ID token or another JWT is not taken for one.
 	if header.Alg != "ES256" || !isAccessTokenType(header.Typ) {
-		return Person{}, fmt.Errorf("token alg %q, typ %q: want ES256 at+jwt", header.Alg, header.Typ)
+		return Person{}, time.Time{}, fmt.Errorf("token alg %q, typ %q: want ES256 at+jwt", header.Alg, header.Typ)
 	}
 	signature, err := base64.RawURLEncoding.DecodeString(encodedSignature)
 	if err != nil || len(signature) != 64 {
-		return Person{}, errors.New("token signature is not an ES256 signature")
+		return Person{}, time.Time{}, errors.New("token signature is not an ES256 signature")
 	}
 	key, err := c.key(ctx, header.Kid)
 	if err != nil {
-		return Person{}, err
+		return Person{}, time.Time{}, err
 	}
 	digest := sha256.Sum256([]byte(encodedHeader + "." + encodedPayload))
 	r, s := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
 	if !ecdsa.Verify(key, digest[:], r, s) {
-		return Person{}, errors.New("token signature does not verify")
+		return Person{}, time.Time{}, errors.New("token signature does not verify")
 	}
 
 	var claims struct {
@@ -287,28 +338,28 @@ func (c *Client) Verify(ctx context.Context, token string) (Person, error) {
 		Roles json.RawMessage `json:"roles"`
 	}
 	if err := decodeSegment(encodedPayload, &claims); err != nil {
-		return Person{}, fmt.Errorf("token payload: %w", err)
+		return Person{}, time.Time{}, fmt.Errorf("token payload: %w", err)
 	}
 	now := c.now()
 	switch {
 	case claims.Issuer != c.issuer:
-		return Person{}, fmt.Errorf("token issuer %q, want %q", claims.Issuer, c.issuer)
+		return Person{}, time.Time{}, fmt.Errorf("token issuer %q, want %q", claims.Issuer, c.issuer)
 	case !slices.Contains(claims.Audience, c.resource):
-		return Person{}, fmt.Errorf("token audience %q does not include %q", claims.Audience, c.resource)
+		return Person{}, time.Time{}, fmt.Errorf("token audience %q does not include %q", claims.Audience, c.resource)
 	case claims.ClientID != c.clientID:
-		return Person{}, fmt.Errorf("token client %q, want %q", claims.ClientID, c.clientID)
+		return Person{}, time.Time{}, fmt.Errorf("token client %q, want %q", claims.ClientID, c.clientID)
 	case claims.Expiry == nil || !now.Before(time.Unix(int64(*claims.Expiry), 0).Add(clockSkew)):
-		return Person{}, errors.New("token expired")
+		return Person{}, time.Time{}, errors.New("token expired")
 	case claims.Subject == "":
-		return Person{}, errors.New("token has no subject")
+		return Person{}, time.Time{}, errors.New("token has no subject")
 	case claims.PrincipalType != "user":
-		return Person{}, fmt.Errorf("token principal type %q, want user", claims.PrincipalType)
+		return Person{}, time.Time{}, fmt.Errorf("token principal type %q, want user", claims.PrincipalType)
 	}
 	role, err := parseRole(claims.Roles)
 	if err != nil {
-		return Person{}, err
+		return Person{}, time.Time{}, err
 	}
-	return Person{Subject: claims.Subject, Label: claims.Label, Role: role}, nil
+	return Person{Subject: claims.Subject, Label: claims.Label, Role: role}, time.Unix(int64(*claims.Expiry), 0), nil
 }
 
 func isAccessTokenType(typ string) bool {

@@ -107,6 +107,15 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE INDEX IF NOT EXISTS admin_sessions_expires_at ON admin_sessions (expires_at);
 
+-- The authorization server's tokens behind a person's session: the refresh token, sealed with a
+-- key derived from the cookie value, and when the access token that last named the role expires.
+-- A separate table, so an older Sonda ignores it.
+CREATE TABLE IF NOT EXISTS admin_session_tokens (
+	id_sha256     BLOB PRIMARY KEY REFERENCES admin_sessions (id_sha256) ON DELETE CASCADE,
+	refresh_token BLOB NOT NULL,
+	expires_at    INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS signing_keys (
 	id          TEXT PRIMARY KEY,
 	private_key BLOB NOT NULL,

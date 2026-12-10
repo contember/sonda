@@ -67,12 +67,36 @@ func TestAdminSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := st.AdminSession(ctx, id)
-		if err != nil || got.Kind != session.Kind || got.Subject != "p1" || !got.ExpiresAt.Equal(session.ExpiresAt) {
+		if err != nil || got.Kind != session.Kind || got.Subject != "p1" || !got.ExpiresAt.Equal(session.ExpiresAt) || got.Tokens != nil {
 			t.Errorf("session %+v, %v", got, err)
 		}
 		now = now.Add(time.Hour)
 		if _, err := st.AdminSession(ctx, id); !errors.Is(err, ErrSessionNotFound) {
 			t.Errorf("expired session: %v", err)
+		}
+		// A person's session keeps the authorization server's tokens; a refresh replaces them.
+		withTokens := sha256.Sum256([]byte("with-tokens"))
+		session.ExpiresAt = now.Add(time.Hour)
+		session.Tokens = &SessionTokens{SealedRefreshToken: []byte("sealed-1"), ExpiresAt: now.Add(5 * time.Minute)}
+		if err := st.CreateAdminSession(ctx, withTokens, session); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := st.AdminSession(ctx, withTokens); err != nil || got.Tokens == nil || string(got.Tokens.SealedRefreshToken) != "sealed-1" || !got.Tokens.ExpiresAt.Equal(now.Add(5*time.Minute)) {
+			t.Errorf("session with tokens %+v, %v", got, err)
+		}
+		refreshed := SessionTokens{SealedRefreshToken: []byte("sealed-2"), ExpiresAt: now.Add(10 * time.Minute)}
+		if err := st.RefreshAdminSession(ctx, withTokens, SessionPersonViewer, "carol", refreshed); err != nil {
+			t.Fatal(err)
+		}
+		got, err = st.AdminSession(ctx, withTokens)
+		if err != nil || got.Kind != SessionPersonViewer || got.Label != "carol" || got.Tokens == nil || string(got.Tokens.SealedRefreshToken) != "sealed-2" || !got.Tokens.ExpiresAt.Equal(refreshed.ExpiresAt) {
+			t.Errorf("refreshed session %+v, %v", got, err)
+		}
+		if err := st.DeleteAdminSession(ctx, withTokens); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RefreshAdminSession(ctx, withTokens, SessionPersonViewer, "", refreshed); !errors.Is(err, ErrSessionNotFound) {
+			t.Errorf("refresh of a deleted session: %v", err)
 		}
 		other := sha256.Sum256([]byte("other"))
 		if err := st.CreateAdminSession(ctx, other, AdminSession{Kind: SessionBreakGlass, Credential: []byte{1, 2}, ExpiresAt: now.Add(time.Hour)}); err != nil {

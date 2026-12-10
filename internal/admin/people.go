@@ -31,7 +31,7 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request) {
 	// A new sign-in retires the browser's current session, so a role removed since then does not
 	// survive in it. Here, not in the callback: the Strict cookie is absent on the cross-site
 	// redirect back.
-	if a, ok := h.session(r); ok {
+	if a, err := h.session(r); err == nil {
 		noteAudit(r, a.auditIdentity(), true)
 	} else {
 		noteAudit(r, signInIdentity, true)
@@ -80,7 +80,8 @@ func (h *Handler) signInCallback(w http.ResponseWriter, r *http.Request) {
 		h.renderLogin(w, r, http.StatusUnauthorized, "The sign-in service did not sign you in ("+code+").")
 		return
 	}
-	person, err := h.signin.Exchange(r.Context(), signin.Callback{Code: query.Get("code"), Issuer: query.Get("iss")}, attempt)
+	tokens, err := h.signin.Exchange(r.Context(), signin.Callback{Code: query.Get("code"), Issuer: query.Get("iss")}, attempt)
+	person := tokens.Person
 	if err != nil {
 		noteAudit(r, strings.TrimSpace(refusedIdentity), true)
 		h.log.Warn("admin sign-in failed", "error", err)
@@ -105,13 +106,8 @@ func (h *Handler) signInCallback(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, http.StatusForbidden, "refused", view{Title: "No access to Sonda", Data: refusedPage{Person: person}})
 		return
 	}
-	kind := map[signin.Role]store.AdminSessionKind{
-		signin.RoleUnset:  store.SessionPersonLink,
-		signin.RoleAdmin:  store.SessionPersonAdmin,
-		signin.RoleViewer: store.SessionPersonViewer,
-	}[person.Role]
-	session := store.AdminSession{Kind: kind, Issuer: h.signin.Issuer(), Subject: person.Subject, Label: person.Label}
-	if err := h.startSession(w, r, session); err != nil {
+	session := store.AdminSession{Kind: sessionKinds[person.Role], Issuer: h.signin.Issuer(), Subject: person.Subject, Label: person.Label}
+	if err := h.startSession(w, r, session, &tokens); err != nil {
 		h.serverError(w, err)
 		return
 	}

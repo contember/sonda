@@ -2,6 +2,7 @@ package signin_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -146,9 +147,9 @@ func TestExchange(t *testing.T) {
 
 	attempt := signin.NewAttempt()
 	code, iss := authorize(attempt)
-	person, err := client.Exchange(context.Background(), signin.Callback{Code: code, Issuer: iss}, attempt)
-	if err != nil || person.Subject != "principal-1" {
-		t.Fatalf("person %+v, err %v", person, err)
+	tokens, err := client.Exchange(context.Background(), signin.Callback{Code: code, Issuer: iss}, attempt)
+	if err != nil || tokens.Person.Subject != "principal-1" || tokens.RefreshToken == "" || !tokens.ExpiresAt.After(time.Now()) {
+		t.Fatalf("tokens %+v, err %v", tokens, err)
 	}
 
 	t.Run("refuses a wrong PKCE verifier", func(t *testing.T) {
@@ -174,6 +175,91 @@ func TestExchange(t *testing.T) {
 	})
 }
 
+// signIn walks a sign-in through the test server and returns the tokens of its code.
+func signIn(t *testing.T, client *signin.Client, server *signintest.Server) signin.Tokens {
+	t.Helper()
+	noRedirects := server.Client()
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	attempt := signin.NewAttempt()
+	target, err := client.AuthorizationURL(context.Background(), attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := noRedirects.Get(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	location, err := resp.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := client.Exchange(context.Background(), signin.Callback{Code: location.Query().Get("code"), Issuer: location.Query().Get("iss")}, attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokens
+}
+
+func TestRefreshNamesTheCurrentRoleAndRotatesTheToken(t *testing.T) {
+	client, server := newClient(t)
+	server.SignIn("principal-1", "alice@example.com")
+	server.Tamper(func(_, claims map[string]any) { claims["roles"] = []string{signin.AdminRoleKey} })
+	first := signIn(t, client, server)
+	if first.Person.Role != signin.RoleAdmin {
+		t.Fatalf("role at sign-in: %q", first.Person.Role)
+	}
+
+	// The administrator role was removed at the server; the viewer role stays.
+	server.Tamper(func(_, claims map[string]any) { claims["roles"] = []string{signin.ViewerRoleKey} })
+	second, err := client.Refresh(context.Background(), first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Person.Subject != "principal-1" || second.Person.Role != signin.RoleViewer || !second.ExpiresAt.After(time.Now()) {
+		t.Errorf("refreshed %+v", second)
+	}
+	if second.RefreshToken == "" || second.RefreshToken == first.RefreshToken {
+		t.Errorf("refresh token not rotated: %q", second.RefreshToken)
+	}
+	if redeemed, replayed := server.Refreshes(); redeemed != 1 || replayed != 0 {
+		t.Errorf("server saw %d refreshes, %d replays", redeemed, replayed)
+	}
+}
+
+func TestRefreshRefused(t *testing.T) {
+	t.Run("when the server no longer grants it", func(t *testing.T) {
+		client, server := newClient(t)
+		server.SignIn("principal-1", "")
+		tokens := signIn(t, client, server)
+		server.Refuse()
+		if _, err := client.Refresh(context.Background(), tokens.RefreshToken); !errors.Is(err, signin.ErrRefused) {
+			t.Errorf("err %v, want ErrRefused", err)
+		}
+	})
+	t.Run("a spent refresh token", func(t *testing.T) {
+		client, server := newClient(t)
+		server.SignIn("principal-1", "")
+		tokens := signIn(t, client, server)
+		if _, err := client.Refresh(context.Background(), tokens.RefreshToken); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Refresh(context.Background(), tokens.RefreshToken); !errors.Is(err, signin.ErrRefused) {
+			t.Errorf("err %v, want ErrRefused", err)
+		}
+	})
+	t.Run("not when the server is unreachable", func(t *testing.T) {
+		client, server := newClient(t)
+		server.SignIn("principal-1", "")
+		tokens := signIn(t, client, server)
+		server.Close()
+		_, err := client.Refresh(context.Background(), tokens.RefreshToken)
+		if err == nil || errors.Is(err, signin.ErrRefused) {
+			t.Errorf("err %v, want an error other than ErrRefused", err)
+		}
+	})
+}
+
 func TestMetadataMustNameTheConfiguredIssuer(t *testing.T) {
 	server := signintest.New(t)
 	client := signin.New(config.AdminOAuth{Issuer: server.URL + "/tenant", URL: sondaURL}, server.Client())
@@ -186,7 +272,8 @@ func TestClientMetadata(t *testing.T) {
 	client, _ := newClient(t)
 	meta := client.ClientMetadata()
 	if meta.ClientID != sondaURL+"/admin/oauth/client" || len(meta.RedirectURIs) != 1 || meta.RedirectURIs[0] != sondaURL+"/admin/oauth/callback" ||
-		meta.TokenEndpointAuthMethod != "none" || client.Resource() != sondaURL+"/admin" {
+		meta.TokenEndpointAuthMethod != "none" || client.Resource() != sondaURL+"/admin" ||
+		strings.Join(meta.GrantTypes, " ") != "authorization_code refresh_token" {
 		t.Errorf("metadata %+v, resource %s", meta, client.Resource())
 	}
 }

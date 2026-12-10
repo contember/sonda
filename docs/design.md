@@ -1449,8 +1449,20 @@ Rules:
   administrator's by role; sign-out deletes the row, and so does starting a sign-in (`POST
   /admin/oauth/start` from the login page: the Strict cookie is present there, not on the
   cross-site callback, and cross-origin protection keeps other sites from ending a session
-  through it). A revocation of the person or a role
-  at the authorization server takes effect when the session ends: Sonda keeps no refresh token.
+  through it).
+- A person's role is used only while the access token that named it is valid. The session keeps
+  the token's expiry and the refresh token in `admin_session_tokens` (a separate table, so an
+  older Sonda ignores it), the refresh token sealed with AES-GCM under a key derived from the
+  cookie value, which the database does not hold. A request with an expired token first
+  refreshes it (RFC 6749 §6, with the resource) and takes the role, kind and label from the
+  new token, so a revocation at the authorization server takes effect within its access token
+  lifetime. An OAuth error answer, a token for another subject or with no Sonda role, or a
+  session without tokens ends the session (audited as `(refused) <subject>`); a network or
+  server failure answers 503 and keeps the session. The server rotates refresh tokens and
+  revokes the grant when a spent one comes back, so concurrent requests of one session share a
+  single refresh, which first reads the session again. Two replicas refreshing the same session
+  at the same moment would still present one token twice; the grant is then revoked and the
+  person signs in again.
 - Cookie: `HttpOnly`, `SameSite=Strict`, `Path=/admin`, `Secure` behind HTTPS. The callback
   answers with a page that navigates to `/admin/`, because a redirect that is still part of the
   cross-site navigation would not carry a Strict cookie. `http.CrossOriginProtection` rejects
