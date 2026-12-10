@@ -1458,11 +1458,17 @@ Rules:
   new token, so a revocation at the authorization server takes effect within its access token
   lifetime. An OAuth error answer, a token for another subject or with no Sonda role, or a
   session without tokens ends the session (audited as `(refused) <subject>`); a network or
-  server failure answers 503 and keeps the session. The server rotates refresh tokens and
+  server failure answers 503 and keeps the session. A refreshed token already past its `exp` by
+  Sonda's clock (verification tolerates 30 s of skew) ends the session too. When the
+  server answered with a new refresh token but its access token does not verify, the new
+  refresh token replaces the spent one and the role stays unused. Sign-out and starting a
+  sign-in do not refresh: they end the session either way. The server rotates refresh tokens and
   revokes the grant when a spent one comes back, so concurrent requests of one session share a
   single refresh, which first reads the session again. Two replicas refreshing the same session
-  at the same moment would still present one token twice; the grant is then revoked and the
-  person signs in again.
+  at the same moment would still present one token twice, and a token response lost after the
+  server rotated (a timeout) leaves Sonda the spent token; either way the grant is revoked and
+  the person signs in again. During a rolling deploy, an older replica uses a session's stored
+  role without refreshing, at most until the session ends.
 - Cookie: `HttpOnly`, `SameSite=Strict`, `Path=/admin`, `Secure` behind HTTPS. The callback
   answers with a page that navigates to `/admin/`, because a redirect that is still part of the
   cross-site navigation would not carry a Strict cookie. `http.CrossOriginProtection` rejects

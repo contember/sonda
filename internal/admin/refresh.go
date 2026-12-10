@@ -73,6 +73,13 @@ func (h *Handler) refresh(ctx context.Context, cookieValue string, idHash [32]by
 		return store.AdminSession{}, h.endRefused(ctx, idHash, session, err)
 	}
 	if err != nil {
+		// The server may have rotated the token already; keep the new one, still unverified, so
+		// the next attempt does not present the spent one and lose the grant.
+		if tokens.RefreshToken != "" {
+			if keepErr := h.keepRefreshToken(ctx, cookieValue, idHash, session, tokens.RefreshToken); keepErr != nil {
+				h.log.Error("keep rotated refresh token", "error", keepErr)
+			}
+		}
 		return store.AdminSession{}, fmt.Errorf("%w: %w", errSignInUnavailable, err)
 	}
 	kind, ok := sessionKinds[tokens.Person.Role]
@@ -81,6 +88,9 @@ func (h *Handler) refresh(ctx context.Context, cookieValue string, idHash [32]by
 		return store.AdminSession{}, h.endRefused(ctx, idHash, session, fmt.Errorf("refreshed token names subject %q", tokens.Person.Subject))
 	case !ok:
 		return store.AdminSession{}, h.endRefused(ctx, idHash, session, errors.New("refreshed token names no Sonda role"))
+	case !h.now().Before(tokens.ExpiresAt):
+		// Verification tolerates clock skew; a role is never used on a token already past exp.
+		return store.AdminSession{}, h.endRefused(ctx, idHash, session, errors.New("refreshed token has already expired"))
 	}
 	sealed, err := sealRefreshToken(cookieValue, tokens.RefreshToken)
 	if err != nil {
@@ -95,6 +105,16 @@ func (h *Handler) refresh(ctx context.Context, cookieValue string, idHash [32]by
 		return store.AdminSession{}, err
 	}
 	return session, nil
+}
+
+// keepRefreshToken stores a rotated refresh token while the session keeps its kind and its expired
+// access token, so its role stays unused until a refresh verifies.
+func (h *Handler) keepRefreshToken(ctx context.Context, cookieValue string, idHash [32]byte, session store.AdminSession, refreshToken string) error {
+	sealed, err := sealRefreshToken(cookieValue, refreshToken)
+	if err != nil {
+		return err
+	}
+	return h.store.RefreshAdminSession(ctx, idHash, session.Kind, session.Label, store.SessionTokens{SealedRefreshToken: sealed, ExpiresAt: session.Tokens.ExpiresAt})
 }
 
 func (h *Handler) endRefused(ctx context.Context, idHash [32]byte, session store.AdminSession, reason error) error {

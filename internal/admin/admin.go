@@ -69,10 +69,10 @@ func New(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.
 	if cfg.Admin.OAuth != nil {
 		client = signin.New(*cfg.Admin.OAuth, &http.Client{Timeout: 10 * time.Second})
 	}
-	return newHandler(cfg, ids, st, iss, client, log)
+	return newHandler(cfg, ids, st, iss, client, log, time.Now)
 }
 
-func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, log *slog.Logger) (http.Handler, error) {
+func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, log *slog.Logger, now func() time.Time) (http.Handler, error) {
 	static, err := fs.Sub(assets, "static")
 	if err != nil {
 		return nil, err
@@ -85,12 +85,11 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	if err != nil {
 		return nil, err
 	}
-	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: time.Now}
+	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: now}
 
 	// Pages every signed-in person may see.
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /admin/{$}", h.home)
-	authed.HandleFunc("POST /admin/logout", h.logout)
 	authed.HandleFunc("GET /admin/me", h.myAccess)
 	// Everything else manages Sonda and needs an administrator.
 	managed := http.NewServeMux()
@@ -119,6 +118,8 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	mux := http.NewServeMux()
 	mux.Handle("GET "+staticPrefix, staticHandler(static, versions))
 	mux.HandleFunc("GET /admin/login", h.loginForm)
+	// Outside requireSession, so signing out works while the sign-in service is unavailable.
+	mux.HandleFunc("POST /admin/logout", h.logout)
 	if cfg.Admin.Token != "" {
 		mux.HandleFunc("POST /admin/login", h.breakGlassLogin)
 	}
@@ -194,7 +195,7 @@ type loginPage struct {
 }
 
 func (h *Handler) loginForm(w http.ResponseWriter, r *http.Request) {
-	if _, err := h.session(r); err == nil {
+	if _, err := h.session(r, confirmRole); err == nil {
 		http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 		return
 	}
@@ -266,6 +267,9 @@ func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, session s
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if a, err := h.session(r, forAuditOnly); err == nil {
+		noteAudit(r, a.auditIdentity(), a.breakGlass)
+	}
 	if err := h.endSession(w, r); err != nil {
 		h.serverError(w, err)
 		return
@@ -286,7 +290,7 @@ func (h *Handler) endSession(w http.ResponseWriter, r *http.Request) error {
 
 func (h *Handler) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a, err := h.session(r)
+		a, err := h.session(r, confirmRole)
 		if errors.Is(err, errSignInUnavailable) {
 			h.log.Error("refresh admin session", "error", err)
 			http.Error(w, "The sign-in service is unavailable, so Sonda cannot confirm your role. Try again shortly.", http.StatusServiceUnavailable)
@@ -319,11 +323,18 @@ var (
 	errSignInUnavailable = errors.New("sign-in service unavailable")
 )
 
+// confirmRole refreshes an expired access token before the session's role is used.
+// forAuditOnly skips that: it only names who ends a session, and grants nothing.
+const (
+	confirmRole  = true
+	forAuditOnly = false
+)
+
 // session resolves the request's session. A person's role is used only while an access token
-// names it: an expired token is refreshed first, and a refused refresh ends the session. A
-// person's link is looked up on every request, so unlinking them or deleting their identity ends
-// their sessions, except an administrator's by role, which needs no link.
-func (h *Handler) session(r *http.Request) (actor, error) {
+// names it: with confirmRole, an expired token is refreshed first, and a refused refresh ends
+// the session. A person's link is looked up on every request, so unlinking them or deleting their
+// identity ends their sessions, except an administrator's by role, which needs no link.
+func (h *Handler) session(r *http.Request, refresh bool) (actor, error) {
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return actor{}, errNoSession
@@ -346,8 +357,10 @@ func (h *Handler) session(r *http.Request) (actor, error) {
 		if h.signin == nil || session.Issuer != h.signin.Issuer() {
 			return actor{}, errNoSession
 		}
-		if session, err = h.currentTokens(r, cookie.Value, idHash, session); err != nil {
-			return actor{}, err
+		if refresh {
+			if session, err = h.currentTokens(r, cookie.Value, idHash, session); err != nil {
+				return actor{}, err
+			}
 		}
 		person, err := h.store.PersonBySubject(r.Context(), session.Issuer, session.Subject)
 		switch {

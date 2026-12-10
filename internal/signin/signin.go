@@ -235,7 +235,9 @@ func (c *Client) Exchange(ctx context.Context, cb Callback, attempt Attempt) (To
 }
 
 // Refresh redeems a refresh token for a new access token, which names the person's current role.
-// The server rotates the refresh token, so the old one must not be presented again.
+// The server rotates the refresh token, so the old one must not be presented again. When the
+// server answered but its access token does not verify, the error comes with the Tokens holding
+// only the new refresh token, which replaces the spent one.
 func (c *Client) Refresh(ctx context.Context, refreshToken string) (Tokens, error) {
 	meta, err := c.serverMetadata(ctx)
 	if err != nil {
@@ -279,11 +281,11 @@ func (c *Client) requestTokens(ctx context.Context, meta *serverMetadata, form u
 		return Tokens{}, fmt.Errorf("token request: status %d, error %q", status, response.Error)
 	}
 	if !strings.EqualFold(response.TokenType, "Bearer") || response.AccessToken == "" {
-		return Tokens{}, errors.New("token response has no bearer access token")
+		return Tokens{RefreshToken: response.RefreshToken}, errors.New("token response has no bearer access token")
 	}
 	person, expiresAt, err := c.verify(ctx, response.AccessToken)
 	if err != nil {
-		return Tokens{}, err
+		return Tokens{RefreshToken: response.RefreshToken}, err
 	}
 	return Tokens{Person: person, ExpiresAt: expiresAt, RefreshToken: response.RefreshToken}, nil
 }

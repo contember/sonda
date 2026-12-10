@@ -31,7 +31,7 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request) {
 	// A new sign-in retires the browser's current session, so a role removed since then does not
 	// survive in it. Here, not in the callback: the Strict cookie is absent on the cross-site
 	// redirect back.
-	if a, err := h.session(r); err == nil {
+	if a, err := h.session(r, forAuditOnly); err == nil {
 		noteAudit(r, a.auditIdentity(), true)
 	} else {
 		noteAudit(r, signInIdentity, true)
