@@ -28,7 +28,9 @@ func newSignInEnv(t *testing.T) (*testEnv, *signintest.Server) {
 	idp := signintest.New(t)
 	server := httptest.NewUnstartedServer(nil)
 	env.cfg.Admin.OAuth = &config.AdminOAuth{Issuer: idp.URL, URL: "http://" + server.Listener.Addr().String()}
-	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, idp.Client()), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	env.clock = &testClock{}
+	idp.UseClock(env.clock.now)
+	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, idp.Client()), slog.New(slog.NewTextHandler(io.Discard, nil)), env.clock.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +525,7 @@ func TestBreakGlassSessionEndsWhenTheTokenChanges(t *testing.T) {
 func TestOAuthOnlyHasNoTokenSignIn(t *testing.T) {
 	env, _ := newSignInEnv(t)
 	env.cfg.Admin.Token = ""
-	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, http.DefaultClient), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, http.DefaultClient), slog.New(slog.NewTextHandler(io.Discard, nil)), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

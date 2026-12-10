@@ -23,6 +23,7 @@ import (
 	"github.com/contember/sonda/internal/issuer"
 	"github.com/contember/sonda/internal/signin"
 	"github.com/contember/sonda/internal/store"
+	"golang.org/x/sync/singleflight"
 )
 
 //go:embed templates static
@@ -30,8 +31,9 @@ var assets embed.FS
 
 const (
 	sessionCookie = "sonda_admin"
-	// sessionTTL is short because a session outlives what the authorization server revokes;
-	// unlinking a person in Sonda ends their sessions at once.
+	// sessionTTL caps a session. A person's role holds only while an access token names it, so a
+	// role removed at the authorization server ends at the next refresh; unlinking a person in
+	// Sonda ends their sessions at once.
 	sessionTTL = time.Hour
 	// breakGlassIdentity marks the requests of a session opened with the admin token. Identity
 	// names cannot contain parentheses or ':', so these never collide with an agent.
@@ -57,6 +59,9 @@ type Handler struct {
 	log    *slog.Logger
 	pages  map[string]*template.Template
 	now    func() time.Time
+	// refreshes runs one refresh per session at a time: the server rotates refresh tokens and
+	// revokes the grant when a spent one is presented again.
+	refreshes singleflight.Group
 }
 
 func New(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, log *slog.Logger) (http.Handler, error) {
@@ -64,10 +69,10 @@ func New(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.
 	if cfg.Admin.OAuth != nil {
 		client = signin.New(*cfg.Admin.OAuth, &http.Client{Timeout: 10 * time.Second})
 	}
-	return newHandler(cfg, ids, st, iss, client, log)
+	return newHandler(cfg, ids, st, iss, client, log, time.Now)
 }
 
-func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, log *slog.Logger) (http.Handler, error) {
+func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, log *slog.Logger, now func() time.Time) (http.Handler, error) {
 	static, err := fs.Sub(assets, "static")
 	if err != nil {
 		return nil, err
@@ -80,12 +85,11 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	if err != nil {
 		return nil, err
 	}
-	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: time.Now}
+	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: now}
 
 	// Pages every signed-in person may see.
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /admin/{$}", h.home)
-	authed.HandleFunc("POST /admin/logout", h.logout)
 	authed.HandleFunc("GET /admin/me", h.myAccess)
 	// Everything else manages Sonda and needs an administrator.
 	managed := http.NewServeMux()
@@ -114,6 +118,8 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	mux := http.NewServeMux()
 	mux.Handle("GET "+staticPrefix, staticHandler(static, versions))
 	mux.HandleFunc("GET /admin/login", h.loginForm)
+	// Outside requireSession, so signing out works while the sign-in service is unavailable.
+	mux.HandleFunc("POST /admin/logout", h.logout)
 	if cfg.Admin.Token != "" {
 		mux.HandleFunc("POST /admin/login", h.breakGlassLogin)
 	}
@@ -189,7 +195,7 @@ type loginPage struct {
 }
 
 func (h *Handler) loginForm(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.session(r); ok {
+	if _, err := h.session(r, confirmRole); err == nil {
 		http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 		return
 	}
@@ -217,7 +223,7 @@ func (h *Handler) breakGlassLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Warn("admin signed in with the break-glass admin token")
-	if err := h.startSession(w, r, store.AdminSession{Kind: store.SessionBreakGlass, Credential: h.breakGlassCredential()}); err != nil {
+	if err := h.startSession(w, r, store.AdminSession{Kind: store.SessionBreakGlass, Credential: h.breakGlassCredential()}, nil); err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -231,11 +237,20 @@ func (h *Handler) breakGlassCredential() []byte {
 	return sum[:]
 }
 
-func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, session store.AdminSession) error {
+// startSession opens a session; tokens are the authorization server's for a person, nil for
+// break-glass.
+func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, session store.AdminSession, tokens *signin.Tokens) error {
 	value := make([]byte, 32)
 	_, _ = rand.Read(value)
 	cookieValue := base64.RawURLEncoding.EncodeToString(value)
 	session.ExpiresAt = h.now().Add(sessionTTL)
+	if tokens != nil {
+		sealed, err := sealRefreshToken(cookieValue, tokens.RefreshToken)
+		if err != nil {
+			return err
+		}
+		session.Tokens = &store.SessionTokens{SealedRefreshToken: sealed, ExpiresAt: tokens.ExpiresAt}
+	}
 	if err := h.store.CreateAdminSession(r.Context(), sha256.Sum256([]byte(cookieValue)), session); err != nil {
 		return err
 	}
@@ -252,6 +267,9 @@ func (h *Handler) startSession(w http.ResponseWriter, r *http.Request, session s
 }
 
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if a, err := h.session(r, forAuditOnly); err == nil {
+		noteAudit(r, a.auditIdentity(), a.breakGlass)
+	}
 	if err := h.endSession(w, r); err != nil {
 		h.serverError(w, err)
 		return
@@ -272,8 +290,13 @@ func (h *Handler) endSession(w http.ResponseWriter, r *http.Request) error {
 
 func (h *Handler) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a, ok := h.session(r)
-		if !ok {
+		a, err := h.session(r, confirmRole)
+		if errors.Is(err, errSignInUnavailable) {
+			h.log.Error("refresh admin session", "error", err)
+			http.Error(w, "The sign-in service is unavailable, so Sonda cannot confirm your role. Try again shortly.", http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil {
 			redirect(w, r, "/admin/login")
 			return
 		}
@@ -292,28 +315,52 @@ func (h *Handler) requireAdmin(next http.Handler) http.Handler {
 	})
 }
 
-// session resolves the request's session. A person's link is looked up on every request, so
-// unlinking them or deleting their identity ends their sessions, except an administrator's by
-// role, which needs no link.
-func (h *Handler) session(r *http.Request) (actor, bool) {
+var (
+	// errNoSession: the request has no usable session, so the browser signs in again.
+	errNoSession = errors.New("no admin session")
+	// errSignInUnavailable: the authorization server could not be asked whether the person's role
+	// still holds. The request is refused, the session is kept.
+	errSignInUnavailable = errors.New("sign-in service unavailable")
+)
+
+// confirmRole refreshes an expired access token before the session's role is used.
+// forAuditOnly skips that: it only names who ends a session, and grants nothing.
+const (
+	confirmRole  = true
+	forAuditOnly = false
+)
+
+// session resolves the request's session. A person's role is used only while an access token
+// names it: with confirmRole, an expired token is refreshed first, and a refused refresh ends
+// the session. A person's link is looked up on every request, so unlinking them or deleting their
+// identity ends their sessions, except an administrator's by role, which needs no link.
+func (h *Handler) session(r *http.Request, refresh bool) (actor, error) {
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil {
-		return actor{}, false
+		return actor{}, errNoSession
 	}
-	session, err := h.store.AdminSession(r.Context(), sha256.Sum256([]byte(cookie.Value)))
+	idHash := sha256.Sum256([]byte(cookie.Value))
+	session, err := h.store.AdminSession(r.Context(), idHash)
 	if err != nil {
 		if !errors.Is(err, store.ErrSessionNotFound) {
 			h.log.Error("read admin session", "error", err)
 		}
-		return actor{}, false
+		return actor{}, errNoSession
 	}
 	switch session.Kind {
 	case store.SessionBreakGlass:
-		valid := h.cfg.Admin.Token != "" && subtle.ConstantTimeCompare(session.Credential, h.breakGlassCredential()) == 1
-		return actor{breakGlass: true}, valid
+		if h.cfg.Admin.Token == "" || subtle.ConstantTimeCompare(session.Credential, h.breakGlassCredential()) != 1 {
+			return actor{}, errNoSession
+		}
+		return actor{breakGlass: true}, nil
 	case store.SessionPersonLink, store.SessionPersonAdmin, store.SessionPersonViewer:
 		if h.signin == nil || session.Issuer != h.signin.Issuer() {
-			return actor{}, false
+			return actor{}, errNoSession
+		}
+		if refresh {
+			if session, err = h.currentTokens(r, cookie.Value, idHash, session); err != nil {
+				return actor{}, err
+			}
 		}
 		person, err := h.store.PersonBySubject(r.Context(), session.Issuer, session.Subject)
 		switch {
@@ -324,7 +371,7 @@ func (h *Handler) session(r *http.Request) (actor, bool) {
 			if !errors.Is(err, store.ErrPersonNotFound) {
 				h.log.Error("read admin person", "error", err)
 			}
-			return actor{}, false
+			return actor{}, errNoSession
 		}
 		a := actor{person: person, label: session.Label}
 		switch session.Kind {
@@ -333,9 +380,9 @@ func (h *Handler) session(r *http.Request) (actor, bool) {
 		case store.SessionPersonAdmin:
 			a.administrator = true
 		}
-		return a, true
+		return a, nil
 	}
-	return actor{}, false
+	return actor{}, errNoSession
 }
 
 // audited records every state-changing admin request, including failed sign-ins, every

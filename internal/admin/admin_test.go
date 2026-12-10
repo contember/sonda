@@ -31,6 +31,8 @@ type testEnv struct {
 	store  *store.Store
 	authz  *authz.Authorizer
 	cfg    *config.Config
+	// clock is the admin UI's and the test authorization server's clock, set by newSignInEnv.
+	clock *testClock
 }
 
 func newTestEnv(t *testing.T) *testEnv {
