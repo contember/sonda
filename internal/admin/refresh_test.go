@@ -289,6 +289,7 @@ func TestRefreshedTokenAlreadyPastItsExpiryEndsTheSession(t *testing.T) {
 		t.Fatalf("callback: status %d", status)
 	}
 	env.clock.expireTokens()
+	id := env.sessionHash(t)
 	// Expired by Sonda's clock, yet within the clock skew the verification tolerates.
 	idp.Tamper(func(_, claims map[string]any) {
 		claims["roles"] = []string{signin.AdminRoleKey}
@@ -296,6 +297,31 @@ func TestRefreshedTokenAlreadyPastItsExpiryEndsTheSession(t *testing.T) {
 	})
 	if location := env.redirect(t, env.server.URL+"/admin/identities", http.StatusSeeOther); location != "/admin/login" {
 		t.Errorf("refreshed token already past its expiry: redirect to %q", location)
+	}
+	if _, err := env.store.AdminSession(context.Background(), id); !errors.Is(err, store.ErrSessionNotFound) {
+		t.Errorf("session outlived a token already past its expiry: %v", err)
+	}
+}
+
+func TestAnotherSiteCannotSignOut(t *testing.T) {
+	env, idp := newSignInEnv(t)
+	signInWithRoles(idp, "principal-carol", "", signin.AdminRoleKey)
+	if status, _ := env.signIn(t); status != http.StatusOK {
+		t.Fatalf("callback: status %d", status)
+	}
+	id := env.sessionHash(t)
+	req, _ := http.NewRequest(http.MethodPost, env.server.URL+"/admin/logout", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err := env.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusSeeOther {
+		t.Errorf("cross-site sign-out: status %d", resp.StatusCode)
+	}
+	if _, err := env.store.AdminSession(context.Background(), id); err != nil {
+		t.Errorf("a cross-site sign-out ended the session: %v", err)
 	}
 }
 

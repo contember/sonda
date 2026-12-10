@@ -76,7 +76,8 @@ func (h *Handler) refresh(ctx context.Context, cookieValue string, idHash [32]by
 		// The server may have rotated the token already; keep the new one, still unverified, so
 		// the next attempt does not present the spent one and lose the grant.
 		if tokens.RefreshToken != "" {
-			if keepErr := h.keepRefreshToken(ctx, cookieValue, idHash, session, tokens.RefreshToken); keepErr != nil {
+			keepErr := h.keepRefreshToken(ctx, cookieValue, idHash, session, tokens.RefreshToken)
+			if keepErr != nil && !errors.Is(keepErr, store.ErrSessionNotFound) {
 				h.log.Error("keep rotated refresh token", "error", keepErr)
 			}
 		}
