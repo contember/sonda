@@ -220,6 +220,33 @@ func TestECSObjects(t *testing.T) {
 	}
 }
 
+func TestApplicationSourcesLeaveOutValuesAndCredentials(t *testing.T) {
+	apps := decode[kubernetes.Application](t, `[{"metadata":{"name":"engine"},"spec":{"project":"default",
+		"source":{"repoURL":"https://deploy:s3cret@git.example.com/infra.git","path":"apps/engine","targetRevision":"main",
+		 "helm":{"values":"password: hunter2","parameters":[{"name":"token","value":"abc"}]}},
+		"sources":[{"repoURL":"https://charts.example.com","chart":"engine","targetRevision":"1.2.3","helm":{"valueFiles":["$values/engine.yaml"]}},
+		 {"repoURL":"git@git.example.com:org/values.git","targetRevision":"v4","ref":"values"}]},
+		"status":{"resources":[{"kind":"Deployment","namespace":"engine","name":"engine-api"}]}}]`)
+	controllers := []api.Controller{{Kind: "Deployment", Name: "engine-api"}}
+	got := testService(t).applications("engine", apps, controllers, map[string]bool{"Deployment/engine-api": true})
+	if len(got) != 1 {
+		t.Fatalf("applications = %+v", got)
+	}
+	want := "[{https://git.example.com/infra.git apps/engine  main } {https://charts.example.com  engine 1.2.3 } {git@git.example.com:org/values.git   v4 values}]"
+	if fmt.Sprint(got[0].Sources) != want {
+		t.Errorf("sources = %v", got[0].Sources)
+	}
+	out, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"s3cret", "hunter2", "abc", "valueFiles"} {
+		if strings.Contains(string(out), secret) {
+			t.Errorf("application exposes %q: %s", secret, out)
+		}
+	}
+}
+
 func TestApplicationOfTheServiceOnlyKeepsItsMessages(t *testing.T) {
 	apps := decode[kubernetes.Application](t, `[{"metadata":{"name":"engine"},"status":{"sync":{"status":"Synced","revisions":["a1","b2"]},
 		"health":{"status":"Progressing","message":"waiting for rollout"},"operationState":{"phase":"Running","message":"syncing"},

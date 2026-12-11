@@ -203,8 +203,10 @@ func TestRenderObjects(t *testing.T) {
 	resp := api.Response[api.WorkloadObjects]{Meta: api.Meta{Service: "engine-api", Environment: "production"}, Data: api.WorkloadObjects{
 		Controllers: []api.Controller{{Kind: "Deployment", Name: "engine-api", Replicas: &three, ReadyReplicas: 2, Strategy: "RollingUpdate",
 			Containers: []api.ContainerSpec{{Name: "app", Image: "engine:2", Env: []string{"PORT"}, SecretEnv: []string{"DB_PASSWORD"}}}}},
-		ConfigMaps:   []api.ConfigMap{{Name: "engine-env", Missing: true}},
-		Applications: []api.Application{{Name: "engine", Sync: "Synced", Health: "Healthy", Resources: []api.AppResource{{Object: "Deployment/engine-api", Sync: "Synced", Health: "Healthy"}}}},
+		ConfigMaps: []api.ConfigMap{{Name: "engine-env", Missing: true}},
+		Applications: []api.Application{{Name: "engine", Sync: "Synced", Health: "Healthy",
+			Sources:   []api.AppSource{{Repo: "https://git.example.com/infra.git", Path: "apps/engine", TargetRevision: "main"}},
+			Resources: []api.AppResource{{Object: "Deployment/engine-api", Sync: "Synced", Health: "Healthy"}}}},
 	}}
 	var out bytes.Buffer
 	renderObjects(&out, resp)
@@ -213,6 +215,7 @@ func TestRenderObjects(t *testing.T) {
 		"env PORT",
 		"env from secrets DB_PASSWORD",
 		"engine-env  MISSING",
+		"source https://git.example.com/infra.git path=apps/engine target=main",
 		"Deployment/engine-api sync=Synced health=Healthy",
 	} {
 		if !strings.Contains(out.String(), want) {

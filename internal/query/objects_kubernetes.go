@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -365,6 +366,7 @@ func (s *Service) applications(namespace string, apps []kubernetes.Application, 
 		if out.Revision == "" {
 			out.Revision = strings.Join(app.Status.Sync.Revisions, ",")
 		}
+		out.Sources = appSources(app)
 		for _, r := range app.Status.Resources {
 			object := r.Kind + "/" + r.Name
 			if r.Namespace != namespace || !owned[object] {
@@ -395,6 +397,30 @@ func (s *Service) applications(namespace string, apps []kubernetes.Application, 
 		result = append(result, out)
 	}
 	return result
+}
+
+// appSources lists spec.source, or spec.sources of a multi-source Application. A repository URL
+// loses its user info, in case credentials were written into it.
+func appSources(app kubernetes.Application) []api.AppSource {
+	sources := app.Spec.Sources
+	if app.Spec.Source != nil {
+		sources = append([]kubernetes.AppSource{*app.Spec.Source}, sources...)
+	}
+	var result []api.AppSource
+	for _, src := range sources {
+		result = append(result, api.AppSource{Repo: withoutUserInfo(src.RepoURL), Path: src.Path, Chart: src.Chart,
+			TargetRevision: src.TargetRevision, Ref: src.Ref})
+	}
+	return result
+}
+
+func withoutUserInfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }
 
 // ownSync is OutOfSync when one of the resources is, as Argo CD aggregates it.
