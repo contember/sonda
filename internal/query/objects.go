@@ -16,6 +16,7 @@ var objectsUntrusted = []string{
 	"data.controllers[].containers[].env[]", "data.controllers[].containers[].secretEnv[]",
 	"data.controllers[].containers[].probes", "data.ingresses[].rules[]",
 	"data.taskDefinitions[].containers[].env[]", "data.taskDefinitions[].containers[].secretEnv[]",
+	"data.applications[].sources[]",
 }
 
 // Objects returns the configuration of the objects that run the service: on Kubernetes its

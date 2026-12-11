@@ -486,8 +486,9 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     of the resources only the service's own objects. An Application that also manages objects
     of other services or namespaces is `shared`: its sync and health are computed from the
     service's own resources, and its health message, operation message and conditions, which
-    may name other services, are left out. Of `spec.source` (or each of `spec.sources`) only
-    the repository URL without user info, path, chart, target revision and ref are decoded;
+    may name other services, are left out. Of `spec.sources`, or `spec.source` when it is
+    empty (as Argo CD reads them), only the repository URL, path, chart, target revision and
+    ref are decoded, and the URL loses its user info, query and fragment without being parsed;
     Helm values and parameters, kustomize and plugin settings are not.
   Containers are described with image, requests and limits, ports, probes (an exec probe's
   command is left out), and variable names: plain ones in `env`, those from a Secret in

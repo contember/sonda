@@ -3,6 +3,7 @@ package query
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -220,29 +221,58 @@ func TestECSObjects(t *testing.T) {
 	}
 }
 
-func TestApplicationSourcesLeaveOutValuesAndCredentials(t *testing.T) {
-	apps := decode[kubernetes.Application](t, `[{"metadata":{"name":"engine"},"spec":{"project":"default",
-		"source":{"repoURL":"https://deploy:s3cret@git.example.com/infra.git","path":"apps/engine","targetRevision":"main",
-		 "helm":{"values":"password: hunter2","parameters":[{"name":"token","value":"abc"}]}},
-		"sources":[{"repoURL":"https://charts.example.com","chart":"engine","targetRevision":"1.2.3","helm":{"valueFiles":["$values/engine.yaml"]}},
-		 {"repoURL":"git@git.example.com:org/values.git","targetRevision":"v4","ref":"values"}]},
-		"status":{"resources":[{"kind":"Deployment","namespace":"engine","name":"engine-api"}]}}]`)
-	controllers := []api.Controller{{Kind: "Deployment", Name: "engine-api"}}
-	got := testService(t).applications("engine", apps, controllers, map[string]bool{"Deployment/engine-api": true})
-	if len(got) != 1 {
-		t.Fatalf("applications = %+v", got)
+func TestApplicationSources(t *testing.T) {
+	source := `"source":{"repoURL":"https://git.example.com/infra.git","path":"apps/engine","targetRevision":"main",
+		"helm":{"values":"password: hunter2","parameters":[{"name":"token","value":"abc"}]}}`
+	sources := `"sources":[{"repoURL":"https://charts.example.com","chart":"engine","targetRevision":"1.2.3","helm":{"valueFiles":["$values/engine.yaml"]}},
+		{"repoURL":"https://git.example.com/values.git","targetRevision":"v4","ref":"values"}]`
+	single := []api.AppSource{{Repo: "https://git.example.com/infra.git", Path: "apps/engine", TargetRevision: "main"}}
+	multi := []api.AppSource{{Repo: "https://charts.example.com", Chart: "engine", TargetRevision: "1.2.3"},
+		{Repo: "https://git.example.com/values.git", TargetRevision: "v4", Ref: "values"}}
+	for name, tc := range map[string]struct {
+		spec string
+		want []api.AppSource
+	}{
+		"single": {source, single},
+		"multi":  {sources, multi},
+		// Argo CD ignores spec.source once spec.sources is set.
+		"both": {source + "," + sources, multi},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := testService(t).applications("engine", decode[kubernetes.Application](t, `[{"metadata":{"name":"engine"},"spec":{`+tc.spec+`},
+				"status":{"resources":[{"kind":"Deployment","namespace":"engine","name":"engine-api"}]}}]`),
+				[]api.Controller{{Kind: "Deployment", Name: "engine-api"}}, map[string]bool{"Deployment/engine-api": true})
+			if len(got) != 1 || !reflect.DeepEqual(got[0].Sources, tc.want) {
+				t.Fatalf("sources = %+v", got)
+			}
+			out, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range []string{"hunter2", "abc", "valueFiles"} {
+				if strings.Contains(string(out), value) {
+					t.Errorf("application exposes %q: %s", value, out)
+				}
+			}
+		})
 	}
-	want := "[{https://git.example.com/infra.git apps/engine  main } {https://charts.example.com  engine 1.2.3 } {git@git.example.com:org/values.git   v4 values}]"
-	if fmt.Sprint(got[0].Sources) != want {
-		t.Errorf("sources = %v", got[0].Sources)
-	}
-	out, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, secret := range []string{"s3cret", "hunter2", "abc", "valueFiles"} {
-		if strings.Contains(string(out), secret) {
-			t.Errorf("application exposes %q: %s", secret, out)
+}
+
+func TestRepoLocationDropsCredentials(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://deploy:s3cret@git.example.com/infra.git": "https://git.example.com/infra.git",
+		"https://u:p%zz@h/x":                              "https://h/x",
+		"https://u:p w@h/x":                               "https://h/x",
+		"https://u:p@h:abc/x":                             "https://h:abc/x",
+		"https://u:p@[bad/x":                              "https://[bad/x",
+		"deploy:tok@github.com:org/r.git":                 "github.com:org/r.git",
+		"git@github.com:org/r.git":                        "github.com:org/r.git",
+		"https://h/x.git?private_token=abc#frag":          "https://h/x.git",
+		"oci://registry.example.com/charts":               "oci://registry.example.com/charts",
+		"registry.example.com/charts":                     "registry.example.com/charts",
+	} {
+		if got := repoLocation(raw); got != want {
+			t.Errorf("repoLocation(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }
