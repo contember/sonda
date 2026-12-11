@@ -3,6 +3,7 @@ package query
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -217,6 +218,63 @@ func TestECSObjects(t *testing.T) {
 	td := apiTaskDefinition(aws.TaskDefinition{Family: "web", Revision: 42, Containers: []aws.TaskContainer{{Name: "app", CPU: 256, Memory: 512, Env: []string{"PORT"}}}})
 	if td.Containers[0].Requests["cpu"] != "256 units" || td.Containers[0].Limits["memory"] != "512MiB" || fmt.Sprint(td.Containers[0].Env) != "[PORT]" {
 		t.Errorf("task definition = %+v", td)
+	}
+}
+
+func TestApplicationSources(t *testing.T) {
+	source := `"source":{"repoURL":"https://git.example.com/infra.git","path":"apps/engine","targetRevision":"main",
+		"helm":{"values":"password: hunter2","parameters":[{"name":"token","value":"abc"}]}}`
+	sources := `"sources":[{"repoURL":"https://charts.example.com","chart":"engine","targetRevision":"1.2.3","helm":{"valueFiles":["$values/engine.yaml"]}},
+		{"repoURL":"https://git.example.com/values.git","targetRevision":"v4","ref":"values"}]`
+	single := []api.AppSource{{Repo: "https://git.example.com/infra.git", Path: "apps/engine", TargetRevision: "main"}}
+	multi := []api.AppSource{{Repo: "https://charts.example.com", Chart: "engine", TargetRevision: "1.2.3"},
+		{Repo: "https://git.example.com/values.git", TargetRevision: "v4", Ref: "values"}}
+	for name, tc := range map[string]struct {
+		spec string
+		want []api.AppSource
+	}{
+		"single": {source, single},
+		"multi":  {sources, multi},
+		// Argo CD ignores spec.source once spec.sources is set.
+		"both": {source + "," + sources, multi},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := testService(t).applications("engine", decode[kubernetes.Application](t, `[{"metadata":{"name":"engine"},"spec":{`+tc.spec+`},
+				"status":{"resources":[{"kind":"Deployment","namespace":"engine","name":"engine-api"}]}}]`),
+				[]api.Controller{{Kind: "Deployment", Name: "engine-api"}}, map[string]bool{"Deployment/engine-api": true})
+			if len(got) != 1 || !reflect.DeepEqual(got[0].Sources, tc.want) {
+				t.Fatalf("sources = %+v", got)
+			}
+			out, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range []string{"hunter2", "abc", "valueFiles"} {
+				if strings.Contains(string(out), value) {
+					t.Errorf("application exposes %q: %s", value, out)
+				}
+			}
+		})
+	}
+}
+
+func TestRepoLocationDropsCredentials(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://deploy:s3cret@git.example.com/infra.git": "https://git.example.com/infra.git",
+		"https://u:p%zz@h/x":                              "https://h/x",
+		"https://u:p w@h/x":                               "https://h/x",
+		"https://u:p@h:abc/x":                             "https://h:abc/x",
+		"https://u:p@[bad/x":                              "https://[bad/x",
+		"deploy:tok@github.com:org/r.git":                 "github.com:org/r.git",
+		"git@github.com:org/r.git":                        "github.com:org/r.git",
+		"deploy:tok@github.com:org/r.git?x=a://b":         "github.com:org/r.git",
+		"https://h/x.git?private_token=abc#frag":          "https://h/x.git",
+		"oci://registry.example.com/charts":               "oci://registry.example.com/charts",
+		"registry.example.com/charts":                     "registry.example.com/charts",
+	} {
+		if got := repoLocation(raw); got != want {
+			t.Errorf("repoLocation(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 

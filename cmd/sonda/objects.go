@@ -117,6 +117,9 @@ func renderObjects(w io.Writer, resp api.Response[api.WorkloadObjects]) {
 				shared = "  shared, sync and health of this service's objects"
 			}
 			fmt.Fprintf(w, "  %s  sync=%s health=%s rev=%s%s\n", app.Name, app.Sync, app.Health, valueOrDash(app.Revision), shared)
+			for _, src := range app.Sources {
+				fmt.Fprintf(w, "    source %s%s\n", src.Repo, appSourceDetail(src))
+			}
 			if app.Operation != "" {
 				ended := ""
 				if app.OperationEnded != nil {
@@ -203,4 +206,18 @@ func quantities(q map[string]string) string {
 		parts = append(parts, key+"="+q[key])
 	}
 	return strings.Join(parts, ",")
+}
+
+// appSourceDetail is the path or chart, target revision and ref of an Argo CD source.
+func appSourceDetail(src api.AppSource) string {
+	var parts []string
+	for _, f := range [][2]string{{"path", src.Path}, {"chart", src.Chart}, {"target", src.TargetRevision}, {"ref", src.Ref}} {
+		if f[1] != "" {
+			parts = append(parts, f[0]+"="+f[1])
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " " + strings.Join(parts, " ")
 }

@@ -439,11 +439,14 @@ type ConfigMap struct {
 	BinaryData KeysOnly   `json:"binaryData"`
 }
 
-// Application is an Argo CD Application. Its spec.source (Helm values among it) is not decoded.
+// Application is an Argo CD Application. Of spec.source only where the manifests come from is
+// decoded; Helm values and parameters, kustomize and plugin settings are not.
 type Application struct {
 	Metadata ObjectMeta `json:"metadata"`
 	Spec     struct {
-		Project string `json:"project"`
+		Project string      `json:"project"`
+		Source  *AppSource  `json:"source"`
+		Sources []AppSource `json:"sources"`
 	} `json:"spec"`
 	Status struct {
 		Sync struct {
@@ -468,6 +471,15 @@ type Application struct {
 		} `json:"conditions"`
 		Resources []AppResource `json:"resources"`
 	} `json:"status"`
+}
+
+// AppSource is where an Application takes its manifests from.
+type AppSource struct {
+	RepoURL        string `json:"repoURL"`
+	Path           string `json:"path"`
+	Chart          string `json:"chart"`
+	TargetRevision string `json:"targetRevision"`
+	Ref            string `json:"ref"`
 }
 
 // AppResource is an object an Application manages, with its sync and health state.

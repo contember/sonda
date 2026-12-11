@@ -735,6 +735,7 @@ type Application struct {
 	Shared          bool              `json:"shared,omitempty"`
 	Sync            string            `json:"sync"`
 	Revision        string            `json:"revision,omitempty"`
+	Sources         []AppSource       `json:"sources,omitempty"`
 	Health          string            `json:"health"`
 	HealthMessage   string            `json:"healthMessage,omitempty"`
 	Operation       string            `json:"operation,omitempty"`
@@ -743,6 +744,16 @@ type Application struct {
 	Reconciled      *time.Time        `json:"reconciled,omitempty"`
 	Conditions      []ObjectCondition `json:"conditions,omitempty"`
 	Resources       []AppResource     `json:"resources"`
+}
+
+// AppSource is where an Application takes its manifests from: a path in a Git repository or a
+// Helm chart, at TargetRevision. Ref names a source other sources read values files from.
+type AppSource struct {
+	Repo           string `json:"repo"`
+	Path           string `json:"path,omitempty"`
+	Chart          string `json:"chart,omitempty"`
+	TargetRevision string `json:"targetRevision,omitempty"`
+	Ref            string `json:"ref,omitempty"`
 }
 
 type AppResource struct {

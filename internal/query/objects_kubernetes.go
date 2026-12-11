@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -365,6 +366,7 @@ func (s *Service) applications(namespace string, apps []kubernetes.Application, 
 		if out.Revision == "" {
 			out.Revision = strings.Join(app.Status.Sync.Revisions, ",")
 		}
+		out.Sources = s.appSources(app)
 		for _, r := range app.Status.Resources {
 			object := r.Kind + "/" + r.Name
 			if r.Namespace != namespace || !owned[object] {
@@ -395,6 +397,45 @@ func (s *Service) applications(namespace string, apps []kubernetes.Application, 
 		result = append(result, out)
 	}
 	return result
+}
+
+// appSources lists the sources Argo CD deploys from: spec.sources when set (it then ignores
+// spec.source), else spec.source.
+func (s *Service) appSources(app kubernetes.Application) []api.AppSource {
+	sources := app.Spec.Sources
+	if len(sources) == 0 && app.Spec.Source != nil {
+		sources = []kubernetes.AppSource{*app.Spec.Source}
+	}
+	var result []api.AppSource
+	for _, src := range sources {
+		result = append(result, api.AppSource{Repo: s.redactor.Redact(repoLocation(src.RepoURL)), Path: s.redactor.Redact(src.Path),
+			Chart: s.redactor.Redact(src.Chart), TargetRevision: s.redactor.Redact(src.TargetRevision), Ref: s.redactor.Redact(src.Ref)})
+	}
+	return result
+}
+
+// urlScheme is git's rule for the scheme of a URL; anything else before :// is no scheme.
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+
+// repoLocation drops what can carry a credential from a repository URL without parsing it, so
+// a URL that does not parse cannot keep one: the user info (everything up to the last @ before
+// the path, also in the scp-like user@host:path form), the query and the fragment.
+func repoLocation(raw string) string {
+	prefix, rest := "", raw
+	if i := strings.Index(raw, "://"); i >= 0 && urlScheme.MatchString(raw[:i]) {
+		prefix, rest = raw[:i+3], raw[i+3:]
+	}
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	authority := rest
+	if i := strings.Index(rest, "/"); i >= 0 {
+		authority = rest[:i]
+	}
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		rest = rest[i+1:]
+	}
+	return prefix + rest
 }
 
 // ownSync is OutOfSync when one of the resources is, as Argo CD aggregates it.
