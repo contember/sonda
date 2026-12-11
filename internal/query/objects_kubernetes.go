@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -413,12 +414,15 @@ func (s *Service) appSources(app kubernetes.Application) []api.AppSource {
 	return result
 }
 
+// urlScheme is git's rule for the scheme of a URL; anything else before :// is no scheme.
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+
 // repoLocation drops what can carry a credential from a repository URL without parsing it, so
 // a URL that does not parse cannot keep one: the user info (everything up to the last @ before
 // the path, also in the scp-like user@host:path form), the query and the fragment.
 func repoLocation(raw string) string {
 	prefix, rest := "", raw
-	if i := strings.Index(raw, "://"); i >= 0 {
+	if i := strings.Index(raw, "://"); i >= 0 && urlScheme.MatchString(raw[:i]) {
 		prefix, rest = raw[:i+3], raw[i+3:]
 	}
 	if i := strings.IndexAny(rest, "?#"); i >= 0 {
