@@ -267,6 +267,7 @@ func TestRepoLocationDropsCredentials(t *testing.T) {
 		"https://u:p@[bad/x":                              "https://[bad/x",
 		"deploy:tok@github.com:org/r.git":                 "github.com:org/r.git",
 		"git@github.com:org/r.git":                        "github.com:org/r.git",
+		"deploy:tok@github.com:org/r.git?x=a://b":         "github.com:org/r.git",
 		"https://h/x.git?private_token=abc#frag":          "https://h/x.git",
 		"oci://registry.example.com/charts":               "oci://registry.example.com/charts",
 		"registry.example.com/charts":                     "registry.example.com/charts",
