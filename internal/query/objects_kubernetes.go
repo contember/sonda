@@ -709,6 +709,16 @@ func (s *Service) redactMatch(rule string) string {
 			i = end + 1
 			continue
 		}
+		// A rune literal outside a value matcher is copied, so a quote in it starts no literal.
+		if c == '\'' {
+			end := literalEnd(rule, i)
+			if end < 0 {
+				return rest()
+			}
+			b.WriteString(rule[i : end+1])
+			i = end + 1
+			continue
+		}
 		switch c {
 		case '(':
 			before := strings.TrimRight(b.String(), " \t\r\n")

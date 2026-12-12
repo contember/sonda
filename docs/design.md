@@ -576,7 +576,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     certificate resolver. In the match rule every argument after the first of the header and
     query matchers (`Header`, `HeaderRegexp`, `Query`, `QueryRegexp`, v2 `Headers`,
     `HeadersRegexp`) and the value of v2's ``Query(`key=value`)`` are replaced by `[REDACTED]`,
-    as they can be shared secrets; a value that is not a string literal hides the rest of its
+    as they can be shared secrets; an argument that is not a string literal hides the rest of its
     matcher, and a comment or an unterminated literal the rest of the rule. Other literals are
     redacted.
     The Middlewares of the namespace that those routes, or the kept Ingresses through the

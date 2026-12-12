@@ -235,6 +235,10 @@ func TestRedactMatchHidesMatcherValues(t *testing.T) {
 		{"Header(`X`, (`s3cr3t`)) && Path(`/`)", "Header(`X`, [REDACTED]) && Path(`/`)"},
 		{"Header(`X`, ')s3cr3t') && Path(`/`)", "Header(`X`, [REDACTED]) && Path(`/`)"},
 		{"Header(`X`, s3cr3t", "Header(`X`, [REDACTED]"},
+		// A quote in a rune literal outside a value matcher starts no literal.
+		{"Host('`') && Header(`X`, `s3cr3t`) && Path('`')", "Host('`') && Header(`X`, `[REDACTED]`) && Path('`')"},
+		{"Host('`') && Header(`X`, `s3cr3t`)", "Host('`') && Header(`X`, `[REDACTED]`)"},
+		{"Host('\"') && Header(`X`, \"s3cr3t\")", "Host('\"') && Header(`X`, \"[REDACTED]\")"},
 	} {
 		if got := testService(t).redactMatch(tc.rule); got != tc.want {
 			t.Errorf("redactMatch(%s)\n got %s\nwant %s", tc.rule, got, tc.want)
