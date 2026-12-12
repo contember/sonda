@@ -118,7 +118,7 @@ func get[T any](ctx context.Context, c *Client, endpoint string) (T, error) {
 		return resp.Data, upstream.Wrap(c.source.Name, err)
 	}
 	if resp.Status != "success" {
-		return resp.Data, apierr.Upstream("source %s returned status %q: %s", c.source.Name, resp.Status, resp.Error)
+		return resp.Data, apierr.Upstream("source %s returned status %q: %s", c.source.Name, resp.Status, upstream.Truncate(resp.Error, 300))
 	}
 	return resp.Data, nil
 }
