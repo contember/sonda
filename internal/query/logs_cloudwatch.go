@@ -36,8 +36,9 @@ func (b *cloudWatchLogs) search(ctx context.Context, r api.TimeRange, f policy.L
 	return logSearch{query: q.String(), total: result.Total, streams: result.Streams, source: b.sourceRef(q, r)}, nil
 }
 
-// query runs Logs Insights QL. Queries with a stats stage return series, others lines. The
-// step is unused, because bin() in the query sets the bucket size.
+// query runs Logs Insights QL. Queries with a stats stage return series of their numeric
+// columns, or lines when they have none; others return lines. The step is unused, because
+// bin() in the query sets the bucket size.
 func (b *cloudWatchLogs) query(ctx context.Context, r api.TimeRange, text string, limit int, step string) (logQuery, error) {
 	q, err := policy.ScopeInsights(b.scope, text)
 	if err != nil {

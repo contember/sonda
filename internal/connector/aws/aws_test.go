@@ -483,6 +483,28 @@ func TestInsightsStatsWithoutValues(t *testing.T) {
 			t.Errorf("mixed series = %v", s.Metric)
 		}
 	}
+
+	// An empty value, as of a missing aggregate, leaves a numeric column a value.
+	missing := complete(2, row("service", "a", "avg(ms)", "1.5"), row("service", "b", "avg(ms)", ""))
+	c = testClient(cfg, &fakeLogs{polls: []*cloudwatchlogs.GetQueryResultsOutput{missing}}, nil)
+	result, err = c.Insights(context.Background(), scope, mustInsights(t, scope, "stats avg(ms) by service"), testRange, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Series) != 1 || result.Series[0].Metric["service"] != "a" || result.Streams != nil {
+		t.Errorf("missing value result = %+v", result)
+	}
+
+	// A non-stats row keeps its own @timestamp, and an unparsable bin() column is only text.
+	fields := complete(1, row("@timestamp", "2026-10-19 08:03:00.000", "bin(5m)", "x", "status", "ok"))
+	c = testClient(cfg, &fakeLogs{polls: []*cloudwatchlogs.GetQueryResultsOutput{fields}}, nil)
+	result, err = c.Insights(context.Background(), scope, mustInsights(t, scope, "fields @timestamp, bin(5m), status"), testRange, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Streams) != 1 || !result.Streams[0].Entries[0].Time.Equal(time.Date(2026, 10, 19, 8, 3, 0, 0, time.UTC)) {
+		t.Errorf("fields result = %+v", result)
+	}
 }
 
 func TestInsightsRowsWithoutMessage(t *testing.T) {

@@ -232,14 +232,14 @@ func (c *Client) result(out *cloudwatchlogs.GetQueryResultsOutput, q policy.Insi
 		// than dropped; a result without rows stays an empty set of series.
 		values := valueColumns(rows)
 		if len(rows) > 0 && len(values) == 0 {
-			result.Streams, err = c.rowLines(rows, r)
+			result.Streams, err = c.rowLines(rows, r, true)
 		} else {
 			result.Series, err = c.statsSeries(rows, values, r)
 		}
 	case len(rows) > 0 && !slices.ContainsFunc(rows, func(row []resultField) bool { return !isEvent(row) }):
 		result.Streams, err = c.eventStreams(rows)
 	default:
-		result.Streams, err = c.rowLines(rows, r)
+		result.Streams, err = c.rowLines(rows, r, false)
 	}
 	return result, err
 }
@@ -295,14 +295,14 @@ func (c *Client) eventStreams(rows [][]resultField) ([]telemetry.LogStream, erro
 }
 
 // rowLines renders rows that are not log events, like a fields stage without @message or stats
-// rows without a numeric column, as compact field=value lines. A row is stamped with its bin()
-// bucket, else its @timestamp, else the end of the range.
-func (c *Client) rowLines(rows [][]resultField, r api.TimeRange) ([]telemetry.LogStream, error) {
+// rows without a numeric column, as compact field=value lines. A row is stamped with its
+// @timestamp, a stats row with its bin() bucket, and otherwise with the end of the range.
+func (c *Client) rowLines(rows [][]resultField, r api.TimeRange, stats bool) ([]telemetry.LogStream, error) {
 	stream := telemetry.LogStream{Labels: map[string]string{}}
 	for _, row := range rows {
 		t := r.To
 		ts, ok := field(row, "@timestamp")
-		if column := binColumn(row); column >= 0 {
+		if column := binColumn(row); stats && column >= 0 {
 			ts, ok = row[column].value, true
 		}
 		if ok {
@@ -331,14 +331,15 @@ func compactValue(value string) string {
 	return value
 }
 
-// valueColumns returns the stats columns other than bin() whose every value is a number. A
-// column that is numeric in some rows only, like latest(x), is a label column throughout, so
-// one group keeps one label set.
+// valueColumns returns the stats columns other than bin() whose every non-empty value is a
+// number. A column that is numeric in some rows only, like latest(x), is a label column
+// throughout, so one group keeps one label set; an empty value, as of a missing aggregate,
+// does not decide.
 func valueColumns(rows [][]resultField) map[string]bool {
 	numeric := map[string]bool{}
 	for _, row := range rows {
 		for _, f := range row {
-			if strings.HasPrefix(f.name, "bin(") {
+			if strings.HasPrefix(f.name, "bin(") || f.value == "" {
 				continue
 			}
 			_, err := strconv.ParseFloat(f.value, 64)
