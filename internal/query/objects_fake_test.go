@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -134,6 +135,27 @@ func TestObjectsListsTraefikRoutes(t *testing.T) {
 	}
 	if len(resp.Data.IngressRoutes) != 1 || resp.Data.IngressRoutes[0].Routes[0].Services[0].Port != "80" ||
 		len(resp.Data.Middlewares) != 1 || fmt.Sprint(resp.Data.Middlewares[0].Types) != "[headers]" {
+		t.Errorf("data = %+v", resp.Data)
+	}
+	if !slices.Contains(resp.Meta.Untrusted, "data.ingressRoutes[].routes[].match") {
+		t.Errorf("untrusted = %v", resp.Meta.Untrusted)
+	}
+}
+
+// Each Traefik list is optional on its own: routes stay when Middlewares are forbidden.
+func TestObjectsWithoutTraefikMiddlewares(t *testing.T) {
+	s, identity, _ := fakeObjectsService(t, map[string]any{
+		"/apis/apps/v1/namespaces/engine/deployments": fakeDeployment,
+		"/api/v1/namespaces/engine/services":          fakeService,
+		routesPath: `{"items":[{"metadata":{"name":"engine-web","namespace":"engine"},"spec":{"routes":[
+			{"match":"PathPrefix(` + "`/`" + `)","services":[{"name":"engine-api"}],"middlewares":[{"name":"security-headers"}]}]}}],"metadata":{}}`,
+		mwPath: http.StatusForbidden,
+	})
+	resp, err := s.Objects(context.Background(), identity, "engine", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data.IngressRoutes) != 1 || resp.Data.Middlewares != nil {
 		t.Errorf("data = %+v", resp.Data)
 	}
 }

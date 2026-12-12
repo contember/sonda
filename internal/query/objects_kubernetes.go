@@ -302,8 +302,13 @@ func (s *Service) relateObjects(namespace string, scopeLabels map[string]string,
 	for _, ir := range o.routes {
 		out := api.IngressRoute{Name: ir.Metadata.Name, EntryPoints: ir.Spec.EntryPoints}
 		for _, route := range ir.Spec.Routes {
-			if kept, ok := s.ingressRoute(namespace, route, services); ok {
-				out.Routes = append(out.Routes, kept)
+			kept, ok := s.ingressRoute(namespace, route, services)
+			if !ok {
+				continue
+			}
+			out.Routes = append(out.Routes, kept)
+			for _, name := range route.MiddlewareNames(namespace) {
+				middlewares[name] = true
 			}
 		}
 		if len(out.Routes) == 0 {
@@ -312,13 +317,6 @@ func (s *Service) relateObjects(namespace string, scopeLabels map[string]string,
 		owned["IngressRoute/"+ir.Metadata.Name] = true
 		if tls := ir.Spec.TLS; tls != nil {
 			out.TLS = &api.IngressTLS{SecretName: tls.SecretName, CertResolver: tls.CertResolver}
-		}
-		for _, r := range out.Routes {
-			for _, m := range r.Middlewares {
-				if m.Namespace == "" || m.Namespace == namespace {
-					middlewares[m.Name] = true
-				}
-			}
 		}
 		result.data.IngressRoutes = append(result.data.IngressRoutes, out)
 	}
@@ -637,10 +635,9 @@ func ingressRules(ing kubernetes.Ingress, services map[string]bool) ([]string, m
 }
 
 // ingressRoute keeps the Services of an IngressRoute route that are among services: kind Service
-// in the route's own namespace. ok is false when none is. The match rule is redacted, as Header
-// matchers can carry values.
+// in the route's own namespace. ok is false when none is.
 func (s *Service) ingressRoute(namespace string, route kubernetes.IngressRouteRoute, services map[string]bool) (api.Route, bool) {
-	out := api.Route{Match: s.redactor.Redact(route.Match), Priority: route.Priority}
+	out := api.Route{Match: s.redactMatch(route.Match), Priority: route.Priority}
 	for _, svc := range route.Services {
 		if (svc.Kind == "" || svc.Kind == "Service") && (svc.Namespace == "" || svc.Namespace == namespace) && services[svc.Name] {
 			out.Services = append(out.Services, api.RouteService{Name: svc.Name, Port: string(svc.Port)})
@@ -653,6 +650,95 @@ func (s *Service) ingressRoute(namespace string, route kubernetes.IngressRouteRo
 		out.Middlewares = append(out.Middlewares, api.MiddlewareRef{Name: m.Name, Namespace: m.Namespace})
 	}
 	return out, true
+}
+
+const redactedValue = "[REDACTED]"
+
+// redactMatch hides the values a Traefik rule compares headers and query parameters with, which
+// can be shared secrets, and redacts the other string literals; the rule stays well-formed.
+// Matchers do not nest, so the last name before "(" is the matcher of the literals that follow
+// until ")". A literal that does not end or unquote hides the rest of the rule.
+func (s *Service) redactMatch(rule string) string {
+	var b strings.Builder
+	matcher, arg := "", 0
+	for i := 0; i < len(rule); {
+		c := rule[i]
+		if c == '`' || c == '"' {
+			end := literalEnd(rule, i)
+			if end < 0 {
+				b.WriteString(redactedValue)
+				return b.String()
+			}
+			content := rule[i+1 : end]
+			if c == '"' {
+				unquoted, err := strconv.Unquote(rule[i : end+1])
+				if err != nil {
+					b.WriteString(redactedValue)
+					return b.String()
+				}
+				b.WriteString(strconv.Quote(s.matchLiteral(matcher, arg, unquoted)))
+			} else {
+				b.WriteString("`" + s.matchLiteral(matcher, arg, content) + "`")
+			}
+			i = end + 1
+			continue
+		}
+		switch c {
+		case '(':
+			before := strings.TrimRight(b.String(), " \t\r\n")
+			start := len(before)
+			for start > 0 && isIdentByte(before[start-1]) {
+				start--
+			}
+			matcher, arg = strings.ToLower(before[start:]), 0
+		case ',':
+			arg++
+		case ')':
+			matcher = ""
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+// literalEnd is the index of the quote that closes the literal opening at start, or -1. A
+// backtick literal has no escapes; a double-quoted one has backslash escapes.
+func literalEnd(rule string, start int) int {
+	quote := rule[start]
+	for i := start + 1; i < len(rule); i++ {
+		switch {
+		case rule[i] == quote:
+			return i
+		case rule[i] == '\\' && quote == '"':
+			i++
+		}
+	}
+	return -1
+}
+
+func isIdentByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// matchLiteral hides the value arguments of the header and query matchers: the second argument
+// of Header, HeaderRegexp and Query, QueryRegexp (Traefik v3) and of Headers, HeadersRegexp
+// (v2), and the value of each key=value argument of Query (v2). Other literals are redacted.
+func (s *Service) matchLiteral(matcher string, arg int, literal string) string {
+	switch matcher {
+	case "header", "headerregexp", "headers", "headersregexp":
+		if arg > 0 {
+			return redactedValue
+		}
+	case "query", "queryregexp":
+		if key, _, ok := strings.Cut(literal, "="); ok {
+			return key + "=" + redactedValue
+		}
+		if arg > 0 {
+			return redactedValue
+		}
+	}
+	return s.redactor.Redact(literal)
 }
 
 // policyRule describes one ingress or egress rule; no peers means all, no ports all ports.

@@ -387,27 +387,46 @@ type Ingress struct {
 // traefikMiddlewares is the Ingress annotation that applies Traefik middlewares to its routers.
 const traefikMiddlewares = "traefik.ingress.kubernetes.io/router.middlewares"
 
-// TraefikMiddlewares names the Middlewares of namespace the Ingress's annotation applies. Traefik
-// refers to a CRD Middleware as <namespace>-<name>@kubernetescrd; references to other providers
-// or namespaces are left out.
+// TraefikMiddlewares names the Middlewares of namespace the Ingress's annotation applies;
+// references to other providers or namespaces are left out.
 func (i Ingress) TraefikMiddlewares(namespace string) []string {
 	var names []string
 	for ref := range strings.SplitSeq(i.Metadata.Annotations[traefikMiddlewares], ",") {
-		id, ok := strings.CutSuffix(strings.TrimSpace(ref), "@kubernetescrd")
-		if !ok {
-			continue
-		}
-		if name, ok := strings.CutPrefix(id, namespace+"-"); ok && name != "" {
+		if name, ok := crdMiddleware(strings.TrimSpace(ref), namespace); ok {
 			names = append(names, name)
 		}
 	}
 	return names
 }
 
+// crdMiddleware returns the name of the Middleware of namespace a provider-qualified reference
+// names. Traefik keys a CRD Middleware as <namespace>-<name>@kubernetescrd, which cannot tell
+// namespace "a" with name "b-c" from namespace "a-b" with name "c"; Traefik has the same
+// ambiguity, so the first reading is taken.
+func crdMiddleware(ref, namespace string) (string, bool) {
+	id, ok := strings.CutSuffix(ref, "@kubernetescrd")
+	if !ok {
+		return "", false
+	}
+	name, ok := strings.CutPrefix(id, namespace+"-")
+	return name, ok && name != ""
+}
+
+// objectName is the metadata of a kind whose labels and annotations are not needed; kubectl's
+// last-applied-configuration annotation holds the whole object, settings included.
+type objectName struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+}
+
+func (n objectName) meta() ObjectMeta {
+	return ObjectMeta{Name: n.Name, Namespace: n.Namespace}
+}
+
 // IngressRoute is a Traefik IngressRoute (traefik.io/v1alpha1). Of its TLS settings only the
 // names of the certificate's sources are decoded.
 type IngressRoute struct {
-	Metadata ObjectMeta `json:"metadata"`
+	Metadata objectName `json:"metadata"`
 	Spec     struct {
 		EntryPoints []string            `json:"entryPoints"`
 		Routes      []IngressRouteRoute `json:"routes"`
@@ -433,10 +452,30 @@ type IngressRouteRoute struct {
 	} `json:"middlewares"`
 }
 
+// MiddlewareNames names the Middlewares of namespace, the route's own, that the route applies,
+// resolved as Traefik does: a reference qualified with @kubernetescrd is a full key and ignores
+// its namespace field, one of another provider is left out, and an unqualified one is in its
+// namespace field or else the route's namespace.
+func (r IngressRouteRoute) MiddlewareNames(namespace string) []string {
+	var names []string
+	for _, m := range r.Middlewares {
+		if strings.Contains(m.Name, "@") {
+			if name, ok := crdMiddleware(m.Name, namespace); ok {
+				names = append(names, name)
+			}
+			continue
+		}
+		if m.Namespace == "" || m.Namespace == namespace {
+			names = append(names, m.Name)
+		}
+	}
+	return names
+}
+
 // Middleware is a Traefik Middleware (traefik.io/v1alpha1). Only the keys of its spec, its
 // types, are kept: the settings can hold header values, IP ranges and Secret references.
 type Middleware struct {
-	Metadata ObjectMeta `json:"metadata"`
+	Metadata objectName `json:"metadata"`
 	Spec     KeysOnly   `json:"spec"`
 }
 
@@ -638,7 +677,7 @@ func (c *Client) NetworkPolicies(ctx context.Context, scope authz.KubernetesScop
 // Sonda's access to them, as Traefik is optional.
 
 func (c *Client) IngressRoutes(ctx context.Context, scope authz.KubernetesScope) ([]IngressRoute, bool, error) {
-	items, truncated, err := listNamespaceRaw(ctx, c, scope, "/apis/traefik.io/v1alpha1", "ingressroutes", func(d IngressRoute) ObjectMeta { return d.Metadata })
+	items, truncated, err := listNamespaceRaw(ctx, c, scope, "/apis/traefik.io/v1alpha1", "ingressroutes", func(d IngressRoute) ObjectMeta { return d.Metadata.meta() })
 	if err != nil {
 		return nil, false, c.optionalAPI(err)
 	}
@@ -646,7 +685,7 @@ func (c *Client) IngressRoutes(ctx context.Context, scope authz.KubernetesScope)
 }
 
 func (c *Client) Middlewares(ctx context.Context, scope authz.KubernetesScope) ([]Middleware, bool, error) {
-	items, truncated, err := listNamespaceRaw(ctx, c, scope, "/apis/traefik.io/v1alpha1", "middlewares", func(d Middleware) ObjectMeta { return d.Metadata })
+	items, truncated, err := listNamespaceRaw(ctx, c, scope, "/apis/traefik.io/v1alpha1", "middlewares", func(d Middleware) ObjectMeta { return d.Metadata.meta() })
 	if err != nil {
 		return nil, false, c.optionalAPI(err)
 	}

@@ -173,7 +173,8 @@ func TestIngressTraefikMiddlewares(t *testing.T) {
 
 func TestTraefikListsAreCheckedAndKeepMiddlewareTypesOnly(t *testing.T) {
 	f := &fakeAPI{pages: map[string][]string{"/apis/traefik.io/v1alpha1/namespaces/engine/middlewares": {
-		`{"items":[{"metadata":{"name":"auth","namespace":"engine"},"spec":{"basicAuth":{"secret":"users-s3cr3t"},"headers":{"customRequestHeaders":{"X-Key":"s3cr3t"}}}}]}`,
+		`{"items":[{"metadata":{"name":"auth","namespace":"engine","annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"spec\":{\"basicAuth\":{\"secret\":\"applied-s3cr3t\"}}}"}},
+		  "spec":{"basicAuth":{"secret":"users-s3cr3t"},"headers":{"customRequestHeaders":{"X-Key":"s3cr3t"}}}}]}`,
 	}}}
 	client, scope := setup(t, f)
 	mws, _, err := client.Middlewares(context.Background(), scope)

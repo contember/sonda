@@ -164,7 +164,8 @@ func TestRelateObjectsKeepsTraefikRoutesAndMiddlewares(t *testing.T) {
 		{"metadata":{"name":"engine-web"},"spec":{"entryPoints":["websecure"],"tls":{"secretName":"engine-tls","certResolver":"acme"},"routes":[
 			{"match":"Host(`+"`api.example.com`"+`) && PathPrefix(`+"`/v1`"+`)","priority":20,
 			 "services":[{"name":"engine-api","port":"http"},{"name":"admin","port":80}],
-			 "middlewares":[{"name":"security-headers"},{"name":"rate-limit","namespace":"shared"}]},
+			 "middlewares":[{"name":"security-headers"},{"name":"rate-limit","namespace":"shared"},{"name":"cors","namespace":"engine"},
+			  {"name":"engine-retry@kubernetescrd","namespace":"shared"},{"name":"other-cors@kubernetescrd"},{"name":"buffering@file"}]},
 			{"match":"Host(`+"`admin.example.com`"+`)","services":[{"name":"admin","port":80}],"middlewares":[{"name":"admin-auth"}]},
 			{"match":"Header(`+"`X-Token`"+`, `+"`token=abc`"+`)","services":[{"name":"engine-api","namespace":"engine","kind":"Service","port":8080}]}]}},
 		{"metadata":{"name":"admin-web"},"spec":{"routes":[{"match":"Host(`+"`admin.example.com`"+`)","services":[{"name":"admin"}],"middlewares":[{"name":"admin-auth"}]}]}},
@@ -176,7 +177,10 @@ func TestRelateObjectsKeepsTraefikRoutesAndMiddlewares(t *testing.T) {
 		{"metadata":{"name":"allow-office"},"spec":{"ipAllowList":{"sourceRange":["192.0.2.0/24"]}}},
 		{"metadata":{"name":"admin-auth"},"spec":{"basicAuth":{"secret":"admin-users"}}},
 		{"metadata":{"name":"strip"},"spec":{"stripPrefix":{"prefixes":["/x"]}}},
-		{"metadata":{"name":"rate-limit"},"spec":{"rateLimit":{"average":10}}}
+		{"metadata":{"name":"rate-limit"},"spec":{"rateLimit":{"average":10}}},
+		{"metadata":{"name":"cors"},"spec":{"headers":{"accessControlAllowOriginList":["https://app.example.com"]}}},
+		{"metadata":{"name":"retry"},"spec":{"retry":{"attempts":3}}},
+		{"metadata":{"name":"buffering"},"spec":{"buffering":{"maxRequestBodyBytes":1}}}
 	]`)
 	data := testService(t).relateObjects("engine", map[string]string{"app": "engine-api"}, o).data
 
@@ -186,16 +190,38 @@ func TestRelateObjectsKeepsTraefikRoutesAndMiddlewares(t *testing.T) {
 	}
 	want := `{"ingressRoutes":[{"name":"engine-web","entryPoints":["websecure"],"routes":[` +
 		`{"match":"Host(` + "`api.example.com`" + `) \u0026\u0026 PathPrefix(` + "`/v1`" + `)","priority":20,` +
-		`"services":[{"name":"engine-api","port":"http"}],"middlewares":[{"name":"security-headers"},{"name":"rate-limit","namespace":"shared"}]},` +
-		`{"match":"Header(` + "`X-Token`, `token=[REDACTED]" + `","services":[{"name":"engine-api","port":"8080"}]}],` +
+		`"services":[{"name":"engine-api","port":"http"}],"middlewares":[{"name":"security-headers"},{"name":"rate-limit","namespace":"shared"},` +
+		`{"name":"cors","namespace":"engine"},{"name":"engine-retry@kubernetescrd","namespace":"shared"},{"name":"other-cors@kubernetescrd"},{"name":"buffering@file"}]},` +
+		`{"match":"Header(` + "`X-Token`, `[REDACTED]`" + `)","services":[{"name":"engine-api","port":"8080"}]}],` +
 		`"tls":{"secretName":"engine-tls","certResolver":"acme"}}],` +
-		`"middlewares":[{"name":"security-headers","types":["compress","headers"]},{"name":"allow-office","types":["ipAllowList"]}]}`
+		`"middlewares":[{"name":"security-headers","types":["compress","headers"]},{"name":"allow-office","types":["ipAllowList"]},` +
+		`{"name":"cors","types":["headers"]},{"name":"retry","types":["retry"]}]}`
 	if string(got) != want {
 		t.Errorf("traefik objects:\n got %s\nwant %s", got, want)
 	}
-	for _, leak := range []string{"s3cr3t", "192.0.2", "admin", "strip", "abc"} {
+	for _, leak := range []string{"s3cr3t", "192.0.2", "admin", "strip", "abc", "app.example.com", `"buffering"`} {
 		if strings.Contains(string(got), leak) {
 			t.Errorf("response contains %q: %s", leak, got)
+		}
+	}
+}
+
+func TestRedactMatchHidesMatcherValues(t *testing.T) {
+	for rule, want := range map[string]string{
+		"Host(`api.example.com`) && Header(`X-Origin-Secret`, `s3cr3tvalue`) && PathPrefix(`/v1`)": "Host(`api.example.com`) && Header(`X-Origin-Secret`, `[REDACTED]`) && PathPrefix(`/v1`)",
+		"HeaderRegexp(`X-Api-Key`, `^abc123$`)":                                                    "HeaderRegexp(`X-Api-Key`, `[REDACTED]`)",
+		"Query(`token`, `abc123`) || QueryRegexp(`sig`, `^[a-f0-9]+$`)":                            "Query(`token`, `[REDACTED]`) || QueryRegexp(`sig`, `[REDACTED]`)",
+		// Traefik v2 matchers, double-quoted literals and grouping.
+		`(Host("a.example.com") || Host("b.example.com")) && Headers("X-Key", "s3\"cr3t") && HeadersRegexp(` + "`X-Other`, `x.*`)": `(Host("a.example.com") || Host("b.example.com")) && Headers("X-Key", "[REDACTED]") && HeadersRegexp(` + "`X-Other`, `[REDACTED]`)",
+		"Query(`mobile=true`, `id=1`) && Path(`/`)": "Query(`mobile=[REDACTED]`, `id=[REDACTED]`) && Path(`/`)",
+		"header(`X-Key`,`v`)":                       "header(`X-Key`,`[REDACTED]`)",
+		// Other literals go through the redactor.
+		"PathPrefix(`/hook?token=abc123`)": "PathPrefix(`/hook?token=[REDACTED]`)",
+		// A literal that does not end hides the rest.
+		"Host(`a.example.com`) && Header(`X-Key`, `s3cr3t": "Host(`a.example.com`) && Header(`X-Key`, [REDACTED]",
+	} {
+		if got := testService(t).redactMatch(rule); got != want {
+			t.Errorf("redactMatch(%s)\n got %s\nwant %s", rule, got, want)
 		}
 	}
 }
