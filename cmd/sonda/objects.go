@@ -20,8 +20,9 @@ func (a *app) objectsCmd() *cobra.Command {
 		Use:   "objects <service>",
 		Short: "Show the configuration of the objects that run the service",
 		Long: "Show the configuration of the objects that run the service. On Kubernetes: its Deployments,\n" +
-			"StatefulSets, DaemonSets, Jobs and CronJobs, and the Services, Ingress rules, network policies,\n" +
-			"disruption budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them.\n" +
+			"StatefulSets, DaemonSets, Jobs and CronJobs, and the Services, Ingress rules, Traefik IngressRoutes\n" +
+			"and Middlewares (types only), network policies, disruption budgets, autoscalers, ConfigMap keys\n" +
+			"and Argo CD Applications that relate to them.\n" +
 			"On ECS: the service and the task definitions of its deployments.\n" +
 			"Environment variables are listed by name; values are never returned. There is no range.",
 		Args: cobra.ExactArgs(1),
@@ -73,6 +74,43 @@ func renderObjects(w io.Writer, resp api.Response[api.WorkloadObjects]) {
 			for _, r := range i.Rules {
 				fmt.Fprintln(w, "    "+r)
 			}
+		}
+	}
+	if len(d.IngressRoutes) > 0 {
+		fmt.Fprintln(w, "\nINGRESSROUTES (Traefik)")
+		for _, ir := range d.IngressRoutes {
+			fmt.Fprintf(w, "  %s  entryPoints=%s tls=%s\n", ir.Name, valueOrDash(strings.Join(ir.EntryPoints, ",")), routeTLS(ir.TLS))
+			for _, r := range ir.Routes {
+				var services, middlewares []string
+				for _, svc := range r.Services {
+					if svc.Port != "" {
+						services = append(services, svc.Name+":"+svc.Port)
+					} else {
+						services = append(services, svc.Name)
+					}
+				}
+				for _, m := range r.Middlewares {
+					if m.Namespace != "" {
+						middlewares = append(middlewares, m.Namespace+"/"+m.Name)
+					} else {
+						middlewares = append(middlewares, m.Name)
+					}
+				}
+				line := r.Match + " → " + strings.Join(services, ", ")
+				if r.Priority != 0 {
+					line += fmt.Sprintf("  priority=%d", r.Priority)
+				}
+				if len(middlewares) > 0 {
+					line += "  middlewares " + strings.Join(middlewares, ", ")
+				}
+				fmt.Fprintln(w, "    "+line)
+			}
+		}
+	}
+	if len(d.Middlewares) > 0 {
+		fmt.Fprintln(w, "\nMIDDLEWARES (Traefik, types only)")
+		for _, m := range d.Middlewares {
+			fmt.Fprintf(w, "  %s  %s\n", m.Name, valueOrDash(strings.Join(m.Types, ", ")))
 		}
 	}
 	if len(d.NetworkPolicies) > 0 {
@@ -135,6 +173,21 @@ func renderObjects(w io.Writer, resp api.Response[api.WorkloadObjects]) {
 			}
 		}
 	}
+}
+
+// routeTLS is "-" without TLS, else where the certificate comes from.
+func routeTLS(tls *api.IngressTLS) string {
+	switch {
+	case tls == nil:
+		return "-"
+	case tls.SecretName != "" && tls.CertResolver != "":
+		return "secret " + tls.SecretName + ", resolver " + tls.CertResolver
+	case tls.SecretName != "":
+		return "secret " + tls.SecretName
+	case tls.CertResolver != "":
+		return "resolver " + tls.CertResolver
+	}
+	return "default certificate"
 }
 
 func controllerState(c api.Controller) string {

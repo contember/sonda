@@ -19,7 +19,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **AWS ECR** images and their scan findings | images |
 | **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry | resources |
 | **Grafana Tempo** | traces |
-| **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
+| **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, Traefik IngressRoutes and Middlewares, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
 | **Grafana** managed alerting | alerts |
 | **Vercel** runtime logs | logs |
 | **Contember** Content API | data (read-only GraphQL) |
@@ -98,7 +98,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda metrics list/query <svc>`, `sonda signal <svc> <name>` | Metrics |
 | `sonda traces search/query <svc>`, `sonda trace <svc> <id>` | Traces |
 | `sonda workloads <svc>` | Kubernetes pods or ECS tasks with their image digests, rollouts and events; a cluster's nodes |
-| `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
+| `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, Traefik IngressRoutes and Middleware types, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings |
 | `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry |
 | `sonda alerts <svc>` | Active alerts of Prometheus or Grafana alerting rules |

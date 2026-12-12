@@ -607,6 +607,8 @@ type WorkloadObjects struct {
 	DisruptionBudgets []DisruptionBudget `json:"disruptionBudgets,omitempty"`
 	Services          []NetworkService   `json:"services,omitempty"`
 	Ingresses         []Ingress          `json:"ingresses,omitempty"`
+	IngressRoutes     []IngressRoute     `json:"ingressRoutes,omitempty"`
+	Middlewares       []Middleware       `json:"middlewares,omitempty"`
 	NetworkPolicies   []NetworkPolicy    `json:"networkPolicies,omitempty"`
 	ConfigMaps        []ConfigMap        `json:"configMaps,omitempty"`
 	Applications      []Application      `json:"applications,omitempty"`
@@ -710,6 +712,47 @@ type Ingress struct {
 	Rules     []string `json:"rules"`
 	TLSHosts  []string `json:"tlsHosts,omitempty"`
 	Addresses []string `json:"addresses,omitempty"`
+}
+
+// IngressRoute is a Traefik IngressRoute that keeps only the routes to the service's Services,
+// and of each route only those Services.
+type IngressRoute struct {
+	Name        string      `json:"name"`
+	EntryPoints []string    `json:"entryPoints,omitempty"`
+	Routes      []Route     `json:"routes"`
+	TLS         *IngressTLS `json:"tls,omitempty"`
+}
+
+type Route struct {
+	Match       string          `json:"match"`
+	Priority    int             `json:"priority,omitempty"`
+	Services    []RouteService  `json:"services"`
+	Middlewares []MiddlewareRef `json:"middlewares,omitempty"`
+}
+
+type RouteService struct {
+	Name string `json:"name"`
+	Port string `json:"port,omitempty"`
+}
+
+// MiddlewareRef names a Middleware; an empty namespace is the route's own.
+type MiddlewareRef struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// IngressTLS is set when the route terminates TLS; it names where the certificate comes from,
+// never its contents. Both empty means Traefik's default certificate.
+type IngressTLS struct {
+	SecretName   string `json:"secretName,omitempty"`
+	CertResolver string `json:"certResolver,omitempty"`
+}
+
+// Middleware is a Traefik Middleware a related IngressRoute or Ingress applies, with its types
+// (e.g. headers, ipAllowList) and none of its settings.
+type Middleware struct {
+	Name  string   `json:"name"`
+	Types []string `json:"types,omitempty"`
 }
 
 // NetworkPolicy is a policy whose pod selector matches the service's pods, its rules as text.
