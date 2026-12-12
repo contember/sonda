@@ -301,8 +301,8 @@ func (s *Service) relateObjects(namespace string, scopeLabels map[string]string,
 
 	for _, ir := range o.routes {
 		out := api.IngressRoute{Name: ir.Metadata.Name, EntryPoints: ir.Spec.EntryPoints}
-		for _, route := range ir.Spec.Routes {
-			kept, ok := s.ingressRoute(namespace, route, services)
+		for i, route := range ir.Spec.Routes {
+			kept, ok := ingressRoute(namespace, i, route, services)
 			if !ok {
 				continue
 			}
@@ -634,10 +634,10 @@ func ingressRules(ing kubernetes.Ingress, services map[string]bool) ([]string, m
 	return rules, hosts
 }
 
-// ingressRoute keeps the Services of an IngressRoute route that are among services: kind Service
-// in the route's own namespace. ok is false when none is.
-func (s *Service) ingressRoute(namespace string, route kubernetes.IngressRouteRoute, services map[string]bool) (api.Route, bool) {
-	out := api.Route{Match: s.redactMatch(route.Match), Priority: route.Priority}
+// ingressRoute keeps the Services of the IngressRoute route at index that are among services:
+// kind Service in the route's own namespace. ok is false when none is.
+func ingressRoute(namespace string, index int, route kubernetes.IngressRouteRoute, services map[string]bool) (api.Route, bool) {
+	out := api.Route{Index: index, Priority: route.Priority}
 	for _, svc := range route.Services {
 		if (svc.Kind == "" || svc.Kind == "Service") && (svc.Namespace == "" || svc.Namespace == namespace) && services[svc.Name] {
 			out.Services = append(out.Services, api.RouteService{Name: svc.Name, Port: string(svc.Port)})
@@ -650,149 +650,6 @@ func (s *Service) ingressRoute(namespace string, route kubernetes.IngressRouteRo
 		out.Middlewares = append(out.Middlewares, api.MiddlewareRef{Name: m.Name, Namespace: m.Namespace})
 	}
 	return out, true
-}
-
-const redactedValue = "[REDACTED]"
-
-// valueMatchers are the Traefik matchers (v3 and v2) whose arguments after the first are values
-// a request is compared with, which can be shared secrets.
-var valueMatchers = map[string]bool{
-	"header": true, "headerregexp": true, "query": true, "queryregexp": true, "headers": true, "headersregexp": true,
-}
-
-// redactMatch hides the values of the header and query matchers of a Traefik rule and redacts
-// its other string literals, keeping the rule well-formed. Matchers do not nest, so the last name
-// before "(" is the matcher of what follows until ")". Anything in a value matcher that is not a
-// string literal hides the rest of that matcher; a comment, which Traefik's parser skips, or a
-// literal that does not end hides the rest of the rule.
-func (s *Service) redactMatch(rule string) string {
-	var b strings.Builder
-	rest := func() string {
-		b.WriteString(redactedValue)
-		return b.String()
-	}
-	matcher, arg := "", 0
-	for i := 0; i < len(rule); {
-		c := rule[i]
-		if strings.HasPrefix(rule[i:], "/*") || strings.HasPrefix(rule[i:], "//") {
-			return rest()
-		}
-		if c == '`' || c == '"' {
-			end := literalEnd(rule, i)
-			if end < 0 {
-				return rest()
-			}
-			literal := rule[i+1 : end]
-			if c == '"' {
-				unquoted, err := strconv.Unquote(rule[i : end+1])
-				if err != nil {
-					return rest()
-				}
-				literal = unquoted
-			}
-			out := s.matchLiteral(matcher, arg, literal)
-			if c == '"' {
-				b.WriteString(strconv.Quote(out))
-			} else {
-				b.WriteString("`" + out + "`")
-			}
-			i = end + 1
-			continue
-		}
-		if valueMatchers[matcher] && !strings.ContainsRune(" \t\r\n,)", rune(c)) {
-			end := matcherEnd(rule, i)
-			if end < 0 {
-				return rest()
-			}
-			b.WriteString(redactedValue + ")")
-			matcher = ""
-			i = end + 1
-			continue
-		}
-		// A rune literal outside a value matcher is copied, so a quote in it starts no literal.
-		if c == '\'' {
-			end := literalEnd(rule, i)
-			if end < 0 {
-				return rest()
-			}
-			b.WriteString(rule[i : end+1])
-			i = end + 1
-			continue
-		}
-		switch c {
-		case '(':
-			before := strings.TrimRight(b.String(), " \t\r\n")
-			start := len(before)
-			for start > 0 && isIdentByte(before[start-1]) {
-				start--
-			}
-			matcher, arg = strings.ToLower(before[start:]), 0
-		case ',':
-			arg++
-		case ')':
-			matcher = ""
-		}
-		b.WriteByte(c)
-		i++
-	}
-	return b.String()
-}
-
-// literalEnd is the index of the quote that closes the literal opening at start, or -1. A
-// backtick literal has no escapes; a double- or single-quoted one has backslash escapes.
-func literalEnd(rule string, start int) int {
-	quote := rule[start]
-	for i := start + 1; i < len(rule); i++ {
-		switch {
-		case rule[i] == quote:
-			return i
-		case rule[i] == '\\' && quote != '`':
-			i++
-		}
-	}
-	return -1
-}
-
-// matcherEnd is the index of the ")" that closes the matcher whose arguments rule[from:] is in,
-// skipping nested parentheses and literals, or -1 when it does not close or holds a comment.
-func matcherEnd(rule string, from int) int {
-	depth := 0
-	for i := from; i < len(rule); i++ {
-		switch c := rule[i]; {
-		case strings.HasPrefix(rule[i:], "/*") || strings.HasPrefix(rule[i:], "//"):
-			return -1
-		case c == '`' || c == '"' || c == '\'':
-			if i = literalEnd(rule, i); i < 0 {
-				return -1
-			}
-		case c == '(':
-			depth++
-		case c == ')':
-			if depth == 0 {
-				return i
-			}
-			depth--
-		}
-	}
-	return -1
-}
-
-func isIdentByte(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-}
-
-// matchLiteral hides every argument after the first of a value matcher, and the value of the
-// key=value argument of Traefik v2's Query; other literals are redacted.
-func (s *Service) matchLiteral(matcher string, arg int, literal string) string {
-	if valueMatchers[matcher] && arg > 0 {
-		return redactedValue
-	}
-	if matcher == "query" {
-		if key, _, ok := strings.Cut(literal, "="); ok {
-			return key + "=" + redactedValue
-		}
-	}
-	return s.redactor.Redact(literal)
 }
 
 // policyRule describes one ingress or egress rule; no peers means all, no ports all ports.

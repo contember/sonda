@@ -60,7 +60,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Workloads capability | A new capability `workloads` | Serve pods under `logs` or `metrics` | Pod state, rollouts and events are a separate kind of data; a grant should name it. |
 | ECS workloads | The running tasks of one ECS service under `workloads`, in the same response shape: tasks as pods, deployments as rollouts, service events as events | A capability of its own; a binding of a whole cluster | The question is the same (what runs now, did a rollout fail), so a grant should not depend on the platform. A service is the unit ECS deploys, and naming it keeps the scope as narrow as Kubernetes labels. |
 | Kubernetes objects | `GET …/workloads/objects` under `workloads`: namespace lists related to the service. Controllers whose pod template carries every scope label, and the Services, Ingress rules, Traefik IngressRoutes and Middlewares, NetworkPolicies, PodDisruptionBudgets and autoscalers that select those pods or route to or scale them, ConfigMap keys they reference, and the Argo CD Applications that manage the controllers | Lists by the scope's label selector only; a capability per kind | Services, policies and budgets select pods without carrying their labels, and charts label each kind differently. "What runs this service and how is it configured" is one question, so one grant. |
-| Variable and ConfigMap values | Never returned. Kubernetes env values, exec probe commands, ConfigMap data, Traefik Middleware settings and Argo CD Helm values and parameters (all of `spec.source` but the repository, path, chart, target revision and ref) are not decoded at all; ECS task definitions are cut to names in the connector | Redaction | RBAC and IAM cannot exclude them from the objects Sonda reads, and redaction is not complete. |
+| Variable and ConfigMap values | Never returned. Kubernetes env values, exec probe commands, ConfigMap data, Traefik IngressRoute match rules and Middleware settings, and Argo CD Helm values and parameters (all of `spec.source` but the repository, path, chart, target revision and ref) are not decoded at all; ECS task definitions are cut to names in the connector | Redaction | RBAC and IAM cannot exclude them from the objects Sonda reads, and redaction is not complete. |
 | Cluster nodes | A service bound with `nodes: true` stands for a cluster's nodes; `workloads` returns the nodes, their usage and their events | Nodes in every service's workloads | Nodes are shared by all services; a service of its own lets a grant name them per project. |
 | Images capability | A new capability `images`: the images of the service's ECR repositories with the registry's own scan, read with `DescribeImages` and `DescribeImageScanFindings`, and the manifest of an index with `BatchGetImage` | Pulling and scanning images in Sonda; listing every repository of an account | Sonda stays read-only and stateless and never downloads a layer. Repositories are bound per service like log groups, so a grant cannot reach an image the service does not own. |
 | Resources capability | A new capability `resources`: the configuration state of the managed resources a service names (RDS and Aurora, ElastiCache, ACM certificates, Lambda functions, EKS clusters) from describe calls: versions, upgrades, support dates, pending maintenance, backups, expiry | A capability per resource kind; listing every resource of an account; reading it from Terraform state | One question (what needs upgrading, renewing or attention) across kinds, so one grant. Resources are bound per service by exact identifier like log groups, so a grant cannot reach a database the service does not own. Terraform state holds secrets and lags reality. |
@@ -571,24 +571,20 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     hosts of those rules;
   - when the cluster has Traefik's CRDs (`traefik.io/v1alpha1`), of each IngressRoute only the
     routes with a backend of kind `Service` (or no kind) in the namespace that is one of those
-    Services, and of each route only those backends: its match rule, priority, middleware
-    references, the IngressRoute's entry points and the names of its TLS secret and
-    certificate resolver. In the match rule every argument after the first of the header and
-    query matchers (`Header`, `HeaderRegexp`, `Query`, `QueryRegexp`, v2 `Headers`,
-    `HeadersRegexp`) and the value of v2's ``Query(`key=value`)`` are replaced by `[REDACTED]`,
-    as they can be shared secrets; an argument that is not a string literal hides the rest of its
-    matcher, and a comment or an unterminated literal the rest of the rule. Other literals are
-    redacted.
-    The Middlewares of the namespace that those routes, or the kept Ingresses through the
+    Services, and of each route only those backends: its index in `spec.routes`, priority,
+    middleware references, the IngressRoute's entry points and the names of its TLS secret and
+    certificate resolver. Match rules are not decoded or returned: header and query matchers
+    can compare requests with shared secrets, and no redaction of the rule language is
+    complete. The Middlewares of the namespace that those routes, or the kept Ingresses through the
     `traefik.ingress.kubernetes.io/router.middlewares` annotation, reference are listed with
     their types only (the keys of `spec`, e.g. `headers`, `ipAllowList`); their settings and
     annotations, which can hold header values, IP ranges and Secret references, are not
     decoded. References resolve as in Traefik: `<namespace>-<name>@kubernetescrd` names a CRD
     Middleware and is matched by the bound namespace's prefix (a hyphenated namespace makes it
     ambiguous, as in Traefik), other providers are left out, and a route's unqualified
-    reference is in its `namespace` or the route's. A `chain` Middleware is listed, the Middlewares it chains are not followed. Each
-    of the two lists is optional on its own: a 404, 403 or 503 leaves it empty instead of
-    failing the request;
+    reference is in its `namespace` or the route's. A `chain` Middleware is listed, the
+    Middlewares it chains are not followed. Each of the two lists is optional on its own: a
+    404, 403 or 503 leaves it empty instead of failing the request;
   - NetworkPolicies and PodDisruptionBudgets whose selector matches those pods (an empty pod
     selector matches all pods, so a namespace-wide policy is shown);
   - autoscalers whose target is one of the controllers;

@@ -2,11 +2,11 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -137,8 +137,13 @@ func TestObjectsListsTraefikRoutes(t *testing.T) {
 		len(resp.Data.Middlewares) != 1 || fmt.Sprint(resp.Data.Middlewares[0].Types) != "[headers]" {
 		t.Errorf("data = %+v", resp.Data)
 	}
-	if !slices.Contains(resp.Meta.Untrusted, "data.ingressRoutes[].routes[].match") {
-		t.Errorf("untrusted = %v", resp.Meta.Untrusted)
+	// Match rules can compare headers and query parameters with secrets; they are not returned.
+	out, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "api.example.com") || strings.Contains(string(out), "match") {
+		t.Errorf("response has the match rule: %s", out)
 	}
 }
 

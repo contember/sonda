@@ -16,7 +16,7 @@ var objectsUntrusted = []string{
 	"data.controllers[].containers[].env[]", "data.controllers[].containers[].secretEnv[]",
 	"data.controllers[].containers[].probes", "data.ingresses[].rules[]",
 	// Of an IngressRoute, the strings Kubernetes does not validate as object names.
-	"data.ingressRoutes[].entryPoints[]", "data.ingressRoutes[].routes[].match",
+	"data.ingressRoutes[].entryPoints[]",
 	"data.ingressRoutes[].routes[].services[].port", "data.ingressRoutes[].routes[].middlewares[]",
 	"data.ingressRoutes[].tls",
 	"data.taskDefinitions[].containers[].env[]", "data.taskDefinitions[].containers[].secretEnv[]",

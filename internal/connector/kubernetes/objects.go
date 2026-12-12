@@ -423,8 +423,9 @@ func (n objectName) meta() ObjectMeta {
 	return ObjectMeta{Name: n.Name, Namespace: n.Namespace}
 }
 
-// IngressRoute is a Traefik IngressRoute (traefik.io/v1alpha1). Of its TLS settings only the
-// names of the certificate's sources are decoded.
+// IngressRoute is a Traefik IngressRoute (traefik.io/v1alpha1). Route match rules are not
+// decoded, as they can compare headers and query parameters with secrets; of the TLS settings
+// only the names of the certificate's sources are.
 type IngressRoute struct {
 	Metadata objectName `json:"metadata"`
 	Spec     struct {
@@ -438,8 +439,7 @@ type IngressRoute struct {
 }
 
 type IngressRouteRoute struct {
-	Match    string `json:"match"`
-	Priority int    `json:"priority"`
+	Priority int `json:"priority"`
 	Services []struct {
 		Name      string    `json:"name"`
 		Namespace string    `json:"namespace"`

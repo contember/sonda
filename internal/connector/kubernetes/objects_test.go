@@ -186,6 +186,18 @@ func TestTraefikListsAreCheckedAndKeepMiddlewareTypesOnly(t *testing.T) {
 	}
 
 	f = &fakeAPI{pages: map[string][]string{"/apis/traefik.io/v1alpha1/namespaces/engine/ingressroutes": {
+		`{"items":[{"metadata":{"name":"web","namespace":"engine"},"spec":{"routes":[{"match":"Header(` + "`X-Key`, `match-s3cr3t`" + `)","services":[{"name":"web"}]}]}}]}`,
+	}}}
+	client, scope = setup(t, f)
+	routes, _, err := client.IngressRoutes(context.Background(), scope)
+	if err != nil || len(routes) != 1 || len(routes[0].Spec.Routes) != 1 {
+		t.Fatalf("routes = %+v, err = %v", routes, err)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", routes), "s3cr3t") {
+		t.Errorf("the match rule was decoded: %+v", routes)
+	}
+
+	f = &fakeAPI{pages: map[string][]string{"/apis/traefik.io/v1alpha1/namespaces/engine/ingressroutes": {
 		`{"items":[{"metadata":{"name":"web","namespace":"other"}}]}`,
 	}}}
 	client, scope = setup(t, f)

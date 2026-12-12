@@ -729,7 +729,8 @@ type Ingress struct {
 }
 
 // IngressRoute is a Traefik IngressRoute that keeps only the routes to the service's Services,
-// and of each route only those Services.
+// and of each route only those Services. Match rules are not returned: they can compare headers
+// and query parameters with secrets.
 type IngressRoute struct {
 	Name        string      `json:"name"`
 	EntryPoints []string    `json:"entryPoints,omitempty"`
@@ -737,8 +738,9 @@ type IngressRoute struct {
 	TLS         *IngressTLS `json:"tls,omitempty"`
 }
 
+// Route is a route of an IngressRoute; Index is its position in spec.routes.
 type Route struct {
-	Match       string          `json:"match"`
+	Index       int             `json:"index"`
 	Priority    int             `json:"priority,omitempty"`
 	Services    []RouteService  `json:"services"`
 	Middlewares []MiddlewareRef `json:"middlewares,omitempty"`

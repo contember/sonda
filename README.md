@@ -101,7 +101,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda metrics list/query <svc>`, `sonda signal <svc> <name>` | Metrics |
 | `sonda traces search/query <svc>`, `sonda trace <svc> <id>` | Traces |
 | `sonda workloads <svc>` | Kubernetes pods or ECS tasks with their image digests, rollouts and events; a cluster's nodes |
-| `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, Traefik IngressRoutes and Middleware types, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
+| `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, Traefik IngressRoutes (without match rules, which can carry header or query values) and Middleware types, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings |
 | `sonda audit findings\|events\|trails <svc>` | An AWS account's GuardDuty findings, CloudTrail events (read-only ones only with `--read-only`) and trails |
 | `sonda costs <svc> [--by service,usage_type] [--monthly]` | An AWS account's costs per day or month with its budgets (cached for an hour, capped per day) |

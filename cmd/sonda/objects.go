@@ -21,8 +21,9 @@ func (a *app) objectsCmd() *cobra.Command {
 		Short: "Show the configuration of the objects that run the service",
 		Long: "Show the configuration of the objects that run the service. On Kubernetes: its Deployments,\n" +
 			"StatefulSets, DaemonSets, Jobs and CronJobs, and the Services, Ingress rules, Traefik IngressRoutes\n" +
-			"and Middlewares (types only), network policies, disruption budgets, autoscalers, ConfigMap keys\n" +
-			"and Argo CD Applications that relate to them.\n" +
+			"(routes by index; match rules are not returned, as they can carry header or query values) and\n" +
+			"Middlewares (types only), network policies, disruption budgets, autoscalers, ConfigMap keys and\n" +
+			"Argo CD Applications that relate to them.\n" +
 			"On ECS: the service and the task definitions of its deployments.\n" +
 			"Environment variables are listed by name; values are never returned. There is no range.",
 		Args: cobra.ExactArgs(1),
@@ -96,8 +97,7 @@ func renderObjects(w io.Writer, resp api.Response[api.WorkloadObjects]) {
 						middlewares = append(middlewares, m.Name)
 					}
 				}
-				// A rule can span lines in the manifest.
-				line := strings.Join(strings.Fields(r.Match), " ") + " → " + strings.Join(services, ", ")
+				line := fmt.Sprintf("route #%d → %s", r.Index, strings.Join(services, ", "))
 				if r.Priority != 0 {
 					line += fmt.Sprintf("  priority=%d", r.Priority)
 				}
