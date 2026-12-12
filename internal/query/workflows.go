@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -113,30 +114,37 @@ func (s *Service) WorkflowInstances(ctx context.Context, identity *authz.Identit
 	for i, in := range instances {
 		resp.Data[i] = api.WorkflowInstance{ID: in.ID, Status: in.Status, Created: in.CreatedOn, Started: in.StartedOn, Ended: in.EndedOn, Trigger: in.Trigger, Version: in.VersionID}
 	}
-	if err := s.instanceErrors(ctx, scope, client, owned, resp.Data); err != nil {
+	unread, err := s.instanceErrors(ctx, scope, client, owned, resp.Data)
+	if err != nil {
 		return resp, err
 	}
 	resp.Meta = metaFor(scope.Target, r)
 	resp.Meta.Sources = []api.SourceRef{{Kind: string(scope.Source().Type), Query: query}}
-	resp.Meta.Truncated = more
+	resp.Meta.Truncated = more || unread
 	resp.Meta.Untrusted = workflowInstancesUntrusted
 	return resp, nil
 }
 
 // instanceErrors reads the error of the first maxWorkflowErrorReads errored instances; the
-// listing does not carry it. A failed read leaves that error out; only a cancelled or timed
-// out request fails the listing.
-func (s *Service) instanceErrors(ctx context.Context, scope authz.CloudflareScope, client *cloudflare.Client, workflow cloudflare.OwnedWorkflow, instances []api.WorkflowInstance) error {
+// listing does not carry it. unread reports an errored instance whose error was left out:
+// past the cap, or its read failed. Only a cancelled or timed out request fails the listing.
+func (s *Service) instanceErrors(ctx context.Context, scope authz.CloudflareScope, client *cloudflare.Client, workflow cloudflare.OwnedWorkflow, instances []api.WorkflowInstance) (unread bool, err error) {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(workflowErrorReaders)
+	var failed atomic.Bool
 	reads := 0
 	for i := range instances {
-		if instances[i].Status != "errored" || reads == maxWorkflowErrorReads {
+		if instances[i].Status != "errored" {
+			continue
+		}
+		if reads == maxWorkflowErrorReads {
+			unread = true
 			continue
 		}
 		reads++
 		id, err := policy.ParseWorkflowInstanceID(instances[i].ID)
 		if err != nil {
+			unread = true
 			continue // an ID Sonda would refuse from an agent is not read either
 		}
 		recordQuery(ctx, scope.Target, "workflow "+workflow.Name().String()+" instance "+id.String()+" simple")
@@ -146,13 +154,17 @@ func (s *Service) instanceErrors(ctx context.Context, scope authz.CloudflareScop
 				return ctx.Err()
 			}
 			if err != nil {
+				failed.Store(true)
 				return nil
 			}
 			instances[i].Error = s.workflowError(detail.Error)
 			return nil
 		})
 	}
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return false, err
+	}
+	return unread || failed.Load(), nil
 }
 
 // WorkflowInstance reads one instance of one of the service's workflows with its steps.
@@ -245,7 +257,7 @@ func (s *Service) instanceDetail(name policy.WorkflowName, id policy.WorkflowIns
 			stepName = "terminated by " + step.Trigger
 		}
 		// A step name can be built from application data at run time.
-		stepName, _ = cutBytes(s.redactor.Redact(stepName), maxWorkflowStepName)
+		stepName, nameCut := cutBytes(s.redactor.Redact(stepName), maxWorkflowStepName)
 		shaped := api.WorkflowStep{Name: stepName, Type: step.Type, Status: stepStatus(step), Start: step.Start, End: step.End, Attempts: len(step.Attempts)}
 		if step.Start != nil && step.End != nil {
 			ms := step.End.Sub(*step.Start).Milliseconds()
@@ -253,7 +265,7 @@ func (s *Service) instanceDetail(name policy.WorkflowName, id policy.WorkflowIns
 		}
 		shaped.Error = s.workflowError(stepError(step))
 		shaped.Output, shaped.OutputCut = s.workflowValue(step.Output, limit)
-		truncated = truncated || shaped.OutputCut
+		truncated = truncated || nameCut || shaped.OutputCut
 		out.Steps = append(out.Steps, shaped)
 	}
 	return out, truncated

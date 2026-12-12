@@ -158,8 +158,8 @@ func TestWorkflowInstancesWithErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Data) != 2 || resp.Data[0].ID != "run-2" || resp.Data[0].Error != nil || resp.Data[1].Error == nil {
-		t.Fatalf("instances = %+v", resp.Data)
+	if len(resp.Data) != 2 || resp.Data[0].ID != "run-2" || resp.Data[0].Error != nil || resp.Data[1].Error == nil || resp.Meta.Truncated {
+		t.Fatalf("instances = %+v, truncated %v", resp.Data, resp.Meta.Truncated)
 	}
 	if msg := resp.Data[1].Error.Message; !strings.HasPrefix(msg, "push failed: token=") || strings.Contains(msg, "ghp_secretvalue") {
 		t.Errorf("error message = %q", msg)
@@ -245,6 +245,10 @@ func TestWorkflowInstanceStepsRedactedCutAndUntrusted(t *testing.T) {
 	if out := resp.Data.Steps[0].Output; resp.Data.Steps[0].OutputCut || !strings.Contains(out, `"sha":"abc"`) || strings.Contains(out, "xyz") {
 		t.Errorf("output = %s", out)
 	}
+	// Only the push step's name is cut here, and that alone marks the response truncated.
+	if !resp.Meta.Truncated {
+		t.Error("a cut step name is not marked truncated")
+	}
 }
 
 func TestWorkflowInstanceShrinksValuesToFit(t *testing.T) {
@@ -291,8 +295,8 @@ func TestWorkflowInstancesSurviveAFailedErrorRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Data) != 2 || resp.Data[1].ID != "run-1" || resp.Data[1].Error != nil {
-		t.Errorf("instances = %+v", resp.Data)
+	if len(resp.Data) != 2 || resp.Data[1].ID != "run-1" || resp.Data[1].Error != nil || !resp.Meta.Truncated {
+		t.Errorf("instances = %+v, truncated %v", resp.Data, resp.Meta.Truncated)
 	}
 }
 
