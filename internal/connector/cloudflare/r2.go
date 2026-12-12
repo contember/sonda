@@ -28,9 +28,10 @@ const (
 	MaxR2ObjectBytes = 8 << 20
 	// MaxR2Objects bounds the objects one listing returns, ten list calls.
 	MaxR2Objects = 10_000
-	// maxR2ListPages bounds the list calls of one listing, whatever their keys; R2 returns up
-	// to 1000 keys a page.
+	// maxR2ListPages bounds the list calls of one listing, whatever their keys.
 	maxR2ListPages = 20
+	// r2ListPageKeys is the page size asked for, R2's maximum.
+	r2ListPageKeys = 1000
 )
 
 // r2API is the part of the S3 client the R2 reads use.
@@ -68,7 +69,7 @@ func (c *Client) R2Objects(ctx context.Context, scope authz.R2LogScope, prefix s
 	if !strings.HasPrefix(prefix, scope.Prefix()) {
 		return nil, fmt.Errorf("source %s: prefix %q is outside the bound prefix %q", c.source.Name, prefix, scope.Prefix())
 	}
-	input := &s3.ListObjectsV2Input{Bucket: sdkaws.String(scope.Bucket()), Prefix: sdkaws.String(prefix)}
+	input := &s3.ListObjectsV2Input{Bucket: sdkaws.String(scope.Bucket()), Prefix: sdkaws.String(prefix), MaxKeys: sdkaws.Int32(r2ListPageKeys)}
 	var objects []R2Object
 	for page := 1; ; page++ {
 		if page > maxR2ListPages {
@@ -130,8 +131,8 @@ type R2Content struct {
 }
 
 // R2Read reads at most limit bytes, and never more than MaxR2ObjectBytes, of an object under
-// the scope's prefix: all of it, or its last bytes from the first whole line on. An object
-// deleted or shrunk since it was listed is not_found.
+// the scope's prefix: all of it, or its last bytes from the first whole line on (nothing when
+// they hold no newline). An object deleted or shrunk since it was listed is not_found.
 func (c *Client) R2Read(ctx context.Context, scope authz.R2LogScope, object R2Object, limit int64) (R2Content, error) {
 	if err := c.r2Ready(scope); err != nil {
 		return R2Content{}, err
@@ -168,9 +169,14 @@ func (c *Client) R2Read(ctx context.Context, scope authz.R2LogScope, object R2Ob
 	content.Read = int64(len(data))
 	// The object grew after it was listed when more bytes were sent than read.
 	content.EndCut = out.ContentLength != nil && *out.ContentLength > content.Read
-	// Drop the partial lines at a cut; a read inside one long line keeps it.
-	if i := bytes.IndexByte(data, '\n'); content.StartCut && i >= 0 {
-		data = data[i+1:]
+	// Drop the partial lines at a cut. A read that starts inside a line and holds no newline is
+	// dropped whole: without the start of its line, redaction cannot see a secret's key.
+	if content.StartCut {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+		} else {
+			data = nil
+		}
 	}
 	if i := bytes.LastIndexByte(data, '\n'); content.EndCut && i >= 0 {
 		data = data[:i+1]

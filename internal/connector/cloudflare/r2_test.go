@@ -292,6 +292,24 @@ func TestR2ReadStaysWithinTheLimit(t *testing.T) {
 	}
 }
 
+func TestR2ReadDropsARangeInsideOneLine(t *testing.T) {
+	// The range starts after the key, so the value alone would pass redaction.
+	f := &fakeR2{objects: map[string]string{"runs/a": "first line\nerror: password=hunter2-still-being-written"}}
+	client, scope := r2Setup(t, f)
+	ctx := context.Background()
+	object, err := client.R2Stat(ctx, scope, "runs/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := client.R2Read(ctx, scope, object, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !content.StartCut || content.Read != 24 || len(content.Data) != 0 {
+		t.Errorf("read = %+v (%q)", content, content.Data)
+	}
+}
+
 func TestR2ReadOfAnObjectChangedAfterListing(t *testing.T) {
 	f := &fakeR2{objects: map[string]string{"runs/small": "one\n", "runs/big": "0123456789\nabcdefghij\n"}}
 	client, scope := r2Setup(t, f)

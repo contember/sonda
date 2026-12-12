@@ -352,7 +352,8 @@ func TestR2SearchSkipsObjectsGoneSinceTheListing(t *testing.T) {
 	if !slices.Equal(fake.gets, []string{"runs/r2/logs.ndjson", "runs/r1/logs.ndjson", "runs/r1/status.json"}) {
 		t.Errorf("gets = %q", fake.gets)
 	}
-	if !result.totalLowerBound || len(result.streams) != 1 || result.streams[0].Labels["key"] != "r1/status.json" {
+	// The last 20 bytes of status.json start inside its only line, so they return nothing.
+	if !result.totalLowerBound || len(result.streams) != 0 {
 		t.Errorf("lower bound %v, streams %+v", result.totalLowerBound, result.streams)
 	}
 }
