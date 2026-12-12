@@ -819,7 +819,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - A listing (default the last 24 hours, 20 instances, at most 100, optional `status`) is sorted
   newest first and reads the error of up to 20 errored instances, 4 at a time, because the
   listing does not carry it. A failed error read leaves that error out; only a cancelled or
-  timed-out request fails the listing. `truncated` says more instances matched.
+  timed-out request fails the listing. `truncated` says more instances matched, or an errored
+  instance's error was left out (past the 20 reads, or its read failed).
 - An instance returns its status, trigger, version, times, error, params, output and up to
   200 steps with name, type, a derived status, start, end, duration, attempts and the error
   of the last failed attempt. Params and outputs are application data: rendered as text,
@@ -827,7 +828,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   response budget) with `paramsCut`, `outputCut` and `truncated`, and marked untrusted with
   instance IDs, step names and errors. If the instance still exceeds the budget, outputs are
   left out (empty with `outputCut`), then steps from the end; `stepCount` keeps the full count.
-  Step names are redacted and cut to 200 bytes, errors to 500 bytes.
+  Step names are redacted and cut to 200 bytes (`truncated`), errors to 500 bytes.
 - An unknown workflow or instance is `not_found`; other upstream failures map as for the
   other Cloudflare calls.
 

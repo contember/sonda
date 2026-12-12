@@ -167,6 +167,12 @@ func TestR2ObjectsListsUnderThePrefix(t *testing.T) {
 	if len(f.requests) != 2 {
 		t.Errorf("list requests = %q, want two pages", f.requests)
 	}
+	// The page bound counts R2's largest pages, so every page asks for them.
+	for _, req := range f.requests {
+		if !strings.Contains(req, "max-keys=1000") {
+			t.Errorf("list request without max-keys=1000: %s", req)
+		}
+	}
 }
 
 func TestR2ObjectsSkipsDotSegments(t *testing.T) {

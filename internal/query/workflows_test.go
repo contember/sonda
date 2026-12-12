@@ -30,6 +30,8 @@ type fakeWorkflowAPI struct {
 	requests []string
 	// moved makes deploy a workflow of another script.
 	moved bool
+	// errored lists that many errored instances of deploy instead of run-1 and run-2.
+	errored int
 }
 
 func (f *fakeWorkflowAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +45,20 @@ func (f *fakeWorkflowAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deployScript := "deploy-runner"
 	if f.moved {
 		deployScript = "site-worker"
+	}
+	if f.errored > 0 {
+		if path == "/deploy/instances" {
+			runs := make([]string, f.errored)
+			for i := range runs {
+				runs[i] = fmt.Sprintf(`{"id":"run-e%d","status":"errored","created_on":"2026-12-05T20:%02d:00Z","trigger_source":"api","version_id":"v1"}`, i, i)
+			}
+			write("[" + strings.Join(runs, ",") + "]")
+			return
+		}
+		if strings.HasPrefix(path, "/deploy/instances/run-e") {
+			write(f.detail)
+			return
+		}
 	}
 	switch path {
 	case "":
@@ -297,6 +313,24 @@ func TestWorkflowInstancesSurviveAFailedErrorRead(t *testing.T) {
 	}
 	if len(resp.Data) != 2 || resp.Data[1].ID != "run-1" || resp.Data[1].Error != nil || !resp.Meta.Truncated {
 		t.Errorf("instances = %+v, truncated %v", resp.Data, resp.Meta.Truncated)
+	}
+}
+
+func TestWorkflowInstancesPastTheErrorReadsAreTruncated(t *testing.T) {
+	fake := &fakeWorkflowAPI{detail: workflowDetail(`null`), errored: maxWorkflowErrorReads + 1}
+	s, identity := workflowService(t, fake)
+	resp, err := s.WorkflowInstances(context.Background(), identity, "deploy-runner", "deploy", api.WorkflowInstancesRequest{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withError := 0
+	for _, in := range resp.Data {
+		if in.Error != nil {
+			withError++
+		}
+	}
+	if len(resp.Data) != maxWorkflowErrorReads+1 || withError != maxWorkflowErrorReads || !resp.Meta.Truncated {
+		t.Errorf("%d instances, %d with an error, truncated %v", len(resp.Data), withError, resp.Meta.Truncated)
 	}
 }
 
