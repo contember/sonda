@@ -256,7 +256,8 @@ projects:
 
   # Logs written to R2, one object per run, read through the source's r2 block. The prefix
   # is required and ends with "/"; Sonda reads only keys under it. A logs grant opens the
-  # whole prefix, so a service whose runs must stay apart gets a project of its own.
+  # whole prefix, so a service whose runs must stay apart gets a project of its own; a grant
+  # with "*" as the project still opens it.
   # run-logs:
   #   services:
   #     example-run-logs:

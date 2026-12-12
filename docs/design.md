@@ -24,7 +24,7 @@ authorization, and returns compact, evidence-carrying responses.
 | TraceQL scoping | Own lexer `internal/traceql` | Tempo's parser | Tempo is AGPL-licensed, like Loki. Sonda is MIT. Same approach as `internal/logql`. |
 | Load balancer access logs | A `logs` backend of the aws source that reads an Application Load Balancer's log files from S3 itself, with a JSON query of three fixed views (requests, minutes, connections) | Athena over the bucket; a capability of its own | Athena needs a table, a results bucket and per-query billing, and its SQL can name any table. The files are small and named by load balancer and interval, so the scope is a key prefix. The data is log lines like the other `logs` backends, so the `logs` grant fits. |
 | R2 object logs | A `logs` backend of the cloudflare source that lists and reads the objects under one bound key prefix through R2's S3-compatible API (`ListObjectsV2`, `GetObject`), with an `r2` block of S3 credentials on the source and a JSON query of `{key}` or `{prefix}` | A source type of its own; a capability of its own; Logpush into Workers Observability | A service that writes one log object per run (a build, a deploy) is read like the other `logs` backends, and its grant fits. The account and the bucket's Worker bindings belong to the cloudflare source, so the credentials do too; R2 needs S3 keys besides the API token. The scope is a key prefix, like load balancer access logs. |
-| R2 objects larger than the cap | Read the last 8 MiB through a `Range` request, drop the partial first line, and say so (`cut` label, `truncated`) | Refuse the object; read its start | A failed run explains itself at its end. Refusing would hide exactly the long runs that failed. |
+| R2 objects larger than the cap | Read the last 8 MiB (or what is left of a search's byte budget) through a `Range` request, drop the partial first line, and say so (`cut` label, `truncated`) | Refuse the object; read its start | A failed run explains itself at its end. Refusing would hide exactly the long runs that failed. |
 | Logs Insights scoping | Own lexer `internal/insights` and an allowlist of commands | Rely on the `logGroupIdentifiers` API parameter alone | The query text can read other log groups itself (`SOURCE`, `join`, `appendcols`). AWS does not document which wins. |
 | CloudWatch metrics | Only `MetricStat`, from JSON `{metric, stat, dimensions}` | `Expression`, `SEARCH`, Metrics Insights | They cannot be scoped (section 6). |
 | Several values of a CloudWatch dimension | A binding dimension may list values; a query reads one `MetricStat` per combination, at most 20 | A service per instance; binding a cluster and resolving its instances | Aurora publishes some metrics (`DBLoad`) only per instance, and an instance-level view is the point. A list stays an exact allow list, like log groups; resolving members at query time would widen the scope when the cluster gains an instance. |
@@ -72,7 +72,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Loki ruler | Optional `loki_source` on the alerts binding: the alerts and rules of that Loki ruler are read too, with the same selector, and merged after the alerts source's | A second alerts binding per environment; a loki source as the alerts `source` | A service often has metric alerts in Prometheus or Grafana and log alerts in Loki; one binding per capability keeps one selector and one grant. A ruler that fails fails the request, so a partial answer does not pass for all of the service's alerts. |
 | Rules command | `sonda rules <svc>`, a command of its own | `sonda alerts <svc> --rules` | The answer has another shape (rule definitions, not instances), and a flag that changes the response type would make `alerts` output ambiguous to parse. |
 | Workflows capability | A new capability `workflows`: the Cloudflare Workflows of the service's Worker script, their instances and one instance with its steps | Serve instances under `logs` or `traces` | An instance is a run with a status, steps and application values (params, outputs), not log lines or spans, and its outputs can be more sensitive than logs; a grant should name it. |
-| Workflows scope | The binding names a Worker script; the service's workflows are the account's Workflows whose `script_name` is that script, checked against a list cached for a minute on each request | A binding per workflow name | One script usually owns several Workflows, and a new one should not need a config change. Cloudflare's instance endpoints take any workflow name of the account, so the check against the list is the scope. |
+| Workflows scope | The binding names a Worker script; the service's workflows are the account's Workflows whose `script_name` is that script, checked against the list read anew for every request | A binding per workflow name; a cached list | One script usually owns several Workflows, and a new one should not need a config change. Cloudflare's instance endpoints take any workflow name of the account, so the check against the list is the scope; a cached list would let a workflow moved to another script stay readable until it expires. |
 | Access unit | A project owns services; grants are `(project, environment, capability)` | Grants per service; named sets of service grants; a project with several bindings per capability instead of services | A product spans several platforms, and its agents need all of them. Grants per service must be repeated for every new service. A project with several bindings per capability would lose the one dialect per capability that native queries and signals rely on. |
 | Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
@@ -782,16 +782,21 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   only sent and checked where R2 requires them.
 - Every key Sonda lists or reads starts with the binding's prefix: a listing that returns a key
   outside the requested prefix fails with `internal`, and keys with a `.` or `..` segment are
-  skipped. A listing holds at most 10,000 objects (`limit_exceeded`).
+  skipped. A listing holds at most 10,000 objects and reads at most 20 pages, whatever keys they
+  hold (`limit_exceeded`).
 - An object of more than 8 MiB is read from its end (`Range: bytes=<size−8MiB>-`); the partial
-  first line is dropped and every line of the object carries `cut: read the last 8 MiB`.
+  first line is dropped and every line of the object carries `cut: read the last 8 MiB`. An
+  object that grew past the cap after it was listed (its `Content-Length` exceeds what was
+  read) is cut at the cap: the partial last line is dropped and the label says the object grew.
 - A line is NDJSON `{"ts": <unix ms>, "stream": "<name>", "text": "…"}` or plain text. A
   plain line takes the object's `LastModified` as its time. Lines carry the label `key`
   (relative to the prefix) and, for NDJSON, `stream`.
 - `logs search` reads the objects modified in the range, newest first, until it has the line
-  limit, 50 objects or 64 MiB, and keeps lines in the range. `contains` matches the line;
-  `where` takes `key` and `stream`; `pipeline` is refused. The total counts the matches in the
-  objects read: a lower bound when the search stopped early or cut an object.
+  limit, 50 objects or 64 MiB received, and keeps lines in the range. The last object read gets
+  only what is left of the 64 MiB, from its end. An object deleted or shrunk since the listing
+  (`NoSuchKey`, `InvalidRange`) is skipped. `contains` matches the line; `where` takes `key`
+  and `stream`; `pipeline` is refused. The total counts the matches in the objects read: a lower
+  bound when the search stopped early, cut an object or skipped one.
 - `logs query` (dialect `r2-object`) takes `{"key": "<relative key>"}` (one object,
   regardless of the range, the newest lines up to the limit) or `{"prefix": "<relative
   prefix>"}` (the objects under it modified in the range, newest first, as JSON lines with key,
@@ -806,19 +811,23 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   `per_page`; cursor-paged, at most 5 pages) and `…/workflows/{name}/instances/{id}`
   (`simple=true` for the errors of a listing).
 - The workflow name is checked for its form (letters, digits, `_` and `-`, at most 64) and
-  must be a workflow of the bound script, from a list cached for a minute; otherwise
-  `not_found`, before any instance call. `sonda workflows` without a workflow reads the list
-  fresh. The instance ID must be printable ASCII without `/`, `\`, `?`, `#`, `%` or space and
-  is path-escaped.
+  must be a workflow of the bound script by the account's list, read anew for every request;
+  otherwise `not_found`, before any instance call. The connector's instance calls take only a
+  workflow that passed this check (`cloudflare.OwnedWorkflow`). A page shorter than 100 ends the
+  list; `total_pages` ends it only when Cloudflare sends it. The instance ID must be printable
+  ASCII without `/`, `\`, `?`, `#`, `%` or space and is path-escaped.
 - A listing (default the last 24 hours, 20 instances, at most 100, optional `status`) is sorted
   newest first and reads the error of up to 20 errored instances, 4 at a time, because the
-  listing does not carry it. `truncated` says more instances matched.
+  listing does not carry it. A failed error read leaves that error out; only a cancelled or
+  timed-out request fails the listing. `truncated` says more instances matched.
 - An instance returns its status, trigger, version, times, error, params, output and up to
   200 steps with name, type, a derived status, start, end, duration, attempts and the error
   of the last failed attempt. Params and outputs are application data: rendered as text,
   redacted, cut to 2 KiB each (halved down to 128 bytes while the instance exceeds the
   response budget) with `paramsCut`, `outputCut` and `truncated`, and marked untrusted with
-  step names and errors. Errors are cut to 500 bytes.
+  instance IDs, step names and errors. If the instance still exceeds the budget, outputs are
+  left out (empty with `outputCut`), then steps from the end; `stepCount` keeps the full count.
+  Step names are redacted and cut to 200 bytes, errors to 500 bytes.
 - An unknown workflow or instance is `not_found`; other upstream failures map as for the
   other Cloudflare calls.
 
@@ -1769,8 +1778,9 @@ Rules:
 - **R2 keys.** Create an R2 API token with "Object Read only" for the one bucket. It can read
   every object of the bucket; Sonda's prefix check is the only per-service scope. A `logs`
   grant opens every object under the binding's prefix, so put a service whose run logs other
-  services' identities must not see into a project of its own. Run output often echoes
-  secrets; lines are redacted, which is not a guarantee.
+  services' identities must not see into a project of its own. A wildcard project grant
+  (`* / <env> / logs` or `* / * / *`) still opens it. Run output often echoes secrets; lines are
+  redacted, which is not a guarantee.
 - **Vercel token.** Create the token for the one team in `team_id`, with an expiry. Sonda sends
   only `POST /v1/observability/events`, a read; whether Vercel offers a read-only token scope is
   open (section 14). The token `vercel login` stores expires after hours and does not fit a

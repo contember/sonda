@@ -131,7 +131,8 @@ parts that matter for security:
     writes to R2 (one object per run or build). Needs the `r2` block on the source. `prefix` is
     required, has no leading `/` and ends with `/`; Sonda reads only keys under it. Agents name
     objects relative to the prefix. A `logs` grant opens the whole prefix, so a service whose
-    runs must stay apart from other services' grants goes into a project of its own.
+    runs must stay apart from other services' grants goes into a project of its own. A grant
+    with `*` as the project (e.g. `* / production / logs`) still opens it.
   - Cloudflare `workflows` `script`: the Worker script whose Workflows the service sees.
   - CloudWatch `log_groups`: 1 to 50 exact log group names, no patterns or ARNs. Optional
     `aggregate_fields` makes the binding aggregate-only, for log groups whose events hold end
@@ -419,6 +420,11 @@ while an older Sonda runs (including old replicas during a rolling deploy), dele
 its grants of every kind go with it. The `max_metric_points` override has its own table too,
 `identity_limit_overrides`: an older Sonda applies the server default instead and leaves the row
 in place, and deleting the identity deletes it.
+
+A `workflows` grant is stored with the other project grants, and an older Sonda fails to load an
+identity that holds one, as it did for `alerts`, `images` and `resources`. Before rolling back past
+the version that added `workflows`, delete the `workflows` grants (or the identities that hold
+them).
 
 ## Admin UI
 
