@@ -131,10 +131,13 @@ const (
 	DialectVercelKQL        Dialect = "vercel-kql"
 	DialectContemberGraphQL Dialect = "contember-graphql"
 	DialectALBAccessLog     Dialect = "alb-access-log"
+	// DialectBetterStackSearch is the text Better Stack matches as a substring of an error's
+	// type or message.
+	DialectBetterStackSearch Dialect = "betterstack-search"
 )
 
 // BackendInfo tells the agent which source type serves a capability and which query dialect
-// its native query endpoint accepts. Dialect is empty for errors.
+// its native query endpoint accepts; for errors, the syntax of the search query.
 type BackendInfo struct {
 	Source  string  `json:"source"`
 	Dialect Dialect `json:"dialect,omitempty"`

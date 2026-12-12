@@ -448,7 +448,7 @@ func TestEnvironmentBackends(t *testing.T) {
 		t.Fatalf("environments = %+v", envs)
 	}
 	want := map[api.Capability]api.BackendInfo{
-		api.CapabilityErrors:  {Source: "sentry"},
+		api.CapabilityErrors:  {Source: "sentry", Dialect: api.DialectSentrySearch},
 		api.CapabilityLogs:    {Source: "aws", Dialect: api.DialectLogsInsights, AggregateFields: []string{"country", "labels.*.name"}},
 		api.CapabilityMetrics: {Source: "aws", Dialect: api.DialectCloudWatchMetric},
 		api.CapabilityTraces:  {Source: "tempo", Dialect: api.DialectTraceQL},

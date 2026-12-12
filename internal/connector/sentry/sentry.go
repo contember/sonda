@@ -106,7 +106,7 @@ var issueID = regexp.MustCompile(`^[0-9]+$`)
 // ListIssues returns issues of the scope's project and environment that were seen in the
 // range. Count and user count cover the range. The project issues endpoint ignores the
 // range, so this uses the organization one.
-func (c *Client) ListIssues(ctx context.Context, scope authz.ErrorScope, r api.TimeRange, query, sort string, limit int) ([]Issue, error) {
+func (c *Client) ListIssues(ctx context.Context, scope authz.SentryErrorScope, r api.TimeRange, query, sort string, limit int) ([]Issue, error) {
 	projectID, err := c.projectID(ctx, scope)
 	if err != nil {
 		return nil, err
@@ -134,7 +134,7 @@ func (c *Client) ListIssues(ctx context.Context, scope authz.ErrorScope, r api.T
 }
 
 // GetIssue returns not_found for issues of other projects, so IDs cannot be probed.
-func (c *Client) GetIssue(ctx context.Context, scope authz.ErrorScope, id string) (Issue, error) {
+func (c *Client) GetIssue(ctx context.Context, scope authz.SentryErrorScope, id string) (Issue, error) {
 	if !issueID.MatchString(id) {
 		return Issue{}, apierr.InvalidRequest("issue id must be numeric, got %q", id)
 	}
@@ -151,7 +151,7 @@ func (c *Client) GetIssue(ctx context.Context, scope authz.ErrorScope, id string
 
 // LatestEvent returns the newest event of the issue in the scope's environment that matches
 // the scope's query. An issue without such events is reported as not found.
-func (c *Client) LatestEvent(ctx context.Context, scope authz.ErrorScope, id string) (Event, error) {
+func (c *Client) LatestEvent(ctx context.Context, scope authz.SentryErrorScope, id string) (Event, error) {
 	if !issueID.MatchString(id) {
 		return Event{}, apierr.InvalidRequest("issue id must be numeric, got %q", id)
 	}
@@ -173,7 +173,7 @@ func (c *Client) LatestEvent(ctx context.Context, scope authz.ErrorScope, id str
 }
 
 // Releases returns the newest releases of the scope's project.
-func (c *Client) Releases(ctx context.Context, scope authz.ErrorScope, limit int) ([]Release, error) {
+func (c *Client) Releases(ctx context.Context, scope authz.SentryErrorScope, limit int) ([]Release, error) {
 	var releases []Release
 	params := url.Values{"per_page": {strconv.Itoa(limit)}}
 	if err := c.get(ctx, c.projectPath(scope, "releases/"), params, &releases); err != nil {
@@ -184,12 +184,12 @@ func (c *Client) Releases(ctx context.Context, scope authz.ErrorScope, limit int
 
 // scopedQuery puts the scope's terms before the agent's query. Issue search has no OR, so
 // every term is ANDed; going first, the scope's terms cannot end up inside an agent's quote.
-func scopedQuery(scope authz.ErrorScope, query string) string {
+func scopedQuery(scope authz.SentryErrorScope, query string) string {
 	return strings.TrimSpace(scope.SentryQuery() + " " + query)
 }
 
 // projectID resolves the project slug of the scope once per client.
-func (c *Client) projectID(ctx context.Context, scope authz.ErrorScope) (string, error) {
+func (c *Client) projectID(ctx context.Context, scope authz.SentryErrorScope) (string, error) {
 	c.mu.Lock()
 	id, ok := c.projectIDs[scope.Project()]
 	c.mu.Unlock()
@@ -211,7 +211,7 @@ func (c *Client) projectID(ctx context.Context, scope authz.ErrorScope) (string,
 	return project.ID, nil
 }
 
-func (c *Client) projectPath(scope authz.ErrorScope, suffix string) string {
+func (c *Client) projectPath(scope authz.SentryErrorScope, suffix string) string {
 	return "/api/0/projects/" + url.PathEscape(c.source.SentryOrg) + "/" + url.PathEscape(scope.Project()) + "/" + suffix
 }
 

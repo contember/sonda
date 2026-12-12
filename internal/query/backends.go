@@ -15,6 +15,31 @@ import (
 	"github.com/contember/sonda/internal/telemetry"
 )
 
+// errorBackend runs error use cases for one scope. It returns telemetry as the application
+// wrote it; the use cases redact it.
+type errorBackend interface {
+	// issues returns the error groups seen in the range, most frequent first, at most limit, with
+	// counts that cover the range. An empty query lists the unresolved ones.
+	issues(ctx context.Context, r api.TimeRange, query string, limit int) (issueList, error)
+	// issue fetches one group with its latest event in the scope's environment. A group outside
+	// the scope is not_found.
+	issue(ctx context.Context, id string) (issueFetch, error)
+	// releases returns releases created or deployed inside the range, newest first.
+	releases(ctx context.Context, r api.TimeRange) ([]api.Release, error)
+}
+
+type issueList struct {
+	issues []api.Issue
+	source api.SourceRef
+}
+
+type issueFetch struct {
+	issue api.Issue
+	// event is nil when the backend found no event of the group.
+	event  *api.Event
+	source api.SourceRef
+}
+
 // logBackend runs log use cases for one scope. Implementations bind the scope and the client
 // and record their upstream queries with recordQuery.
 type logBackend interface {
@@ -81,6 +106,16 @@ type traceSearch struct {
 type traceFetch struct {
 	spans  []telemetry.Span
 	source api.SourceRef
+}
+
+func (s *Service) errorBackend(scope authz.ErrorScope) (errorBackend, error) {
+	if sentry, ok := scope.Sentry(); ok {
+		return newSentryErrors(sentry, s.connectors.Sentry[sentry.Source().Name]), nil
+	}
+	if bs, ok := scope.BetterStack(); ok {
+		return newBetterStackErrors(bs, s.connectors.BetterStack[bs.Source().Name]), nil
+	}
+	return nil, unsupported("error", scope.Source())
 }
 
 func (s *Service) logBackend(scope authz.LogScope) (logBackend, error) {

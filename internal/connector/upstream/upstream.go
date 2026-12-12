@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,22 +43,27 @@ func HTTPClient(src *config.Source, tokens TokenSource) *http.Client {
 			TLSClientConfig:       &tls.Config{RootCAs: src.RootCAs, MinVersion: tls.VersionTLS12},
 		}
 	}
-	// The config validates the URL; an unparsable one leaves origin nil and sends no credentials.
-	origin, _ := url.Parse(src.URL)
-	return &http.Client{Transport: &authTransport{source: src, tokens: tokens, origin: origin, base: base}}
+	// The config validates the URLs; an unparsable one is skipped and gets no credentials.
+	var origins []*url.URL
+	for _, raw := range src.Origins() {
+		if origin, err := url.Parse(raw); err == nil {
+			origins = append(origins, origin)
+		}
+	}
+	return &http.Client{Transport: &authTransport{source: src, tokens: tokens, origins: origins, base: base}}
 }
 
 type authTransport struct {
-	source *config.Source
-	tokens TokenSource
-	origin *url.URL
-	base   http.RoundTripper
+	source  *config.Source
+	tokens  TokenSource
+	origins []*url.URL
+	base    http.RoundTripper
 }
 
 func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Redirects pass through the transport too; credentials and headers go only to the
-	// source's own origin, never to a host a response redirected to.
-	if t.origin == nil || req.URL.Scheme != t.origin.Scheme || req.URL.Host != t.origin.Host {
+	// source's own origins, never to a host a response redirected to.
+	if !slices.ContainsFunc(t.origins, func(o *url.URL) bool { return req.URL.Scheme == o.Scheme && req.URL.Host == o.Host }) {
 		return t.base.RoundTrip(req)
 	}
 	req = req.Clone(req.Context())

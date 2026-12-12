@@ -11,6 +11,7 @@ import (
 	"github.com/contember/sonda/internal/connector/alerting"
 	"github.com/contember/sonda/internal/connector/aws"
 	"github.com/contember/sonda/internal/connector/awsauth"
+	"github.com/contember/sonda/internal/connector/betterstack"
 	"github.com/contember/sonda/internal/connector/cloudflare"
 	"github.com/contember/sonda/internal/connector/contember"
 	"github.com/contember/sonda/internal/connector/grafana"
@@ -36,8 +37,9 @@ type Connectors struct {
 	Kubernetes map[string]*kubernetes.Client
 	Vercel     map[string]*vercel.Client
 	// Alerting holds a client for every Prometheus and Grafana source.
-	Alerting  map[string]*alerting.Client
-	Contember map[string]*contember.Client
+	Alerting    map[string]*alerting.Client
+	Contember   map[string]*contember.Client
+	BetterStack map[string]*betterstack.Client
 	// Grafana reads dashboards of every grafana source.
 	Grafana map[string]*grafana.Client
 	// Handshake reads TLS and SSH handshakes of public hosts; it is bound to no source.
@@ -48,23 +50,22 @@ type Connectors struct {
 // section; aws sources with credentials: identity need it.
 func NewConnectors(cfg *config.Config, identity *issuer.Issuer) (Connectors, error) {
 	c := Connectors{
-		Prometheus: map[string]*prometheus.Client{},
-		Loki:       map[string]*loki.Client{},
-		Sentry:     map[string]*sentry.Client{},
-		Cloudflare: map[string]*cloudflare.Client{},
-		AWS:        map[string]*aws.Client{},
-		Tempo:      map[string]*tempo.Client{},
-		Kubernetes: map[string]*kubernetes.Client{},
-		Vercel:     map[string]*vercel.Client{},
-		Alerting:   map[string]*alerting.Client{},
-		Contember:  map[string]*contember.Client{},
-		Grafana:    map[string]*grafana.Client{},
+		Prometheus:  map[string]*prometheus.Client{},
+		Loki:        map[string]*loki.Client{},
+		Sentry:      map[string]*sentry.Client{},
+		Cloudflare:  map[string]*cloudflare.Client{},
+		AWS:         map[string]*aws.Client{},
+		Tempo:       map[string]*tempo.Client{},
+		Kubernetes:  map[string]*kubernetes.Client{},
+		Vercel:      map[string]*vercel.Client{},
+		Alerting:    map[string]*alerting.Client{},
+		Contember:   map[string]*contember.Client{},
+		Grafana:     map[string]*grafana.Client{},
+		BetterStack: map[string]*betterstack.Client{},
 	}
 	var sourceURLs []string
 	for _, src := range cfg.Sources {
-		if src.URL != "" {
-			sourceURLs = append(sourceURLs, src.URL)
-		}
+		sourceURLs = append(sourceURLs, src.Origins()...)
 	}
 	c.Handshake = handshake.New(handshake.Options{SourceURLs: sourceURLs})
 	// One AWS configuration per aws source, shared by its CloudWatch client and by the sources
@@ -123,6 +124,8 @@ func (c Connectors) add(name string, src *config.Source, client *http.Client) er
 		c.Vercel[name] = vercel.New(src, client)
 	case config.SourceContember:
 		c.Contember[name] = contember.New(src, client)
+	case config.SourceBetterStack:
+		c.BetterStack[name] = betterstack.New(src, client)
 	default:
 		return fmt.Errorf("source %s: unsupported type %s", name, src.Type)
 	}

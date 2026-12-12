@@ -70,6 +70,7 @@ type rawSource struct {
 	GrafanaDatasourceUID string            `yaml:"grafana_datasource_uid"`
 	AccountID            string            `yaml:"account_id"`
 	TeamID               string            `yaml:"team_id"`
+	TelemetryURL         string            `yaml:"telemetry_url"`
 	Region               string            `yaml:"region"`
 	Credentials          string            `yaml:"credentials"`
 	RoleARN              string            `yaml:"role_arn"`
@@ -148,6 +149,7 @@ type rawDataBinding struct {
 type rawErrorBinding struct {
 	Source      string `yaml:"source"`
 	Project     string `yaml:"project"`
+	Application string `yaml:"application"`
 	Environment string `yaml:"environment"`
 	Query       string `yaml:"query"`
 }
@@ -367,9 +369,11 @@ func (v *validator) sourceReferences(name string, raw rawSource, cfg *Config) {
 }
 
 const (
-	defaultCloudflareURL = "https://api.cloudflare.com/client/v4"
-	defaultVercelURL     = "https://api.vercel.com"
-	defaultMaxScanBytes  = 10 * humanize.GByte
+	defaultCloudflareURL           = "https://api.cloudflare.com/client/v4"
+	defaultVercelURL               = "https://api.vercel.com"
+	defaultBetterStackURL          = "https://errors.betterstack.com"
+	defaultBetterStackTelemetryURL = "https://telemetry.betterstack.com"
+	defaultMaxScanBytes            = 10 * humanize.GByte
 )
 
 func (v *validator) source(name string, raw rawSource) *Source {
@@ -382,11 +386,12 @@ func (v *validator) source(name string, raw rawSource) *Source {
 		SentryOrg:            raw.Org,
 		GrafanaDatasourceUID: raw.GrafanaDatasourceUID,
 		CloudflareAccountID:  v.expand(path+".account_id", raw.AccountID),
-		VercelTeamID:         v.expand(path+".team_id", raw.TeamID),
 	}
+	teamID := v.expand(path+".team_id", raw.TeamID)
 	v.onlyFor(path+".org", raw.Org != "", src.Type, SourceSentry)
 	v.onlyFor(path+".account_id", raw.AccountID != "", src.Type, SourceCloudflare)
-	v.onlyFor(path+".team_id", raw.TeamID != "", src.Type, SourceVercel)
+	v.onlyFor(path+".team_id", raw.TeamID != "", src.Type, SourceVercel, SourceBetterStack)
+	v.onlyFor(path+".telemetry_url", raw.TelemetryURL != "", src.Type, SourceBetterStack)
 	v.onlyFor(path+".region", raw.Region != "", src.Type, SourceAWS)
 	v.onlyFor(path+".credentials", raw.Credentials != "", src.Type, SourceAWS)
 	v.onlyFor(path+".role_arn", raw.RoleARN != "", src.Type, SourceAWS)
@@ -417,6 +422,7 @@ func (v *validator) source(name string, raw rawSource) *Source {
 			v.fail("%s.auth must be bearer for cloudflare sources", path)
 		}
 	case SourceVercel:
+		src.VercelTeamID = teamID
 		if src.URL == "" {
 			src.URL = defaultVercelURL
 		}
@@ -426,6 +432,23 @@ func (v *validator) source(name string, raw rawSource) *Source {
 		if raw.Auth.Type != string(AuthBearer) {
 			v.fail("%s.auth must be bearer for vercel sources", path)
 		}
+	case SourceBetterStack:
+		src.BetterStackTeamID = teamID
+		src.BetterStackTelemetryURL = v.expand(path+".telemetry_url", raw.TelemetryURL)
+		if src.URL == "" {
+			src.URL = defaultBetterStackURL
+		}
+		if src.BetterStackTelemetryURL == "" {
+			src.BetterStackTelemetryURL = defaultBetterStackTelemetryURL
+		}
+		if teamID != "" && !betterStackTeamID.MatchString(teamID) {
+			v.fail("%s.team_id must be a Better Stack team ID like t123, got %q", path, teamID)
+		}
+		if raw.Auth.Type != string(AuthBearer) {
+			v.fail("%s.auth must be bearer for betterstack sources (a read-only API token)", path)
+		}
+		v.url(path+".telemetry_url", src.BetterStackTelemetryURL)
+		v.urlCredentials(path+".telemetry_url", raw.TelemetryURL)
 	case SourceAWS:
 		src.AWS = v.awsSource(path, raw)
 		src.Auth = Auth{Type: AuthNone}
@@ -442,7 +465,7 @@ func (v *validator) source(name string, raw rawSource) *Source {
 			v.fail("%s.auth must be bearer or eks for kubernetes sources with a url", path)
 		}
 	default:
-		v.fail("%s.type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel or contember, got %q", path, raw.Type)
+		v.fail("%s.type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel, betterstack or contember, got %q", path, raw.Type)
 	}
 	v.url(path+".url", src.URL)
 	if raw.CAFile != "" {
@@ -551,9 +574,9 @@ func (v *validator) awsSource(path string, raw rawSource) *AWSSource {
 }
 
 // onlyFor reports a source field that is set on a source of another type.
-func (v *validator) onlyFor(path string, set bool, sourceType, allowed SourceType) {
-	if set && sourceType != allowed {
-		v.fail("%s is allowed only for %s sources", path, allowed)
+func (v *validator) onlyFor(path string, set bool, sourceType SourceType, allowed ...SourceType) {
+	if set && !slices.Contains(allowed, sourceType) {
+		v.fail("%s is allowed only for %s sources", path, joinTypes(allowed))
 	}
 }
 
@@ -832,14 +855,37 @@ func canonical[T any](text string, decode func(string) (T, error)) (string, erro
 }
 
 func (v *validator) errorBinding(path string, raw rawErrorBinding, sources map[string]*Source) *ErrorBinding {
-	src := v.sourceRef(path+".source", raw.Source, sources, SourceSentry)
-	if raw.Project == "" {
-		v.fail("%s.project is required", path)
-	}
+	src := v.sourceRef(path+".source", raw.Source, sources, SourceSentry, SourceBetterStack)
 	if raw.Environment == "" {
 		v.fail("%s.environment is required", path)
 	}
-	return &ErrorBinding{Source: src, Project: raw.Project, Environment: raw.Environment, Query: strings.TrimSpace(raw.Query)}
+	binding := &ErrorBinding{Source: src, Environment: raw.Environment}
+	if src == nil {
+		return binding
+	}
+	switch src.Type {
+	case SourceSentry:
+		if raw.Application != "" {
+			v.fail("%s.application is not allowed for sentry sources", path)
+		}
+		if raw.Project == "" {
+			v.fail("%s.project is required", path)
+		}
+		binding.Project, binding.Query = raw.Project, strings.TrimSpace(raw.Query)
+	case SourceBetterStack:
+		if raw.Project != "" {
+			v.fail("%s.project is not allowed for betterstack sources; use application", path)
+		}
+		// Better Stack's query matches a substring of the type or message, which cannot isolate a service.
+		if raw.Query != "" {
+			v.fail("%s.query is not allowed for betterstack sources: a substring filter is not a scope", path)
+		}
+		if !betterStackApplicationID.MatchString(raw.Application) {
+			v.fail("%s.application must be a Better Stack application ID (digits), got %q", path, raw.Application)
+		}
+		binding.Application = raw.Application
+	}
+	return binding
 }
 
 func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*Source) *LogBinding {
@@ -1216,6 +1262,11 @@ func (v *validator) selector(path, raw string, parse func(string) ([]*labels.Mat
 	}
 	return &Selector{Text: raw, Matchers: matchers}
 }
+
+var (
+	betterStackTeamID        = regexp.MustCompile(`^t[1-9][0-9]*$`)
+	betterStackApplicationID = regexp.MustCompile(`^[0-9]+$`)
+)
 
 var (
 	vercelTeamID      = regexp.MustCompile(`^team_[A-Za-z0-9]+$`)

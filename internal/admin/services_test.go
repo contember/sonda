@@ -42,6 +42,10 @@ func TestBindingsCoverEveryVariant(t *testing.T) {
 	if len(logs) != 1 || logs[0].Scope != "log groups /aws/lambda/api" {
 		t.Errorf("aws logs = %+v", logs)
 	}
+	errs := bindings(&config.Environment{Errors: &config.ErrorBinding{Source: src("bs", config.SourceBetterStack), Application: "123", Environment: "production"}})
+	if len(errs) != 1 || errs[0].Scope != "application 123, environment production" {
+		t.Errorf("betterstack errors = %+v", errs)
+	}
 }
 
 func TestSourceAuthAndHost(t *testing.T) {

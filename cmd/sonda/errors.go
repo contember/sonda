@@ -31,7 +31,7 @@ func (a *app) errorsCmd() *cobra.Command {
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "errors <service>",
-		Short: "List Sentry issues seen in the range, most frequent first",
+		Short: "List errors (Sentry issues, Better Stack errors) seen in the range, most frequent first",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := window.query()
@@ -48,7 +48,7 @@ func (a *app) errorsCmd() *cobra.Command {
 		},
 	}
 	window.register(cmd, "24h")
-	cmd.Flags().StringVar(&query, "query", "", "Sentry search query (default is:unresolved)")
+	cmd.Flags().StringVar(&query, "query", "", "sentry-search: Sentry search (default is:unresolved); betterstack-search: text in the type or message (unresolved errors only)")
 	cmd.Flags().IntVar(&limit, "limit", 0, "maximum issues (default 25)")
 	return cmd
 }
@@ -56,8 +56,8 @@ func (a *app) errorsCmd() *cobra.Command {
 func (a *app) errorCmd() *cobra.Command {
 	var env string
 	cmd := &cobra.Command{
-		Use:   "error <service> <issueId>",
-		Short: "Show a Sentry issue with its latest event and stack trace",
+		Use:   "error <service> <id>",
+		Short: "Show an error with its latest event and stack trace",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params := url.Values{}

@@ -10,6 +10,7 @@ an agent may see, and returns compact responses with links back to the source.
 | Source | Capabilities |
 |---|---|
 | **Sentry** | errors, releases, traces |
+| **Better Stack** error tracking | errors, releases |
 | **Loki** | logs |
 | **Prometheus** (and Mimir, Thanos, VictoriaMetrics, Grafana Cloud) | metrics, alerts |
 | **Cloudflare** Workers Observability and GraphQL Analytics | logs, metrics, traces |
@@ -25,7 +26,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **Contember** Content API | data (read-only GraphQL) |
 
 ```text
-agent ──sonda CLI──► sonda-server ──► Sentry / Loki / Prometheus / Cloudflare / CloudWatch / Tempo / Kubernetes / Grafana / Vercel / Contember
+agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Loki / Prometheus / Cloudflare / CloudWatch / Tempo / Kubernetes / Grafana / Vercel / Contember
           one token     authz, query scoping, grouping, limits, audit
 ```
 
@@ -93,7 +94,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 |---|---|
 | `sonda services`, `sonda describe <svc>` | What the token can access; backend and dialect per capability |
 | `sonda overview <svc>` | Releases, top errors, signal summaries, pod health, active alerts |
-| `sonda errors <svc>`, `sonda error <svc> <id>`, `sonda releases <svc>` | Sentry |
+| `sonda errors <svc>`, `sonda error <svc> <id>`, `sonda releases <svc>` | Errors: Sentry issues or Better Stack errors |
 | `sonda logs search/query/fields <svc>`, `sonda result <id>` | Logs |
 | `sonda metrics list/query <svc>`, `sonda signal <svc> <name>` | Metrics |
 | `sonda traces search/query <svc>`, `sonda trace <svc> <id>` | Traces |
@@ -144,6 +145,11 @@ parts that matter for security:
     with every issue and event search, for services that share a project, e.g.
     `server_name:engine-e0-*`. Issue counts then cover only matching events in the range; the
     totals of a single issue and the releases stay project-wide.
+  - Better Stack errors `application` (the numeric application ID) and `environment`, the
+    environment name the SDK reports. There is no `query`: Better Stack's search matches a
+    substring of the error's type or message, which cannot isolate a service, so services bound
+    to the same application see the same errors. `--query` is that substring search, over
+    unresolved errors.
   - Sentry traces `project` and `environment`, as for errors. Sentry has no project-scoped
     span search, so Sonda checks the project and environment of every span it returns.
   - Kubernetes `namespace` and `labels`: exact labels the service's pods and ReplicaSets carry.
@@ -198,7 +204,7 @@ parts that matter for security:
   `/admin` only on a trusted network. With `admin.oauth`, people sign in through an authorization
   server instead, and the admin token is the break-glass: optional, and audited on every use.
 
-Sources and bindings for Cloudflare, AWS, Tempo, Kubernetes, Grafana alerting and Vercel:
+Sources and bindings for Cloudflare, AWS, Tempo, Kubernetes, Grafana alerting, Vercel and Better Stack:
 
 ```yaml
 sources:
@@ -230,6 +236,10 @@ sources:
     type: vercel
     team_id: team_abc123               # the team ID, not the slug
     auth: { type: bearer, token: "${VERCEL_TOKEN}" }  # url defaults to https://api.vercel.com
+  betterstack:
+    type: betterstack
+    team_id: t123                      # optional; needed when the token sees several teams
+    auth: { type: bearer, token: "${BETTERSTACK_TOKEN}" }  # a read-only API token
 
 projects:
   web:
@@ -277,6 +287,10 @@ projects:
             logs: { source: vercel, project: prj_abc123, environment: production }
           preview:
             logs: { source: vercel, project: prj_abc123, environment: preview }
+      site-admin:
+        environments:
+          production:
+            errors: { source: betterstack, application: "123456", environment: production }
 ```
 
 A signal is PromQL for Prometheus and a mapping for Cloudflare or CloudWatch. All metrics

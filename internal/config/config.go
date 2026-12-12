@@ -74,6 +74,8 @@ const (
 	SourceGrafana    SourceType = "grafana"
 	SourceVercel     SourceType = "vercel"
 	SourceContember  SourceType = "contember"
+	// SourceBetterStack is Better Stack error tracking, read through its Errors and Telemetry APIs.
+	SourceBetterStack SourceType = "betterstack"
 )
 
 type Source struct {
@@ -90,12 +92,30 @@ type Source struct {
 	CloudflareAccountID string
 	// VercelTeamID is set for Vercel sources only.
 	VercelTeamID string
+	// BetterStackTeamID is the optional team of a Better Stack source, e.g. t123; a token that
+	// sees several teams needs it.
+	BetterStackTeamID string
+	// BetterStackTelemetryURL is where a Better Stack source runs Telemetry queries; URL serves
+	// the Errors API.
+	BetterStackTelemetryURL string
 	// AWS is set for AWS sources only.
 	AWS *AWSSource
 	// RootCAs verifies the server certificate instead of the system roots when set.
 	RootCAs *x509.CertPool
 	// ArgoCDNamespace is where a Kubernetes source reads Argo CD Applications; empty for none.
 	ArgoCDNamespace string
+}
+
+// Origins lists every URL the source is called at, so credentials go to each of them and
+// nowhere else.
+func (s *Source) Origins() []string {
+	var origins []string
+	for _, u := range []string{s.URL, s.BetterStackTelemetryURL} {
+		if u != "" {
+			origins = append(origins, u)
+		}
+	}
+	return origins
 }
 
 type AWSSource struct {
@@ -200,13 +220,26 @@ type AlertBinding struct {
 	Selector *Selector
 }
 
+// ErrorBinding scopes an error source to one service: Project (sentry) or Application
+// (betterstack), and the environment the SDK reports.
 type ErrorBinding struct {
 	Source      *Source
 	Project     string
+	Application string
 	Environment string
 	// Query holds Sentry search terms ANDed with every issue and event search, for services
 	// that share a project, e.g. "server_name:engine-e0-*". Empty when the project is the scope.
 	Query string
+}
+
+func (b *ErrorBinding) Dialect() api.Dialect {
+	switch b.Source.Type {
+	case SourceSentry:
+		return api.DialectSentrySearch
+	case SourceBetterStack:
+		return api.DialectBetterStackSearch
+	}
+	return ""
 }
 
 // Selector is a label selector that scopes a Loki or Prometheus source. Matchers always
