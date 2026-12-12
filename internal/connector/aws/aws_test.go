@@ -445,6 +445,46 @@ func TestInsightsStats(t *testing.T) {
 	}
 }
 
+func TestInsightsStatsWithoutValues(t *testing.T) {
+	cfg, scope, _ := scopes(t)
+	labels := complete(4,
+		row("country", "CZ", "latest(action)", "BLOCK"),
+		row("bin(1h)", "2026-10-19 08:00:00.000", "country", "SK", "latest(action)", "ALLOW"),
+	)
+	c := testClient(cfg, &fakeLogs{polls: []*cloudwatchlogs.GetQueryResultsOutput{labels}}, nil)
+	result, err := c.Insights(context.Background(), scope, mustInsights(t, scope, "stats latest(action) by country"), testRange, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Series != nil || len(result.Streams) != 1 || result.Total != 4 {
+		t.Fatalf("result = %+v", result)
+	}
+	entries := result.Streams[0].Entries
+	if len(entries) != 2 || entries[0].Line != "country=CZ latest(action)=BLOCK" || !entries[0].Time.Equal(testRange.To) ||
+		entries[1].Line != "bin(1h)=\"2026-10-19 08:00:00.000\" country=SK latest(action)=ALLOW" || !entries[1].Time.Equal(time.Date(2026, 10, 19, 8, 0, 0, 0, time.UTC)) {
+		t.Errorf("entries = %+v", entries)
+	}
+
+	// A column numeric in some rows only is a label, so each group keeps one series.
+	mixed := complete(3,
+		row("status", "ok", "latest(code)", "200", "count(*)", "2"),
+		row("status", "error", "latest(code)", "timeout", "count(*)", "1"),
+	)
+	c = testClient(cfg, &fakeLogs{polls: []*cloudwatchlogs.GetQueryResultsOutput{mixed}}, nil)
+	result, err = c.Insights(context.Background(), scope, mustInsights(t, scope, "stats latest(code), count(*) by status"), testRange, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Series) != 2 || result.Streams != nil {
+		t.Fatalf("mixed result = %+v", result)
+	}
+	for _, s := range result.Series {
+		if s.Metric["__name__"] != "count(*)" || s.Metric["latest(code)"] == "" {
+			t.Errorf("mixed series = %v", s.Metric)
+		}
+	}
+}
+
 func TestInsightsRowsWithoutMessage(t *testing.T) {
 	cfg, scope, _ := scopes(t)
 	rows := complete(2, row("status", "ok", "user", "a b"), row("status", "error", "user", ""))
