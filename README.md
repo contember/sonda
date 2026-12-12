@@ -20,7 +20,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry | resources |
 | **Grafana Tempo** | traces |
 | **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
-| **Grafana** managed alerting | alerts |
+| **Grafana** managed alerting; dashboard panels and queries, never their data | alerts; dashboards (server-wide grant) |
 | **Vercel** runtime logs | logs |
 | **Contember** Content API | data (read-only GraphQL) |
 
@@ -104,6 +104,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda alerts <svc>` | Active alerts of Prometheus or Grafana alerting rules |
 | `sonda data schema/query <svc>` | Application data (read-only GraphQL) |
 | `sonda handshake tls/ssh <host> [-p port]` | Certificate chain and key exchange group of a public TLS server, or the host keys of a public SSH server; needs the `handshake` grant |
+| `sonda dashboard <uid> [--source S]` | Panels, template variables and query text of a Grafana dashboard, never its data; needs the `dashboards` grant |
 
 The CLI prints JSON when its output is piped and compact text in a terminal.
 
@@ -178,6 +179,11 @@ parts that matter for security:
 - **The `handshake` grant** lets an identity read the TLS or SSH handshake, or a public JWKS
   (`GET /v1/jwks`), of any public host.
   It belongs to no project, and no other grant or wildcard covers it.
+- **The `dashboards` grant** lets an identity read the panels, template variables and query
+  text of any dashboard the `grafana` source's token sees, never their data; the agent runs the
+  queries through a service it is granted. Like `handshake`, it belongs to no project, and no
+  other grant or wildcard covers it. The queries name metrics, logs and labels of every project
+  in that Grafana, so grant it only to identities that may know them.
 - **Provider credentials** come from environment variables or, for AWS, the default credential
   chain or Sonda's own identity (below). `${NAME}` reads the variable `NAME`; when it is unset
   or empty and `NAME_FILE` is set, the value is read from that file (Docker and Kubernetes
@@ -216,7 +222,7 @@ sources:
     ca_file: /etc/sonda/k8s-prod-ca.crt
     argocd_namespace: argocd           # optional: read Argo CD Applications there
   grafana:
-    type: grafana                      # Grafana-managed alerts; a prometheus source serves its own rules' alerts
+    type: grafana                      # Grafana-managed alerts and dashboards; a prometheus source serves its own rules' alerts
     url: https://grafana.example.com
     auth: { type: bearer, token: "${GRAFANA_TOKEN}" }  # a Viewer service account token
   vercel:
@@ -359,10 +365,12 @@ can contain personal data; treat the audit log accordingly.
 that table, so a rollback needs no cleanup: identities keep their other grants, and the `data`
 grants apply again after the upgrade. Grants with a wildcard are stored the same way, in
 `identity_wildcard_grants`: an older Sonda ignores them instead of failing on the `*` capability.
-An older Sonda also does not delete them when it saves the identity, so a wildcard grant comes
-back after the upgrade even if the identity was narrowed in between. To revoke one while an older
-Sonda runs (including old replicas during a rolling deploy), delete the identity: its grants of
-every kind go with it.
+So are `dashboards` grants, in `identity_dashboard_grants` and not with `handshake` in
+`identity_server_grants`, because a Sonda that reads that table fails on a capability it does not
+know. An older Sonda also does not delete these grants when it saves the identity, so a wildcard
+grant comes back after the upgrade even if the identity was narrowed in between. To revoke one
+while an older Sonda runs (including old replicas during a rolling deploy), delete the identity:
+its grants of every kind go with it.
 
 ## Admin UI
 
@@ -437,7 +445,8 @@ admin:
   reaches today and the wildcard grants that already cover it. A grant is added by picking a
   project and an environment and ticking capabilities; a rule's page edits its projects and
   capabilities. `*` stays its own rule, never a list of today's projects. `data` is granted per
-  service environment, `handshake` on its own; the effective access per service environment is
+  service environment, `handshake` and `dashboards` (with a `grafana` source) each on its own;
+  the effective access per service environment is
   behind a disclosure. Override limits, rotate or revoke the token. Changes apply to the next
   request; no restart. A token is shown once; Sonda stores only its SHA-256.
 - **Services**: a read-only view of the configuration: projects, their services and
@@ -465,6 +474,7 @@ The CLI is a thin client over the API in `api/`. All endpoints need
 | `POST /v1/services/{s}/traces/search`, `/traces/query`; `GET /traces/{id}` | `traces` |
 | `GET /v1/services/{s}/data/schema`; `POST /data/query` | `data` |
 | `GET /v1/handshake/tls`, `/v1/handshake/ssh`, `/v1/jwks` | `handshake` |
+| `GET /v1/dashboards/{uid}` (`source` when several `grafana` sources) | `dashboards` |
 | `GET /v1/results/{id}` | the identity that created it |
 
 Time ranges: `env`, `since` (`30m`, `6h`, `2d`) or `from`/`to` (RFC 3339) as query

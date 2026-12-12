@@ -99,7 +99,9 @@ sources:
   #   auth: { type: eks, cluster: prod, aws_source: aws-prod }
 
   # Grafana serves the alerts of Grafana-managed alerting rules (the alerts capability). A
-  # prometheus source serves the alerts of its own rules. Use a Viewer service account token.
+  # prometheus source serves the alerts of its own rules. It also serves the panels and queries
+  # of dashboards, never their data, to identities with the server-wide dashboards grant. Use a
+  # Viewer service account token.
   # grafana:
   #   type: grafana
   #   url: https://grafana.example.com
