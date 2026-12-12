@@ -159,8 +159,8 @@ type rawBinding struct {
 	Selector  string   `yaml:"selector"`
 	Script    string   `yaml:"script"`
 	LogGroups []string `yaml:"log_groups"`
-	// AggregateFields is nil when unset, so an empty list can be told from no list.
-	AggregateFields []string                   `yaml:"aggregate_fields"`
+	// AggregateFields is a node, so a key set to null or nothing can be told from no key.
+	AggregateFields yaml.Node                  `yaml:"aggregate_fields"`
 	Bucket          string                     `yaml:"bucket"`
 	Prefix          string                     `yaml:"prefix"`
 	LoadBalancer    string                     `yaml:"load_balancer"`
@@ -853,7 +853,7 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 		if raw.LogGroups != nil {
 			v.logGroups(path, raw.LogGroups)
 		}
-		if raw.AggregateFields != nil {
+		if hasKey(raw.AggregateFields) {
 			v.aggregateFields(path, raw.AggregateFields)
 		}
 		return binding
@@ -873,7 +873,7 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 		}
 		v.bindingFields(path, raw, src, "log_groups", "aggregate_fields")
 		binding.LogGroups = v.logGroups(path, raw.LogGroups)
-		if raw.AggregateFields != nil {
+		if hasKey(raw.AggregateFields) {
 			binding.AggregateFields = v.aggregateFields(path, raw.AggregateFields)
 		}
 	case SourceVercel:
@@ -1186,7 +1186,7 @@ func (v *validator) bindingFields(path string, raw rawBinding, src *Source, allo
 		{"selector", raw.Selector != ""},
 		{"script", raw.Script != ""},
 		{"log_groups", raw.LogGroups != nil},
-		{"aggregate_fields", raw.AggregateFields != nil},
+		{"aggregate_fields", hasKey(raw.AggregateFields)},
 		{"bucket", raw.Bucket != ""},
 		{"prefix", raw.Prefix != ""},
 		{"load_balancer", raw.LoadBalancer != ""},
@@ -1326,9 +1326,18 @@ var (
 	insightsKeywords = []string{"and", "or", "not", "like", "in", "by", "as", "asc", "desc"}
 )
 
+// hasKey reports whether a mapping key was present, even with a null or empty value.
+func hasKey(node yaml.Node) bool { return node.Kind != 0 }
+
 // aggregateFields checks the allowlist of an aggregate-only Logs Insights binding: plain field
-// names, where a "*" segment stands for one array index.
-func (v *validator) aggregateFields(path string, raw []string) []string {
+// names, where a "*" segment stands for one array index. A key that is present but null or
+// empty fails, so a blank allowlist never turns into a binding that returns events.
+func (v *validator) aggregateFields(path string, node yaml.Node) []string {
+	var raw []string
+	if node.Kind != yaml.SequenceNode || node.Decode(&raw) != nil {
+		v.fail("%s.aggregate_fields must be a list of 1 to %d field names", path, maxAggregateFields)
+		return nil
+	}
 	if len(raw) == 0 || len(raw) > maxAggregateFields {
 		v.fail("%s.aggregate_fields must have 1 to %d entries", path, maxAggregateFields)
 	}
