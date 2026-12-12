@@ -1,5 +1,5 @@
 // Package insights splits a CloudWatch Logs Insights (CWLI) query into pipeline stages and
-// finds its bare words without parsing the whole language. Words inside strings, regexes,
+// finds its bare words and field references without parsing the whole language. Words inside strings, regexes,
 // backtick-quoted field names and comments are skipped, so a caller can ban a keyword
 // everywhere it can take effect. AWS publishes no grammar, so the lexer accepts only input on
 // which every plausible reading of the delimiters agrees, and rejects everything else.
@@ -8,6 +8,8 @@ package insights
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -20,6 +22,22 @@ type Query struct {
 	commands []string
 	nested   []string
 	words    []string
+	stages   []Stage
+}
+
+// Stage is one top-level stage of a query with the fields it references. A reference inside
+// parentheses or brackets, a subquery included, belongs to the top-level stage around it.
+type Stage struct {
+	Command string
+	// Fields are the field names the stage reads, as written: every bare word that is not a
+	// keyword in its position, a function name, a number or a duration, and every
+	// backtick-quoted name (@`name` as @name). A word starting with a digit that is not a plain
+	// number or duration is a field too, so a caller with an allowlist refuses it.
+	Fields []string
+	// Aliases are the names that "as" declares in a stats stage; they are not among Fields.
+	Aliases []string
+	// Subquery is set when the stage has "in" followed by '(', the start of a subquery.
+	Subquery bool
 }
 
 // Commands returns the lower-cased command word of each top-level stage, in query order.
@@ -29,6 +47,15 @@ func (q Query) Commands() []string { return append([]string(nil), q.commands...)
 // parentheses or brackets, as in a subquery. The first stage of a subquery directly follows
 // '(' and cannot be told from an expression, so it is not among them.
 func (q Query) NestedCommands() []string { return append([]string(nil), q.nested...) }
+
+// Stages returns the top-level stages in query order, as a copy.
+func (q Query) Stages() []Stage {
+	out := make([]Stage, len(q.stages))
+	for i, stage := range q.stages {
+		out[i] = Stage{Command: stage.Command, Fields: slices.Clone(stage.Fields), Aliases: slices.Clone(stage.Aliases), Subquery: stage.Subquery}
+	}
+	return out
+}
 
 // Words returns every lower-cased run of ASCII letters, digits and underscores outside
 // strings, regexes, backtick-quoted names and comments, including the command words.
@@ -49,7 +76,7 @@ func parse(query string, ignoreClasses bool) (Query, error) {
 	if err := l.run(); err != nil {
 		return Query{}, err
 	}
-	return Query{commands: l.commands, nested: l.nested, words: l.words}, nil
+	return Query{commands: l.commands, nested: l.nested, words: l.words, stages: l.stages}, nil
 }
 
 type tokenKind int
@@ -70,6 +97,14 @@ const (
 type token struct {
 	kind tokenKind
 	text string // lower-cased for words, the operator for operators
+	// operand is set for a token that can end a value: a field, number, alias, string, regex,
+	// backtick-quoted name or closing bracket.
+	operand bool
+	// field is set for a word recorded as a field reference, which a following '(' turns into a
+	// function name.
+	field bool
+	// keyword is the keyword a word stands for in its position, empty for none.
+	keyword string
 }
 
 // keywords are words that never stand for a value, so they cannot precede "like" as its operand.
@@ -92,6 +127,8 @@ type lexer struct {
 	// tokens after it.
 	command   string
 	argTokens int
+	// stages are the top-level stages with their field references.
+	stages []Stage
 }
 
 func (l *lexer) errorf(format string, args ...any) error {
@@ -143,15 +180,26 @@ func (l *lexer) next() error {
 	case isWordByte(c):
 		return l.word()
 	case c == '`':
-		return l.literal('`', tokenName, false)
+		return l.name("")
 	case c == '"' || c == '\'':
-		return l.literal(c, tokenString, false)
+		if _, err := l.literal(c, tokenString, false); err != nil {
+			return err
+		}
+		l.push(token{kind: tokenString, operand: true})
+		return nil
 	case c == '/':
 		if !l.regexAllowed() {
 			return l.errorf("'/' is supported only as a regex delimiter after like, =~, !~, '(' or ',' and in parse")
 		}
-		return l.literal('/', tokenRegex, true)
+		if _, err := l.literal('/', tokenRegex, true); err != nil {
+			return err
+		}
+		l.push(token{kind: tokenRegex, operand: true})
+		return nil
 	case c == '(' || c == '[':
+		if c == '(' {
+			l.openParenthesis()
+		}
 		l.brackets = append(l.brackets, c)
 		l.pos++
 		l.push(token{kind: tokenOpen, text: string(c)})
@@ -162,7 +210,7 @@ func (l *lexer) next() error {
 		}
 		l.brackets = l.brackets[:len(l.brackets)-1]
 		l.pos++
-		l.push(token{kind: tokenClose, text: string(c)})
+		l.push(token{kind: tokenClose, text: string(c), operand: true})
 		return nil
 	case c == ',':
 		l.pos++
@@ -212,6 +260,7 @@ func (l *lexer) commandWord() error {
 	command := strings.ToLower(word)
 	if len(l.brackets) == 0 {
 		l.commands = append(l.commands, command)
+		l.stages = append(l.stages, Stage{Command: command})
 	} else {
 		l.nested = append(l.nested, command)
 	}
@@ -231,12 +280,121 @@ func (l *lexer) word() error {
 	}
 	text := l.text[start:l.pos]
 	if text == "@" && l.pos < len(l.text) && l.text[l.pos] == '`' {
-		return l.literal('`', tokenName, false)
+		return l.name("@")
 	}
 	l.addWords(text)
-	l.push(token{kind: tokenWord, text: strings.ToLower(text)})
+	l.push(l.classifyWord(text))
 	return nil
 }
+
+// name reads a backtick-quoted name; prefix is "@" for the system-field form @`name`.
+func (l *lexer) name(prefix string) error {
+	content, err := l.literal('`', tokenName, false)
+	if err != nil {
+		return err
+	}
+	t := token{kind: tokenName, operand: true}
+	if l.back(1).keyword == "as" {
+		l.declareAlias(prefix + content)
+	} else {
+		l.addField(prefix + content)
+		t.field = true
+	}
+	l.push(t)
+	return nil
+}
+
+// classifyWord decides what a bare word stands for in its position: an alias declared by
+// "as", a keyword, a number or duration, or a field reference. A field followed by '(' becomes
+// a function name in openParenthesis.
+func (l *lexer) classifyWord(text string) token {
+	lower := strings.ToLower(text)
+	t := token{kind: tokenWord, text: lower, operand: true}
+	switch {
+	case l.back(1).keyword == "as":
+		l.declareAlias(text)
+	case l.isKeyword(lower):
+		t.operand = false
+		t.keyword = lower
+	case isNumber(text):
+	default:
+		l.addField(text)
+		t.field = true
+	}
+	return t
+}
+
+// isKeyword reports whether a word is a keyword where it stands. Only "not" is one everywhere;
+// the others are keywords only after an operand, and by, as, asc and desc only at the top
+// level of the stage that uses them, so elsewhere they count as field references.
+func (l *lexer) isKeyword(lower string) bool {
+	afterOperand := l.back(1).operand
+	switch lower {
+	case "not":
+		return true
+	case "and", "or":
+		return afterOperand
+	case "like", "in":
+		return afterOperand || l.back(1).keyword == "not" && l.back(2).operand
+	case "by", "as":
+		return afterOperand && l.topLevelCommand() == "stats"
+	case "asc", "desc":
+		return afterOperand && l.topLevelCommand() == "sort"
+	}
+	return false
+}
+
+// topLevelCommand is the command of the current stage when the lexer is outside brackets.
+func (l *lexer) topLevelCommand() string {
+	if len(l.brackets) > 0 || len(l.stages) == 0 {
+		return ""
+	}
+	return l.stages[len(l.stages)-1].Command
+}
+
+// openParenthesis runs before a '(' is pushed. It turns a preceding plain identifier from a
+// field reference into a function name, and marks "in (" as a subquery.
+func (l *lexer) openParenthesis() {
+	stage := l.stage()
+	if stage == nil {
+		return
+	}
+	prev := l.back(1)
+	switch {
+	case prev.keyword == "in":
+		stage.Subquery = true
+	case prev.kind == tokenWord && prev.field && functionName.MatchString(prev.text):
+		stage.Fields = stage.Fields[:len(stage.Fields)-1]
+		l.history[len(l.history)-1].field = false
+	}
+}
+
+func (l *lexer) stage() *Stage {
+	if len(l.stages) == 0 {
+		return nil
+	}
+	return &l.stages[len(l.stages)-1]
+}
+
+func (l *lexer) addField(name string) {
+	if stage := l.stage(); stage != nil {
+		stage.Fields = append(stage.Fields, name)
+	}
+}
+
+func (l *lexer) declareAlias(name string) {
+	if stage := l.stage(); stage != nil {
+		stage.Aliases = append(stage.Aliases, name)
+	}
+}
+
+var (
+	functionName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+	// number matches integers, decimals and durations such as 5m in bin(5m).
+	number = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$|^[0-9]+(ms|s|m|h|d|w|mo|q|y)$`)
+)
+
+func isNumber(text string) bool { return number.MatchString(strings.ToLower(text)) }
 
 func (l *lexer) addWords(text string) {
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return !isAlnum(r) }) {
@@ -248,7 +406,7 @@ func (l *lexer) addWords(text string) {
 // character, but never the closing delimiter: without that rule a lexer that ignores escapes
 // would end the literal earlier and see the rest as query text. For the same reason a regex
 // may not contain '/' inside a character class.
-func (l *lexer) literal(delimiter byte, kind tokenKind, multiline bool) error {
+func (l *lexer) literal(delimiter byte, kind tokenKind, multiline bool) (string, error) {
 	start := l.pos
 	l.pos++
 	trackClasses := kind == tokenRegex && !l.ignoreClasses
@@ -256,18 +414,18 @@ func (l *lexer) literal(delimiter byte, kind tokenKind, multiline bool) error {
 	for {
 		if l.pos >= len(l.text) {
 			l.pos = start
-			return l.errorf("%s not terminated", kindName(kind))
+			return "", l.errorf("%s not terminated", kindName(kind))
 		}
 		c := l.text[l.pos]
 		switch {
 		case c == delimiter && inClass:
-			return l.errorf("'/' inside a regex character class is not supported; use \\x2f")
+			return "", l.errorf("'/' inside a regex character class is not supported; use \\x2f")
 		case trackClasses && c == '[':
 			if inClass {
-				return l.errorf("'[' inside a regex character class is not supported; escape it")
+				return "", l.errorf("'[' inside a regex character class is not supported; escape it")
 			}
 			if err := l.classStart(); err != nil {
-				return err
+				return "", err
 			}
 			inClass = true
 		case inClass && c == ']':
@@ -275,23 +433,22 @@ func (l *lexer) literal(delimiter byte, kind tokenKind, multiline bool) error {
 			inClass = false
 		case c == delimiter:
 			l.pos++
-			l.push(token{kind: kind})
-			return nil
+			return l.text[start+1 : l.pos-1], nil
 		case c == '\n' && !multiline:
-			return l.errorf("%s spans lines", kindName(kind))
+			return "", l.errorf("%s spans lines", kindName(kind))
 		case c == '\\' && kind != tokenName:
 			if l.pos+1 < len(l.text) && l.text[l.pos+1] == delimiter {
-				return l.errorf("escaped %q in %s is not supported", delimiter, kindName(kind))
+				return "", l.errorf("escaped %q in %s is not supported", delimiter, kindName(kind))
 			}
 			l.pos++
 			if err := l.literalChar(kind, multiline); err != nil {
-				return err
+				return "", err
 			}
 		case c == '\\':
-			return l.errorf("backslash in a backtick-quoted name is not supported")
+			return "", l.errorf("backslash in a backtick-quoted name is not supported")
 		default:
 			if err := l.literalChar(kind, multiline); err != nil {
-				return err
+				return "", err
 			}
 		}
 	}
