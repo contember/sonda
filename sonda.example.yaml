@@ -60,12 +60,17 @@ sources:
   #   headers: { X-Scope-OrgID: prod } # multi-tenant Tempo only
   #   grafana_datasource_uid: tempo-prod
 
-  # Cloudflare serves Workers logs, metrics and traces. The url defaults to
+  # Cloudflare serves Workers logs, metrics and traces, and Workflows. The url defaults to
   # https://api.cloudflare.com/client/v4; the auth must be a bearer API token.
   # cloudflare:
   #   type: cloudflare
   #   account_id: "${CF_ACCOUNT_ID}"
   #   auth: { type: bearer, token: "${CF_API_TOKEN}" }
+  #   # Optional: an R2 API token (Object Read only, one bucket) for logs stored as R2
+  #   # objects. account_id must then be the 32-hex account ID.
+  #   r2:
+  #     access_key_id: "${CF_R2_ACCESS_KEY_ID}"
+  #     secret_access_key: "${CF_R2_SECRET_ACCESS_KEY}"
 
   # AWS serves CloudWatch Logs Insights and CloudWatch metrics. Credentials come from the
   # default AWS credential chain (IRSA, environment, profile), or from assuming role_arn.
@@ -238,6 +243,27 @@ projects:
       #       logs: { source: vercel, project: prj_abc123, environment: production }
       #     preview:
       #       logs: { source: vercel, project: prj_abc123, environment: preview }
+
+  # A Worker that runs deploys as Cloudflare Workflows. The workflows binding opens the
+  # Workflows whose script is deploy-runner, their instances and steps.
+  # deploy:
+  #   services:
+  #     deploy-runner:
+  #       environments:
+  #         production:
+  #           logs: { source: cloudflare, script: deploy-runner }
+  #           workflows: { source: cloudflare, script: deploy-runner }
+
+  # Logs written to R2, one object per run, read through the source's r2 block. The prefix
+  # is required and ends with "/"; Sonda reads only keys under it. A logs grant opens the
+  # whole prefix, so a service whose runs must stay apart gets a project of its own; a grant
+  # with "*" as the project still opens it.
+  # run-logs:
+  #   services:
+  #     example-run-logs:
+  #       environments:
+  #         production:
+  #           logs: { source: cloudflare, bucket: example-run-logs, prefix: runs/ }
 
   # Read-only application data from a Contember project (the "data" capability). The
   # source's API key must have one membership, in a role that can only read; Sonda refuses

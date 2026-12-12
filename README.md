@@ -14,6 +14,8 @@ an agent may see, and returns compact responses with links back to the source.
 | **Loki** | logs, alerts and rules of its ruler |
 | **Prometheus** (and Mimir, Thanos, VictoriaMetrics, Grafana Cloud) | metrics, alerts and rules |
 | **Cloudflare** Workers Observability and GraphQL Analytics | logs, metrics, traces |
+| **Cloudflare R2** objects with run or build logs | logs |
+| **Cloudflare Workflows** instances with their steps | workflows |
 | **AWS CloudWatch** Logs Insights and metrics | logs, metrics |
 | **AWS Application Load Balancer** access logs in S3 | logs |
 | **AWS ECS** running tasks, deployments, service events and task definitions (variable names only) | workloads |
@@ -26,7 +28,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **Contember** Content API | data (read-only GraphQL) |
 
 ```text
-agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Loki / Prometheus / Cloudflare / CloudWatch / Tempo / Kubernetes / Grafana / Vercel / Contember
+agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Loki / Prometheus / Cloudflare / R2 / CloudWatch / Tempo / Kubernetes / Grafana / Vercel / Contember
           one token     authz, query scoping, grouping, limits, audit
 ```
 
@@ -104,6 +106,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry |
 | `sonda alerts <svc>` | Active alerts of Prometheus, Grafana or Loki alerting rules |
 | `sonda rules <svc>` | The alerting and recording rules behind them: query, `for`, labels, health, last error, state |
+| `sonda workflows <svc> [--workflow W]`, `sonda workflow <svc> <workflow> <instance>` | Cloudflare Workflows of the service's Worker script, their instances, one instance with its steps |
 | `sonda data schema/query <svc>` | Application data (read-only GraphQL) |
 | `sonda handshake tls/ssh <host> [-p port]` | Certificate chain and key exchange group of a public TLS server, or the host keys of a public SSH server; needs the `handshake` grant |
 | `sonda dashboard <uid> [--source S]` | Panels, template variables and query text of a Grafana dashboard, never its data; needs the `dashboards` grant |
@@ -124,6 +127,13 @@ parts that matter for security:
   - Cloudflare `script`: the Worker script name. Metrics bindings can also map the service's
     Durable Object namespaces, D1 databases, queues and R2 buckets by name to their IDs
     (`durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets`).
+  - Cloudflare R2 logs: `bucket` and `prefix` instead of `script`, for log files a service
+    writes to R2 (one object per run or build). Needs the `r2` block on the source. `prefix` is
+    required, has no leading `/` and ends with `/`; Sonda reads only keys under it. Agents name
+    objects relative to the prefix. A `logs` grant opens the whole prefix, so a service whose
+    runs must stay apart from other services' grants goes into a project of its own. A grant
+    with `*` as the project (e.g. `* / production / logs`) still opens it.
+  - Cloudflare `workflows` `script`: the Worker script whose Workflows the service sees.
   - CloudWatch `log_groups`: 1 to 50 exact log group names, no patterns or ARNs. Optional
     `aggregate_fields` makes the binding aggregate-only, for log groups whose events hold end
     users' personal data (web firewall or load balancer logs with client IPs and headers):
@@ -173,7 +183,7 @@ parts that matter for security:
   - Contember `project` and `stage`, with an optional `entities` allow list and
     `deny_fields`. The API key's role is the main boundary (see below).
 - **Grants** give an identity capabilities (`errors`, `logs`, `metrics`, `traces`, `workloads`, `images`,
-  `resources`, `alerts`, `data`) in project environments, e.g. `logs` in `production` of project `engine`. A grant covers every
+  `resources`, `alerts`, `workflows`, `data`) in project environments, e.g. `logs` in `production` of project `engine`. A grant covers every
   service of the project that configures the capability in that environment, including services
   added to the project later. `data` is the exception: it is granted per service, e.g. `data` in
   `production` of service `shop-api`, and opens only that service's data binding; it is never
@@ -216,6 +226,9 @@ sources:
     type: cloudflare
     account_id: "${CF_ACCOUNT_ID}"
     auth: { type: bearer, token: "${CF_API_TOKEN}" }  # url defaults to https://api.cloudflare.com/client/v4
+    r2:                                # optional: an R2 API token, Object Read only, one bucket
+      access_key_id: "${CF_R2_ACCESS_KEY_ID}"
+      secret_access_key: "${CF_R2_SECRET_ACCESS_KEY}"
   aws-prod:
     type: aws
     region: eu-west-1
@@ -257,6 +270,19 @@ projects:
         signals:
           errors: { metric: errors, by: [status] }  # Cloudflare signals are mappings
           slow_queries: { metric: d1_query_time_p99 }
+  deploy:
+    services:
+      deploy-runner:
+        environments:
+          production:
+            logs:      { source: cloudflare, script: deploy-runner }
+            workflows: { source: cloudflare, script: deploy-runner }
+  run-logs:                            # a project of its own: a logs grant opens the whole prefix
+    services:
+      example-run-logs:
+        environments:
+          production:
+            logs: { source: cloudflare, bucket: example-run-logs, prefix: runs/ }
   engine:
     description: Content engine
     services:
@@ -395,6 +421,11 @@ its grants of every kind go with it. The `max_metric_points` override has its ow
 `identity_limit_overrides`: an older Sonda applies the server default instead and leaves the row
 in place, and deleting the identity deletes it.
 
+A `workflows` grant is stored with the other project grants, and an older Sonda fails to load an
+identity that holds one, as it did for `alerts`, `images` and `resources`. Before rolling back past
+the version that added `workflows`, delete the `workflows` grants (or the identities that hold
+them).
+
 ## Admin UI
 
 Set `admin.token`, `admin.oauth` or both to enable the UI at `/admin`. Without them, the UI is not
@@ -495,6 +526,7 @@ The CLI is a thin client over the API in `api/`. All endpoints need
 | `POST /v1/services/{s}/logs/search`, `/logs/query`; `GET /logs/fields` | `logs` |
 | `GET /v1/services/{s}/metrics`, `/signals/{name}`; `POST /metrics/query` | `metrics` |
 | `POST /v1/services/{s}/traces/search`, `/traces/query`; `GET /traces/{id}` | `traces` |
+| `GET /v1/services/{s}/workflows`, `/workflows/{w}/instances`, `/workflows/{w}/instances/{id}` | `workflows` |
 | `GET /v1/services/{s}/data/schema`; `POST /data/query` | `data` |
 | `GET /v1/handshake/tls`, `/v1/handshake/ssh`, `/v1/jwks` | `handshake` |
 | `GET /v1/dashboards/{uid}` (`source` when several `grafana` sources) | `dashboards` |

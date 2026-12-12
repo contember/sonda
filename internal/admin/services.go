@@ -141,6 +141,8 @@ func bindings(env *config.Environment) []bindingView {
 			add("logs", b.Source, "script "+b.Script)
 		case b.Project != "":
 			add("logs", b.Source, "project "+b.Project+", environment "+b.Environment)
+		case b.R2 != nil:
+			add("logs", b.Source, "objects under r2://"+b.R2.Bucket+"/"+b.R2.Prefix)
 		case b.ALB != nil:
 			add("logs", b.Source, "access logs of "+b.ALB.LoadBalancer+" in s3://"+b.ALB.Bucket+"/"+b.ALB.Prefix)
 		case b.AggregateFields != nil:
@@ -220,6 +222,9 @@ func bindings(env *config.Environment) []bindingView {
 		}
 		add("alerts", b.Source, scope)
 	}
+	if b := env.Workflows; b != nil {
+		add("workflows", b.Source, "workflows of script "+b.Script)
+	}
 	if b := env.Data; b != nil {
 		scope := "project " + b.Project + ", stage " + b.Stage
 		if len(b.Entities) > 0 {
@@ -258,6 +263,8 @@ func sourceAuth(src *config.Source) string {
 		return "eks via " + src.Auth.EKS.AWS.Name
 	case src.Auth.TokenFile != "":
 		return "service account"
+	case src.R2 != nil:
+		return string(src.Auth.Type) + ", R2 access key"
 	}
 	return string(src.Auth.Type)
 }

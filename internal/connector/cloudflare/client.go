@@ -1,4 +1,5 @@
-// Package cloudflare queries the Cloudflare Workers Observability and GraphQL Analytics APIs.
+// Package cloudflare queries the Cloudflare Workers Observability, GraphQL Analytics and
+// Workflows APIs, and reads log objects from R2.
 package cloudflare
 
 import (
@@ -23,17 +24,31 @@ const (
 type Client struct {
 	source *config.Source
 	http   *http.Client
+	// r2 is set when the source has R2 credentials.
+	r2 r2API
 }
 
 func New(src *config.Source, client *http.Client) *Client {
-	return &Client{source: src, http: client}
+	c := &Client{source: src, http: client}
+	if src.R2 != nil {
+		c.r2 = newR2(src.R2)
+	}
+	return c
 }
 
 // envelope is the response of every Cloudflare v4 API call.
 type envelope[T any] struct {
-	Success bool       `json:"success"`
-	Errors  []apiError `json:"errors"`
-	Result  T          `json:"result"`
+	Success    bool       `json:"success"`
+	Errors     []apiError `json:"errors"`
+	Result     T          `json:"result"`
+	ResultInfo resultInfo `json:"result_info"`
+}
+
+// resultInfo pages a list: by page and total_pages, or by cursor.
+type resultInfo struct {
+	Page       int    `json:"page"`
+	TotalPages int    `json:"total_pages"`
+	Cursor     string `json:"cursor"`
 }
 
 type apiError struct {

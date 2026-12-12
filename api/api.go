@@ -97,6 +97,7 @@ const (
 	CapabilityImages    Capability = "images"
 	CapabilityResources Capability = "resources"
 	CapabilityAlerts    Capability = "alerts"
+	CapabilityWorkflows Capability = "workflows"
 	CapabilityData      Capability = "data"
 	// CapabilityHandshake reads the TLS or SSH handshake or the JWKS of a public host. It
 	// belongs to no service, so it is not in Capabilities, and only a grant naming it opens it.
@@ -107,13 +108,13 @@ const (
 )
 
 // Capabilities lists every capability in display order.
-var Capabilities = []Capability{CapabilityErrors, CapabilityLogs, CapabilityMetrics, CapabilityTraces, CapabilityWorkloads, CapabilityImages, CapabilityResources, CapabilityAlerts, CapabilityData}
+var Capabilities = []Capability{CapabilityErrors, CapabilityLogs, CapabilityMetrics, CapabilityTraces, CapabilityWorkloads, CapabilityImages, CapabilityResources, CapabilityAlerts, CapabilityWorkflows, CapabilityData}
 
 func ParseCapability(s string) (Capability, error) {
 	if c := Capability(s); slices.Contains(Capabilities, c) {
 		return c, nil
 	}
-	return "", fmt.Errorf("unknown capability %q (expected errors, logs, metrics, traces, workloads, images, resources, alerts or data)", s)
+	return "", fmt.Errorf("unknown capability %q (expected errors, logs, metrics, traces, workloads, images, resources, alerts, workflows or data)", s)
 }
 
 // Dialect names the query language of a native query endpoint.
@@ -134,6 +135,7 @@ const (
 	// DialectBetterStackSearch is the text Better Stack matches as a substring of an error's
 	// type or message.
 	DialectBetterStackSearch Dialect = "betterstack-search"
+	DialectR2Object          Dialect = "r2-object"
 )
 
 // BackendInfo tells the agent which source type serves a capability and which query dialect
@@ -1127,6 +1129,84 @@ type Rule struct {
 	State string `json:"state,omitempty"`
 	// ActiveAlerts counts the active alert instances of an alerting rule that match the service.
 	ActiveAlerts int `json:"activeAlerts,omitempty"`
+}
+
+// Workflow is a Cloudflare Workflow of the service's Worker script.
+type Workflow struct {
+	Name       string    `json:"name"`
+	ClassName  string    `json:"className,omitempty"`
+	CreatedOn  time.Time `json:"createdOn"`
+	ModifiedOn time.Time `json:"modifiedOn"`
+	// TriggeredOn is when an instance was last created; absent when none was.
+	TriggeredOn *time.Time `json:"triggeredOn,omitempty"`
+	// Instances counts the workflow's instances by status, as Cloudflare reports them.
+	Instances map[string]int `json:"instances,omitempty"`
+}
+
+// WorkflowInstancesRequest selects instances of one workflow: created in the window, with
+// Status when set, the newest Limit.
+type WorkflowInstancesRequest struct {
+	Window
+	Status string
+	Limit  int
+}
+
+// WorkflowInstance is one run of a workflow.
+type WorkflowInstance struct {
+	ID      string     `json:"id"`
+	Status  string     `json:"status"`
+	Created time.Time  `json:"created"`
+	Started *time.Time `json:"started,omitempty"`
+	Ended   *time.Time `json:"ended,omitempty"`
+	// Trigger is api, binding, event, cron or unknown.
+	Trigger string `json:"trigger,omitempty"`
+	Version string `json:"version,omitempty"`
+	// Error is the error of an errored instance, read for at most 20 of them.
+	Error *WorkflowError `json:"error,omitempty"`
+}
+
+// WorkflowError is an error a workflow or one of its steps threw.
+type WorkflowError struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
+}
+
+// WorkflowInstanceDetail is one instance with its steps. Params, Output and step outputs are
+// the application's JSON as text, redacted and cut to a few KB; the *Cut flags mark a cut value,
+// or with an empty value one left out to fit the response.
+type WorkflowInstanceDetail struct {
+	Workflow  string         `json:"workflow"`
+	ID        string         `json:"id"`
+	Status    string         `json:"status"`
+	Trigger   string         `json:"trigger,omitempty"`
+	Version   string         `json:"version,omitempty"`
+	Queued    *time.Time     `json:"queued,omitempty"`
+	Start     *time.Time     `json:"start,omitempty"`
+	End       *time.Time     `json:"end,omitempty"`
+	Success   *bool          `json:"success,omitempty"`
+	Error     *WorkflowError `json:"error,omitempty"`
+	Params    string         `json:"params,omitempty"`
+	ParamsCut bool           `json:"paramsCut,omitempty"`
+	Output    string         `json:"output,omitempty"`
+	OutputCut bool           `json:"outputCut,omitempty"`
+	StepCount int            `json:"stepCount"`
+	Steps     []WorkflowStep `json:"steps"`
+}
+
+// WorkflowStep is one step of an instance. Type is step, rollback, sleep, waitForEvent or
+// termination; Status is derived: success, failed, running, sleeping, waiting, complete or
+// terminated.
+type WorkflowStep struct {
+	Name       string         `json:"name"`
+	Type       string         `json:"type"`
+	Status     string         `json:"status"`
+	Start      *time.Time     `json:"start,omitempty"`
+	End        *time.Time     `json:"end,omitempty"`
+	DurationMs *int64         `json:"durationMs,omitempty"`
+	Attempts   int            `json:"attempts,omitempty"`
+	Error      *WorkflowError `json:"error,omitempty"`
+	Output     string         `json:"output,omitempty"`
+	OutputCut  bool           `json:"outputCut,omitempty"`
 }
 
 // DataQueryRequest runs a read-only GraphQL query. Variables is a JSON object; Sonda inlines

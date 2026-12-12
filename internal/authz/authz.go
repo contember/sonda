@@ -118,6 +118,8 @@ func backends(env *config.Environment, capabilities []api.Capability) map[api.Ca
 			result[capability] = api.BackendInfo{Source: string(env.Resources.Source.Type)}
 		case api.CapabilityAlerts:
 			result[capability] = api.BackendInfo{Source: string(env.Alerts.Source.Type)}
+		case api.CapabilityWorkflows:
+			result[capability] = api.BackendInfo{Source: string(env.Workflows.Source.Type)}
 		case api.CapabilityData:
 			result[capability] = api.BackendInfo{Source: string(env.Data.Source.Type), Dialect: env.Data.Dialect()}
 		}
@@ -293,6 +295,15 @@ func (a *Authorizer) AlertScope(identity *Identity, service, env string) (AlertS
 	}, nil
 }
 
+// WorkflowScope restricts a Cloudflare account to the Workflows of the service's Worker script.
+func (a *Authorizer) WorkflowScope(identity *Identity, service, env string) (CloudflareScope, error) {
+	target, environment, err := a.resolve(identity, service, env, api.CapabilityWorkflows)
+	if err != nil {
+		return CloudflareScope{}, err
+	}
+	return CloudflareScope{Target: target, source: environment.Workflows.Source, script: environment.Workflows.Script}, nil
+}
+
 func (a *Authorizer) DataScope(identity *Identity, service, env string) (DataScope, error) {
 	target, environment, err := a.resolve(identity, service, env, api.CapabilityData)
 	if err != nil {
@@ -445,8 +456,8 @@ func (s AlertScope) Rulers() []*config.Source {
 	return []*config.Source{s.source, s.lokiRuler}
 }
 
-// LogScope restricts a log source to one service. Exactly one of Loki, Cloudflare, CloudWatch,
-// ALB and Vercel reports true, by source type and binding.
+// LogScope restricts a log source to one service. Exactly one of Loki, Cloudflare, R2,
+// CloudWatch, ALB and Vercel reports true, by source type and binding.
 type LogScope struct {
 	Target
 	binding *config.LogBinding
@@ -463,10 +474,17 @@ func (s LogScope) Loki() (SelectorScope, bool) {
 }
 
 func (s LogScope) Cloudflare() (CloudflareScope, bool) {
-	if s.binding.Source.Type != config.SourceCloudflare {
+	if s.binding.Source.Type != config.SourceCloudflare || s.binding.R2 != nil {
 		return CloudflareScope{}, false
 	}
 	return CloudflareScope{Target: s.Target, source: s.binding.Source, script: s.binding.Script}, true
+}
+
+func (s LogScope) R2() (R2LogScope, bool) {
+	if s.binding.Source.Type != config.SourceCloudflare || s.binding.R2 == nil {
+		return R2LogScope{}, false
+	}
+	return R2LogScope{Target: s.Target, source: s.binding.Source, logs: *s.binding.R2}, true
 }
 
 func (s LogScope) CloudWatch() (LogGroupScope, bool) {
@@ -755,6 +773,19 @@ func (s ALBLogScope) Source() *config.Source { return s.source }
 
 // Logs returns a copy, so callers cannot change the scope.
 func (s ALBLogScope) Logs() config.ALBLogs { return s.logs }
+
+// R2LogScope restricts an R2 bucket to the objects under one key prefix.
+type R2LogScope struct {
+	Target
+	source *config.Source
+	logs   config.R2Logs
+}
+
+func (s R2LogScope) Source() *config.Source { return s.source }
+func (s R2LogScope) Bucket() string         { return s.logs.Bucket }
+
+// Prefix ends with a slash; every key the scope reads starts with it.
+func (s R2LogScope) Prefix() string { return s.logs.Prefix }
 
 // CloudWatchMetricScope restricts an AWS account to one metric namespace and the service's
 // dimensions.

@@ -4,8 +4,9 @@ Status: implemented (v1). Deviations found during implementation are folded into
 
 Sonda is a self-hostable, read-only gateway that gives AI agents one credential and one
 service-centric interface to production telemetry in Sentry, Better Stack error tracking,
-Loki, Prometheus, Cloudflare Workers Observability, AWS CloudWatch and Grafana Tempo, to what
-runs in Kubernetes and ECS the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
+Loki, Prometheus, Cloudflare Workers Observability, log objects in Cloudflare R2, AWS CloudWatch
+and Grafana Tempo, to the instances of Cloudflare Workflows, to what runs in Kubernetes and ECS
+the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
 resources, to application data in Contember projects, to the TLS and SSH handshakes and
 public JSON Web Key Sets of public hosts, and to the panels and queries of Grafana dashboards.
 It stores no telemetry and no data. It queries sources on demand, enforces per-service
@@ -22,6 +23,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Query languages | Native dialect per backend (LogQL, PromQL, TraceQL, Logs Insights, Cloudflare query JSON, Vercel KQL, structured metric JSON) plus backend-neutral `logs search` and `traces search` | One Sonda query language translated to every backend | Agents already know the native dialects. A translated language covers only the common subset; the neutral search covers the common case. `describe` reports the dialect per capability. |
 | TraceQL scoping | Own lexer `internal/traceql` | Tempo's parser | Tempo is AGPL-licensed, like Loki. Sonda is MIT. Same approach as `internal/logql`. |
 | Load balancer access logs | A `logs` backend of the aws source that reads an Application Load Balancer's log files from S3 itself, with a JSON query of three fixed views (requests, minutes, connections) | Athena over the bucket; a capability of its own | Athena needs a table, a results bucket and per-query billing, and its SQL can name any table. The files are small and named by load balancer and interval, so the scope is a key prefix. The data is log lines like the other `logs` backends, so the `logs` grant fits. |
+| R2 object logs | A `logs` backend of the cloudflare source that lists and reads the objects under one bound key prefix through R2's S3-compatible API (`ListObjectsV2`, `GetObject`), with an `r2` block of S3 credentials on the source and a JSON query of `{key}` or `{prefix}` | A source type of its own; a capability of its own; Logpush into Workers Observability | A service that writes one log object per run (a build, a deploy) is read like the other `logs` backends, and its grant fits. The account and the bucket's Worker bindings belong to the cloudflare source, so the credentials do too; R2 needs S3 keys besides the API token. The scope is a key prefix, like load balancer access logs. |
+| R2 objects larger than the cap | Read the last 8 MiB (or what is left of a search's byte budget) through a `Range` request, drop the partial first line, and say so (`cut` label, `truncated`) | Refuse the object; read its start | A failed run explains itself at its end. Refusing would hide exactly the long runs that failed. |
 | Logs Insights scoping | Own lexer `internal/insights` and an allowlist of commands | Rely on the `logGroupIdentifiers` API parameter alone | The query text can read other log groups itself (`SOURCE`, `join`, `appendcols`). AWS does not document which wins. |
 | CloudWatch metrics | Only `MetricStat`, from JSON `{metric, stat, dimensions}` | `Expression`, `SEARCH`, Metrics Insights | They cannot be scoped (section 6). |
 | Several values of a CloudWatch dimension | A binding dimension may list values; a query reads one `MetricStat` per combination, at most 20 | A service per instance; binding a cluster and resolving its instances | Aurora publishes some metrics (`DBLoad`) only per instance, and an instance-level view is the point. A list stays an exact allow list, like log groups; resolving members at query time would widen the scope when the cluster gains an instance. |
@@ -68,6 +71,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Rule scope | A rule belongs to the service when its own labels match the selector (a missing label as the empty value), or, for an alerting rule, when one of its active alert instances matches. State and active count cover only those instances | Rule labels only; the ruler's state of the whole rule | Rules usually carry only static labels (`severity`), so the series labels of their instances often decide. A rule shared by services (`up == 0`) would otherwise show as firing for a service whose instances are fine. |
 | Loki ruler | Optional `loki_source` on the alerts binding: the alerts and rules of that Loki ruler are read too, with the same selector, and merged after the alerts source's | A second alerts binding per environment; a loki source as the alerts `source` | A service often has metric alerts in Prometheus or Grafana and log alerts in Loki; one binding per capability keeps one selector and one grant. A ruler that fails fails the request, so a partial answer does not pass for all of the service's alerts. |
 | Rules command | `sonda rules <svc>`, a command of its own | `sonda alerts <svc> --rules` | The answer has another shape (rule definitions, not instances), and a flag that changes the response type would make `alerts` output ambiguous to parse. |
+| Workflows capability | A new capability `workflows`: the Cloudflare Workflows of the service's Worker script, their instances and one instance with its steps | Serve instances under `logs` or `traces` | An instance is a run with a status, steps and application values (params, outputs), not log lines or spans, and its outputs can be more sensitive than logs; a grant should name it. |
+| Workflows scope | The binding names a Worker script; the service's workflows are the account's Workflows whose `script_name` is that script, checked against the list read anew for every request | A binding per workflow name; a cached list | One script usually owns several Workflows, and a new one should not need a config change. Cloudflare's instance endpoints take any workflow name of the account, so the check against the list is the scope; a cached list would let a workflow moved to another script stay readable until it expires. |
 | Access unit | A project owns services; grants are `(project, environment, capability)` | Grants per service; named sets of service grants; a project with several bindings per capability instead of services | A product spans several platforms, and its agents need all of them. Grants per service must be repeated for every new service. A project with several bindings per capability would lose the one dialect per capability that native queries and signals rely on. |
 | Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
@@ -91,7 +96,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `sentry` | Sentry | errors, traces | `url`, `org`, auth |
   | `loki` | Loki | logs; alerts and rules of its ruler, through `loki_source` | `url`, auth, headers |
   | `prometheus` | Prometheus, Mimir, Thanos, VictoriaMetrics, Grafana Cloud | metrics, alerts | `url`, auth, headers |
-  | `cloudflare` | Workers Observability, GraphQL Analytics | logs, metrics, traces | `account_id`, bearer token; `url` defaults to `https://api.cloudflare.com/client/v4` |
+  | `cloudflare` | Workers Observability, GraphQL Analytics, R2 objects, Workflows | logs, metrics, traces, workflows | `account_id`, bearer token; `url` defaults to `https://api.cloudflare.com/client/v4`; optional `r2` with `access_key_id` and `secret_access_key` (an R2 API token) for R2 logs |
   | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
   | `tempo` | Grafana Tempo | traces | `url`, auth, headers |
   | `kubernetes` | Kubernetes API server | workloads | `url`, bearer token; without `url`, the pod's service account (in-cluster); optional `argocd_namespace` where Argo CD Applications live |
@@ -126,7 +131,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `errors` | `sentry` | `project` + Sentry `environment`, optional `query` |
   | `errors` | `betterstack` | `application` (numeric ID) + the `environment` the SDK reports; no `query` |
   | `logs` | `loki` | `selector`, e.g. `{app="engine", namespace="prod"}` |
-  | `logs` | `cloudflare` | `script` (Worker script name) |
+  | `logs` | `cloudflare` | `script` (Worker script name); or R2 objects: `bucket` + `prefix` (required, no leading `/`, ends with `/`, no `.` or `..` segment, no `*`), which need the source's `r2` block |
   | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*`, and optional `aggregate_fields` (section 6, Logs Insights); or the access logs of one Application Load Balancer: `bucket`, optional `prefix` and `load_balancer` (its ARN, in the source's region) |
   | `logs` | `vercel` | `project` (the ID `prj_…`; Vercel returns nothing for a name) + Vercel `environment`, e.g. `production`, `preview` |
   | `metrics` | `prometheus` | `selector`, e.g. `{job="engine", namespace="prod"}` |
@@ -139,14 +144,15 @@ Identity ──< Grant (projects × environments × capabilities)
   | `workloads` | `aws` | ECS `cluster` + `service`: names, not ARNs |
   | `images` | `aws` | `repositories`: 1 to 20 unique ECR repository names in the source's region, not ARNs or URIs |
   | `resources` | `aws` | any of `rds_clusters`, `rds_instances` (standalone instances), `elasticache` (replication group IDs), `certificates` (ACM certificate ARNs in the source's region), `lambdas` (function names), `eks_clusters`: at least one entry, each list unique and at most 20 long (certificates 50), exact identifiers (RDS and ElastiCache lowercase, as AWS stores them), no ARNs except certificates |
+  | `workflows` | `cloudflare` | `script`: the Worker script whose Workflows the service sees |
   | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
-  `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `logs-insights`, `alb-access-log`,
-  `cloudwatch-metric`, `sentry-search`, `betterstack-search`, `vercel-kql`, `contember-graphql`.
-  `describe` returns it per capability with the source type. For errors it is the syntax of
-  the search query: `sentry-search` or `betterstack-search`.
+  `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `r2-object`, `logs-insights`,
+  `alb-access-log`, `cloudwatch-metric`, `sentry-search`, `betterstack-search`, `vercel-kql`,
+  `contember-graphql`. `describe` returns it per capability with the source type. For errors it
+  is the syntax of the search query: `sentry-search` or `betterstack-search`.
 - **Signal**: a named metrics query stored without scope, in the native dialect of the
   service's metrics backend. For Prometheus it is a PromQL string, e.g. `error_rate`; Sonda
   injects the environment selector the same way as for native queries. For Cloudflare and
@@ -158,7 +164,7 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Grant**: one `(project, environment, capability)`. It covers every service of the project
   that configures the capability in that environment, including services added to the project
   later. It never covers another environment or capability. Capabilities: `errors`, `logs`,
-  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `data`, and the
+  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `workflows`, `data`, and the
   server-wide `handshake` and `dashboards`, which name no project, service or environment and
   are each opened only by a grant of exactly that capability. `data` is never implied by another
   grant, and it is granted per service instead of per project: a `data` grant names one
@@ -273,6 +279,8 @@ rejects the empty value (e.g. `{job!=""}` selects nearly everything), log group 
 empty, longer than 50, duplicated, or contain `*` or ARNs, CloudWatch bindings with an empty
 or longer than 10 dimension map, or without dimensions on a namespace AWS publishes (`AWS/…`,
 `ECS/ContainerInsights`, `CWAgent`, …),
+an `r2` block without both keys or on a source whose `account_id` is not 32 hex characters, an
+R2 logs binding with `script` too, without the `r2` block or with an invalid bucket or prefix,
 signals whose form does not match the metrics backend, an alerts `loki_source` that is not a
 loki source, data bindings without a valid project
 slug or with `deny_fields` not in `Entity.field` or `*.field` form, a Contember source without
@@ -309,7 +317,7 @@ internal/connector
   sentry/          Sentry REST client: issues, events, releases, spans
   loki/            Loki HTTP API client
   prometheus/      Prometheus HTTP API client (prometheus/client_golang)
-  cloudflare/      Workers Observability and GraphQL Analytics client
+  cloudflare/      Workers Observability, GraphQL Analytics, Workflows and R2 (S3 API, aws-sdk-go-v2) client
   aws/             CloudWatch Logs, CloudWatch, ECS, ECR, RDS, ElastiCache, ACM, Lambda and EKS client (aws-sdk-go-v2)
   tempo/           Tempo HTTP API client
   kubernetes/      Kubernetes API client: pods, controllers and the objects that select them, events, Argo CD Applications, nodes, metrics API
@@ -318,7 +326,7 @@ internal/connector
   vercel/          Vercel Observability events client: runtime logs
   betterstack/     Better Stack Errors and Telemetry API client: errors, releases, events
   contember/       Contember Content API client (introspection and checked queries)
-internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, rules, data, dashboards, results; one backend per source type
+internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, rules, workflows, data, dashboards, results; one backend per source type
 internal/shape     grouping (Drain), redaction, truncation, series summaries, trace trees, source links
 internal/audit     per-request record of service, environment and upstream queries
 internal/store     SQLite or Postgres: identities (implements identities.Store), audit log, result handles, signing keys
@@ -333,8 +341,8 @@ Boundaries:
   without a scope from `authz`.
 - `authz` is the only way to get a scope: `ErrorScope` (`SentryErrorScope`,
   `BetterStackErrorScope`), `LogScope`, `MetricScope`,
-  `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope` with the rulers it applies to), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
-  `CloudflareScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `ContemberScope`). Connector methods
+  `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope` with the rulers it applies to), `WorkflowScope` (a `CloudflareScope`), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
+  `CloudflareScope`, `R2LogScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `ContemberScope`). Connector methods
   take a scope or a `policy` value, never a service name from the request. A usable scope
   cannot be built outside `authz` (fields are unexported; accessors return copies).
 - `policy` is the only code that turns agent text into upstream query text.
@@ -410,7 +418,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 
 | Client | Upstream calls | Input |
 |---|---|---|
-| `cloudflare` | `POST /accounts/{account}/workers/observability/telemetry/query` (events, calculations, invocations, traces), `…/telemetry/keys`, `POST /graphql` | `policy` Cloudflare query, `CloudflareScope`, `telemetry.CloudflareMetricQuery` |
+| `cloudflare` | `POST /accounts/{account}/workers/observability/telemetry/query` (events, calculations, invocations, traces), `…/telemetry/keys`, `POST /graphql`; `GET /accounts/{account}/workflows`, `…/workflows/{name}/instances`, `…/instances/{id}`; R2 S3 API `ListObjectsV2`, `GetObject` | `policy` Cloudflare query, `CloudflareScope`, `telemetry.CloudflareMetricQuery`, `policy.WorkflowName`, `policy.WorkflowInstanceID`, `R2LogScope` with a `policy` R2 key or prefix |
 | `aws` | Logs: `StartQuery`, `GetQueryResults`, `StopQuery`, `ListLogGroupsForQuery`, `GetLogGroupFields`. Load balancer access logs: S3 `ListObjectsV2`, `GetObject`. Metrics: `GetMetricData`, `ListMetrics`. ECS: `DescribeServices`, `ListTasks`, `DescribeTasks`, `DescribeTaskDefinition`. ECR: `DescribeImages`, `DescribeImageScanFindings`, `BatchGetImage` (index manifests only). RDS: `DescribeDBClusters`, `DescribeDBInstances`, `DescribeDBEngineVersions`, `DescribeDBMajorEngineVersions`, `DescribePendingMaintenanceActions`, `DescribeDBClusterSnapshots`, `DescribeDBSnapshots`, `DescribeEvents`. ElastiCache: `DescribeReplicationGroups`, `DescribeCacheClusters`, `DescribeCacheEngineVersions`, `DescribeUpdateActions`. ACM: `DescribeCertificate`. Lambda: `GetFunctionConfiguration`. EKS: `DescribeCluster`, `ListAddons`, `DescribeAddon`, `DescribeAddonVersions`, `DescribeClusterVersions`. STS: `GetCallerIdentity` | `policy` Insights query, access log query and CloudWatch metric, `LogGroupScope`, `ALBLogScope`, `CloudWatchMetricScope`, `ECSScope`, `ImageScope`, `ResourceScope` |
 | `tempo` | `GET /api/search`, `GET /api/v2/traces/{id}` | `policy` TraceQL, trace ID |
 | `vercel` | `POST /v1/observability/events` (event `vercel.log`) | `policy` Vercel query, `VercelScope` |
@@ -766,6 +774,63 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   pods only on the ports the security groups on the nodes open to it (the recommended node rules
   of the `terraform-aws-eks` module open 443, 10250 and the webhook ports 4443, 6443, 8443, 9443,
   10251); a backend on another port times out.
+
+### R2 object logs specifics
+
+- The client signs with the source's `r2` keys, against
+  `https://<account_id>.r2.cloudflarestorage.com`, region `auto`, path-style. Checksums are
+  only sent and checked where R2 requires them.
+- Every key Sonda lists or reads starts with the binding's prefix: a listing that returns a key
+  outside the requested prefix fails with `internal`, and keys with a `.` or `..` segment are
+  skipped. A listing holds at most 10,000 objects and reads at most 20 pages, whatever keys they
+  hold (`limit_exceeded`).
+- An object of more than 8 MiB is read from its end (`Range: bytes=<size−8MiB>-`); the partial
+  first line is dropped and every line of the object carries `cut: read the last 8 MiB`. An
+  object that grew past the cap after it was listed (its `Content-Length` exceeds what was
+  read) is cut at the cap: the partial last line is dropped and the label says the object grew.
+- A line is NDJSON `{"ts": <unix ms>, "stream": "<name>", "text": "…"}` or plain text. A
+  plain line takes the object's `LastModified` as its time. Lines carry the label `key`
+  (relative to the prefix) and, for NDJSON, `stream`.
+- `logs search` reads the objects modified in the range, newest first, until it has the line
+  limit, 50 objects or 64 MiB received, and keeps lines in the range. The last object read gets
+  only what is left of the 64 MiB, from its end. An object deleted or shrunk since the listing
+  (`NoSuchKey`, `InvalidRange`) is skipped. `contains` matches the line; `where` takes `key`
+  and `stream`; `pipeline` is refused. The total counts the matches in the objects read: a lower
+  bound when the search stopped early, cut an object or skipped one.
+- `logs query` (dialect `r2-object`) takes `{"key": "<relative key>"}` (one object,
+  regardless of the range, the newest lines up to the limit) or `{"prefix": "<relative
+  prefix>"}` (the objects under it modified in the range, newest first, as JSON lines with key,
+  size and `lastModified`). Unknown fields, absolute keys, `..`, `.` or empty segments, `\`,
+  `*` and control characters are `invalid_query`. `logs fields` returns `key` and `stream`.
+- Lines are redacted like other logs, and the line, response and timeout limits apply.
+
+### Cloudflare Workflows specifics
+
+- Endpoints used: `GET /accounts/{account}/workflows` (pages of 100, at most 10 pages),
+  `…/workflows/{name}/instances` (`status`, `date_start`, `date_end`, `direction=desc`,
+  `per_page`; cursor-paged, at most 5 pages) and `…/workflows/{name}/instances/{id}`
+  (`simple=true` for the errors of a listing).
+- The workflow name is checked for its form (letters, digits, `_` and `-`, at most 64) and
+  must be a workflow of the bound script by the account's list, read anew for every request;
+  otherwise `not_found`, before any instance call. The connector's instance calls take only a
+  workflow that passed this check (`cloudflare.OwnedWorkflow`). A page shorter than 100 ends the
+  list; `total_pages` ends it only when Cloudflare sends it. The instance ID must be printable
+  ASCII without `/`, `\`, `?`, `#`, `%` or space and is path-escaped.
+- A listing (default the last 24 hours, 20 instances, at most 100, optional `status`) is sorted
+  newest first and reads the error of up to 20 errored instances, 4 at a time, because the
+  listing does not carry it. A failed error read leaves that error out; only a cancelled or
+  timed-out request fails the listing. `truncated` says more instances matched, or an errored
+  instance's error was left out (past the 20 reads, or its read failed).
+- An instance returns its status, trigger, version, times, error, params, output and up to
+  200 steps with name, type, a derived status, start, end, duration, attempts and the error
+  of the last failed attempt. Params and outputs are application data: rendered as text,
+  redacted, cut to 2 KiB each (halved down to 128 bytes while the instance exceeds the
+  response budget) with `paramsCut`, `outputCut` and `truncated`, and marked untrusted with
+  instance IDs, step names and errors. If the instance still exceeds the budget, outputs are
+  left out (empty with `outputCut`), then steps from the end; `stepCount` keeps the full count.
+  Step names are redacted and cut to 200 bytes (`truncated`), errors to 500 bytes.
+- An unknown workflow or instance is `not_found`; other upstream failures map as for the
+  other Cloudflare calls.
 
 ### Alerts specifics
 
@@ -1432,6 +1497,9 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/images` | `images` | Images of the service's repositories with tags, push time and scan summary: those with `digest` (repeatable), or the newest `limit`. Takes `env`, `repository`, `limit`; no range |
 | `/v1/services/{s}/images/{digest}` | `images` | One image with the findings of its latest scan, most severe first. Takes `env`, `repository`, `limit` |
 | `/v1/services/{s}/resources` | `resources` | Bound RDS/Aurora databases, ElastiCache replication groups, ACM certificates, Lambda functions and EKS clusters now: versions, upgrades, support dates, pending maintenance, backups, expiry; database events in the range (default 24h) |
+| `/v1/services/{s}/workflows` | `workflows` | The workflows of the service's Worker script with created, modified and last trigger times and instance counts per status. Takes only `env` |
+| `/v1/services/{s}/workflows/{w}/instances` | `workflows` | Instances of one workflow, newest first: ID, status, created, started and ended times, trigger, version and the error of the first 20 errored ones (`truncated` when an error is left out). Takes `status`, `limit` and a range (default 24h) |
+| `/v1/services/{s}/workflows/{w}/instances/{id}` | `workflows` | One instance with its steps (name, type, status, times, duration, attempts, error), redacted and cut params and outputs. Takes only `env` |
 | `/v1/services/{s}/alerts` | `alerts` | Active alerts now: name, state, active since, value, labels, annotations. Takes only `env`. |
 | `/v1/services/{s}/rules` | `alerts` | The service's alerting and recording rules by group: query, `for`, labels, annotations, health, last error; for alerting rules the state and count of the service's active alerts. Takes only `env`. |
 | `/v1/services/{s}/data/schema` | `data` | Entities, fields with types, relations with target and cardinality, unique fields and enums, without denied fields and entities. `entity` (repeatable) selects entities; a schema above 3/4 of `max_response_bytes` comes back as entity names only, marked `truncated` |
@@ -1555,6 +1623,10 @@ sonda image shop-web sha256:d403… --limit 20
 sonda resources engine-db -e production --since 7d
 sonda alerts engine-api -e production
 sonda rules engine-api -e production
+sonda workflows deploy-runner
+sonda workflows deploy-runner --workflow deploy --status errored --since 2d
+sonda workflow deploy-runner deploy 0f3a9c2e-5d1b-4c8e-9a7f-2b6d4e8c1a03
+sonda logs query example-run-logs '{"prefix": "2026/12/"}'
 sonda result res_8KcW --group 2
 sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
@@ -1699,6 +1771,17 @@ Rules:
   Analytics Read" on the one account. The read permission is enough for
   `/workers/observability/telemetry/query`, although the API reference names "Workers
   Observability Write".
+- **Cloudflare Workflows.** Cloudflare has no permission group for Workflows; reading them
+  needs "Workers Scripts Read". It also lets the token read the account's Worker scripts (code,
+  settings, bindings), which Sonda never calls. Instance params and outputs are application
+  data and can hold secrets or personal data; redaction reduces that risk, it is not a
+  guarantee.
+- **R2 keys.** Create an R2 API token with "Object Read only" for the one bucket. It can read
+  every object of the bucket; Sonda's prefix check is the only per-service scope. A `logs`
+  grant opens every object under the binding's prefix, so put a service whose run logs other
+  services' identities must not see into a project of its own. A wildcard project grant
+  (`* / <env> / logs` or `* / * / *`) still opens it. Run output often echoes secrets; lines are
+  redacted, which is not a guarantee.
 - **Vercel token.** Create the token for the one team in `team_id`, with an expiry. Sonda sends
   only `POST /v1/observability/events`, a read; whether Vercel offers a read-only token scope is
   open (section 14). The token `vercel login` stores expires after hours and does not fit a

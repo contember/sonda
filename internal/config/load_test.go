@@ -865,7 +865,7 @@ func TestParseExistingSourceRules(t *testing.T) {
 		{"prometheus with account", [2]string{"type: prometheus\n", "type: prometheus\n    account_id: acc\n"}, "sources.prom.account_id is allowed only for cloudflare sources"},
 		{"loki with region", [2]string{"type: loki\n", "type: loki\n    region: eu-west-1\n"}, "sources.loki.region is allowed only for aws sources"},
 		{"loki logs with script", [2]string{`logs: { source: loki, selector: '{app="api"}' }`, `logs: { source: loki, selector: '{app="api"}', script: w }`}, "logs.script is not allowed for loki sources"},
-		{"empty environment", [2]string{"            errors: { source: sentry, project: api, environment: production }\n            logs: { source: loki, selector: '{app=\"api\"}' }\n            metrics: { source: prom, selector: '{job=\"api\"}' }\n", "            {}\n"}, "at least one of errors, logs, metrics, traces, workloads, images, resources, alerts or data is required"},
+		{"empty environment", [2]string{"            errors: { source: sentry, project: api, environment: production }\n            logs: { source: loki, selector: '{app=\"api\"}' }\n            metrics: { source: prom, selector: '{job=\"api\"}' }\n", "            {}\n"}, "at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows or data is required"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1560,5 +1560,120 @@ func TestParseSignalsNamedLikePerformanceInsights(t *testing.T) {
 	instances = strings.Replace(instances, "{ metric: CPUUtilization, stat: p99 }", "{ metric: db.load.avg, by: db.wait_event, dimensions: { DBInstanceIdentifier: engine-1 } }", 1)
 	if _, err := Parse([]byte(instances), env(backendsEnv())); err != nil {
 		t.Errorf("grouped signal of one instance: %v", err)
+	}
+}
+
+const r2Config = `
+sources:
+  cf:
+    type: cloudflare
+    account_id: 0123456789abcdef0123456789abcdef
+    auth: { type: bearer, token: "${CF_TOKEN}" }
+    r2: { access_key_id: key-id, secret_access_key: "${R2_SECRET}" }
+projects:
+  deploy:
+    services:
+      run-logs:
+        environments:
+          production:
+            logs: { source: cf, bucket: example-run-logs, prefix: runs/ }
+      deploy-runner:
+        environments:
+          production:
+            workflows: { source: cf, script: deploy-runner }
+`
+
+func r2Env() map[string]string {
+	return map[string]string{"CF_TOKEN": "cf-secret", "R2_SECRET": "r2-secret"}
+}
+
+func TestParseR2LogsAndWorkflows(t *testing.T) {
+	cfg, err := Parse([]byte(r2Config), env(r2Env()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2 := cfg.Sources["cf"].R2
+	if r2 == nil || r2.AccessKeyID != "key-id" || r2.SecretAccessKey != "r2-secret" || r2.Endpoint != "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com" {
+		t.Errorf("r2 = %+v", r2)
+	}
+	logs := cfg.Services["run-logs"].Environments["production"].Logs
+	if logs.R2 == nil || *logs.R2 != (R2Logs{Bucket: "example-run-logs", Prefix: "runs/"}) || logs.Script != "" || logs.Dialect() != api.DialectR2Object {
+		t.Errorf("logs = %+v, dialect %s", logs, logs.Dialect())
+	}
+	runner := cfg.Services["deploy-runner"].Environments["production"]
+	if runner.Workflows == nil || runner.Workflows.Script != "deploy-runner" || !slices.Equal(runner.Capabilities(), []api.Capability{api.CapabilityWorkflows}) {
+		t.Errorf("workflows = %+v, capabilities %v", runner.Workflows, runner.Capabilities())
+	}
+	if len(cfg.Warnings) != 0 {
+		t.Errorf("warnings = %v", cfg.Warnings)
+	}
+}
+
+func TestParseR2SecretFromFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r2")
+	if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]byte(r2Config), env(map[string]string{"CF_TOKEN": "t", "R2_SECRET_FILE": path}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Sources["cf"].R2.SecretAccessKey; got != "from-file" {
+		t.Errorf("secret = %q", got)
+	}
+}
+
+func TestParseR2SecretInFileWarns(t *testing.T) {
+	text := strings.Replace(r2Config, `secret_access_key: "${R2_SECRET}"`, "secret_access_key: plain-secret", 1)
+	cfg, err := Parse([]byte(text), env(r2Env()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cfg.Warnings, "\n"); !strings.Contains(got, "sources.cf.r2.secret_access_key is written in the config file") || strings.Contains(got, "plain-secret") {
+		t.Errorf("warnings = %q", got)
+	}
+}
+
+func TestParseR2AndWorkflowsRejections(t *testing.T) {
+	r2Block := `    r2: { access_key_id: key-id, secret_access_key: "${R2_SECRET}" }` + "\n"
+	logs := "logs: { source: cf, bucket: example-run-logs, prefix: runs/ }"
+	tests := []struct {
+		name    string
+		replace [2]string
+		want    string
+	}{
+		{"bucket without the r2 block", [2]string{r2Block, ""}, "logs.bucket requires the r2 block"},
+		{"script and bucket", [2]string{logs, "logs: { source: cf, script: deploy-runner, bucket: example-run-logs, prefix: runs/ }"}, "set exactly one of script (Workers Observability) or bucket (R2 objects)"},
+		{"missing prefix", [2]string{logs, "logs: { source: cf, bucket: example-run-logs }"}, `logs.prefix: "" must be a key prefix`},
+		{"prefix without bucket", [2]string{logs, "logs: { source: cf, prefix: runs/ }"}, `logs.bucket: "" must be an R2 bucket name`},
+		{"prefix without trailing slash", [2]string{"prefix: runs/", "prefix: runs"}, `logs.prefix: "runs" must be a key prefix`},
+		{"prefix with leading slash", [2]string{"prefix: runs/", "prefix: /runs/"}, `logs.prefix: "/runs/" must be a key prefix`},
+		{"prefix with ..", [2]string{"prefix: runs/", "prefix: runs/../"}, `logs.prefix: "runs/../" must be a key prefix`},
+		{"prefix with dots in a name", [2]string{"prefix: runs/", "prefix: a..b/"}, `logs.prefix: "a..b/" must be a key prefix`},
+		{"prefix with . segment", [2]string{"prefix: runs/", "prefix: runs/./"}, `logs.prefix: "runs/./" must be a key prefix`},
+		{"prefix with *", [2]string{"prefix: runs/", "prefix: runs/*/"}, `logs.prefix: "runs/*/" must be a key prefix`},
+		{"prefix with an empty segment", [2]string{"prefix: runs/", "prefix: runs//"}, `logs.prefix: "runs//" must be a key prefix`},
+		{"invalid bucket", [2]string{"bucket: example-run-logs", "bucket: Example_Logs"}, `logs.bucket: "Example_Logs" must be an R2 bucket name`},
+		{"r2 without a secret", [2]string{`secret_access_key: "${R2_SECRET}"`, `secret_access_key: ""`}, "sources.cf.r2: access_key_id and secret_access_key are required"},
+		{"r2 with an account ID that is no hex ID", [2]string{"account_id: 0123456789abcdef0123456789abcdef", "account_id: acc.example.com"}, "sources.cf.r2 requires account_id to be a Cloudflare account ID"},
+		{"r2 on another source type", [2]string{"projects:", "  loki: { type: loki, url: http://loki:3100, r2: { access_key_id: a, secret_access_key: b } }\nprojects:"}, "sources.loki.r2 is allowed only for cloudflare sources"},
+		{"workflows without script", [2]string{"workflows: { source: cf, script: deploy-runner }", "workflows: { source: cf }"}, "workflows.script is required for cloudflare sources"},
+		{"workflows with a bucket", [2]string{"workflows: { source: cf, script: deploy-runner }", "workflows: { source: cf, script: deploy-runner, bucket: example-run-logs }"}, "workflows.bucket is not allowed for cloudflare sources"},
+		{"workflows on another source", [2]string{"workflows: { source: cf, script: deploy-runner }", "workflows: { source: loki, script: deploy-runner }\n            logs: { source: loki, selector: '{app=\"x\"}' }"}, "workflows.source: source \"loki\" has type loki, expected cloudflare"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := r2Config
+			if tt.name == "workflows on another source" {
+				text = strings.Replace(text, "projects:", "  loki: { type: loki, url: http://loki:3100 }\nprojects:", 1)
+			}
+			if !strings.Contains(text, tt.replace[0]) {
+				t.Fatalf("replacement %q not found", tt.replace[0])
+			}
+			_, err := Parse([]byte(strings.Replace(text, tt.replace[0], tt.replace[1], 1)), env(r2Env()))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want containing %q", err, tt.want)
+			}
+		})
 	}
 }

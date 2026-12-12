@@ -78,6 +78,13 @@ type rawSource struct {
 	MaxScanBytes         string            `yaml:"max_scan_bytes"`
 	CAFile               string            `yaml:"ca_file"`
 	ArgoCDNamespace      string            `yaml:"argocd_namespace"`
+	R2                   *rawR2            `yaml:"r2"`
+}
+
+// rawR2 holds the S3 credentials of an R2 API token.
+type rawR2 struct {
+	AccessKeyID     string `yaml:"access_key_id"`
+	SecretAccessKey string `yaml:"secret_access_key"`
 }
 
 type rawAuth struct {
@@ -111,6 +118,7 @@ type rawEnvironment struct {
 	Images    *rawImageBinding    `yaml:"images"`
 	Resources *rawResourceBinding `yaml:"resources"`
 	Alerts    *rawBinding         `yaml:"alerts"`
+	Workflows *rawBinding         `yaml:"workflows"`
 	Data      *rawDataBinding     `yaml:"data"`
 }
 
@@ -400,6 +408,7 @@ func (v *validator) source(name string, raw rawSource) *Source {
 	v.onlyFor(path+".external_id", raw.ExternalID != "", src.Type, SourceAWS)
 	v.onlyFor(path+".max_scan_bytes", raw.MaxScanBytes != "", src.Type, SourceAWS)
 	v.onlyFor(path+".argocd_namespace", raw.ArgoCDNamespace != "", src.Type, SourceKubernetes)
+	v.onlyFor(path+".r2", raw.R2 != nil, src.Type, SourceCloudflare)
 	switch src.Type {
 	case SourceSentry:
 		if src.URL == "" {
@@ -422,6 +431,9 @@ func (v *validator) source(name string, raw rawSource) *Source {
 		}
 		if raw.Auth.Type != string(AuthBearer) {
 			v.fail("%s.auth must be bearer for cloudflare sources", path)
+		}
+		if raw.R2 != nil {
+			src.R2 = v.r2(path+".r2", *raw.R2, src.CloudflareAccountID)
 		}
 	case SourceVercel:
 		src.VercelTeamID = teamID
@@ -527,6 +539,27 @@ func (v *validator) caFile(path, file string) *x509.CertPool {
 		return nil
 	}
 	return pool
+}
+
+// cloudflareAccountID is the form of a Cloudflare account ID, which names the R2 endpoint host.
+var cloudflareAccountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// r2 validates the S3 credentials of an R2 API token. The secret follows the rules of other
+// credentials; the endpoint is the account's, so the block cannot point Sonda elsewhere.
+func (v *validator) r2(path string, raw rawR2, accountID string) *R2Credentials {
+	creds := &R2Credentials{
+		AccessKeyID:     v.expand(path+".access_key_id", raw.AccessKeyID),
+		SecretAccessKey: v.secret(path+".secret_access_key", raw.SecretAccessKey),
+	}
+	if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+		v.fail("%s: access_key_id and secret_access_key are required", path)
+	}
+	if !cloudflareAccountID.MatchString(accountID) {
+		v.fail("%s requires account_id to be a Cloudflare account ID of 32 hex characters", path)
+		return creds
+	}
+	creds.Endpoint = "https://" + accountID + ".r2.cloudflarestorage.com"
+	return creds
 }
 
 // awsSource validates an AWS source. It talks to AWS through the SDK, which resolves the
@@ -696,11 +729,14 @@ func (v *validator) service(path, name string, raw rawService, sources map[strin
 		if re.Alerts != nil {
 			env.Alerts = v.alertBinding(envPath+".alerts", *re.Alerts, sources)
 		}
+		if re.Workflows != nil {
+			env.Workflows = v.workflowBinding(envPath+".workflows", *re.Workflows, sources)
+		}
 		if re.Data != nil {
 			env.Data = v.dataBinding(envPath+".data", *re.Data, sources)
 		}
 		if len(env.Capabilities()) == 0 {
-			v.fail("%s: at least one of errors, logs, metrics, traces, workloads, images, resources, alerts or data is required", envPath)
+			v.fail("%s: at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows or data is required", envPath)
 		}
 		svc.Environments[envName] = env
 	}
@@ -911,6 +947,14 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 		v.bindingFields(path, raw, src, "selector")
 		binding.Selector = v.selector(path, raw.Selector, parseLogSelector)
 	case SourceCloudflare:
+		if raw.Bucket != "" || raw.Prefix != "" {
+			if raw.Script != "" {
+				v.fail("%s: set exactly one of script (Workers Observability) or bucket (R2 objects)", path)
+			}
+			v.bindingFields(path, raw, src, "script", "bucket", "prefix")
+			binding.R2 = v.r2Logs(path, raw, src)
+			break
+		}
 		v.bindingFields(path, raw, src, "script")
 		binding.Script = v.script(path, raw.Script)
 	case SourceAWS:
@@ -1002,6 +1046,15 @@ func (v *validator) alertBinding(path string, raw rawBinding, sources map[string
 		binding.LokiRuler = v.sourceRef(path+".loki_source", raw.LokiSource, sources, SourceLoki)
 	}
 	return binding
+}
+
+// workflowBinding binds the Workflows of one Worker script; Sonda matches them by script name.
+func (v *validator) workflowBinding(path string, raw rawBinding, sources map[string]*Source) *WorkflowBinding {
+	src := v.sourceRef(path+".source", raw.Source, sources, SourceCloudflare)
+	if src != nil {
+		v.bindingFields(path, raw, src, "script")
+	}
+	return &WorkflowBinding{Source: src, Script: v.script(path, raw.Script)}
 }
 
 func (v *validator) traceBinding(path string, raw rawBinding, sources map[string]*Source) *TraceBinding {
@@ -1427,6 +1480,24 @@ var (
 	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 	s3Prefix   = regexp.MustCompile(`^[A-Za-z0-9!_.'()-]+(/[A-Za-z0-9!_.'()-]+)*$`)
 )
+
+// r2Prefix is a key prefix of letters, digits and !_.'()=- segments, each followed by a slash.
+var r2Prefix = regexp.MustCompile(`^([A-Za-z0-9!_.'()=-]+/)+$`)
+
+// r2Logs requires the source's R2 credentials and a prefix that ends with a slash, so the scope
+// is a folder and never the start of a sibling name; ".", ".." and "*" are refused.
+func (v *validator) r2Logs(path string, raw rawBinding, src *Source) *R2Logs {
+	if src.R2 == nil {
+		v.fail("%s.bucket requires the r2 block (access_key_id, secret_access_key) on source %s", path, src.Name)
+	}
+	if !r2BucketName.MatchString(raw.Bucket) {
+		v.fail("%s.bucket: %q must be an R2 bucket name", path, raw.Bucket)
+	}
+	if !r2Prefix.MatchString(raw.Prefix) || strings.Contains(raw.Prefix, "..") || slices.Contains(strings.Split(raw.Prefix, "/"), ".") {
+		v.fail("%s.prefix: %q must be a key prefix like runs/: not empty, no leading slash, ending with a slash, no . segments, no .. and no *", path, raw.Prefix)
+	}
+	return &R2Logs{Bucket: raw.Bucket, Prefix: raw.Prefix}
+}
 
 // albLogs requires the ARN of an Application Load Balancer in the source's region, because its
 // region and account are part of every log key, and S3 is read in the source's region.

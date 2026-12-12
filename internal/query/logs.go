@@ -88,6 +88,7 @@ func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, serv
 	if groups, truncated := shape.FitGroups(resp.Data.Groups, s.lineBudget(identity)); truncated {
 		resp.Data.Groups, resp.Meta.Truncated = groups, true
 	}
+	resp.Meta.Truncated = resp.Meta.Truncated || found.truncated
 	resp.Meta.Sampled = int64(len(sample.Lines)) < found.total
 	resp.Meta.ResultID = resultID
 	resp.Meta.Sources = []api.SourceRef{found.source}
@@ -132,6 +133,7 @@ func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, servi
 		resp.Meta.ResultID, resp.Meta.Truncated = resultID, true
 	}
 	resp.Data.Streams, resp.Data.Lines = subset(sample.Streams, lines)
+	resp.Meta.Truncated = resp.Meta.Truncated || result.truncated
 	resp.Meta.Untrusted = []string{"data.lines[].line", "data.streams[]"}
 	return resp, nil
 }

@@ -153,6 +153,29 @@ func (s *Server) rules(r *http.Request) (any, error) {
 	return s.query.Rules(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
 }
 
+// workflows takes only env: it lists the workflows as they are now.
+func (s *Server) workflows(r *http.Request) (any, error) {
+	return s.query.Workflows(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
+}
+
+// workflowInstances takes a range of creation times, a status and a limit.
+func (s *Server) workflowInstances(r *http.Request) (any, error) {
+	w, err := windowFromQuery(r)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", 0)
+	if err != nil {
+		return nil, err
+	}
+	req := api.WorkflowInstancesRequest{Window: w, Status: r.URL.Query().Get("status"), Limit: limit}
+	return s.query.WorkflowInstances(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.PathValue("workflow"), req)
+}
+
+func (s *Server) workflowInstance(r *http.Request) (any, error) {
+	return s.query.WorkflowInstance(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.PathValue("workflow"), r.PathValue("id"), r.URL.Query().Get("env"))
+}
+
 func (s *Server) result(r *http.Request) (any, error) {
 	var group *int
 	if r.URL.Query().Has("group") {
