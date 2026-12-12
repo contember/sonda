@@ -71,7 +71,7 @@ func ServerWide(capability api.Capability) bool {
 // NamedOnly reports whether only a grant naming the capability opens it: the * capability does
 // not, so an identity with it does not gain the capability when it is added or configured.
 func NamedOnly(capability api.Capability) bool {
-	return capability == api.CapabilityAudit
+	return capability == api.CapabilityAudit || capability == api.CapabilityCosts
 }
 
 // PerService reports whether the capability is granted per service instead of per project.

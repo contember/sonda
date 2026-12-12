@@ -223,10 +223,11 @@ type Environment struct {
 	Workflows *WorkflowBinding
 	Data      *DataBinding
 	Audit     *AccountBinding
+	Costs     *AccountBinding
 }
 
 // AccountBinding binds a capability that reads the whole AWS account of its source, in the
-// source's region, e.g. its GuardDuty findings and CloudTrail events.
+// source's region, e.g. its GuardDuty findings and CloudTrail events, or its costs.
 type AccountBinding struct {
 	Source *Source
 }
@@ -476,6 +477,9 @@ func (e *Environment) Capabilities() []api.Capability {
 	}
 	if e.Audit != nil {
 		caps = append(caps, api.CapabilityAudit)
+	}
+	if e.Costs != nil {
+		caps = append(caps, api.CapabilityCosts)
 	}
 	return caps
 }

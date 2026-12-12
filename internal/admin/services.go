@@ -232,6 +232,9 @@ func bindings(env *config.Environment) []bindingView {
 	if b := env.Audit; b != nil {
 		add("audit", b.Source, "GuardDuty findings, CloudTrail events and trails of the account")
 	}
+	if b := env.Costs; b != nil {
+		add("costs", b.Source, "Cost Explorer costs and budgets of the account")
+	}
 	if b := env.Data; b != nil {
 		scope := "project " + b.Project + ", stage " + b.Stage
 		if len(b.Entities) > 0 {

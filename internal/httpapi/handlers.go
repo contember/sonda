@@ -189,6 +189,21 @@ func (s *Server) trails(r *http.Request) (any, error) {
 	return s.query.Trails(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
 }
 
+// costs reads the account's costs from start to end (dates, end exclusive); by takes
+// service and usage_type, comma-separated.
+func (s *Server) costs(r *http.Request) (any, error) {
+	monthly, err := boolParam(r, "monthly", false)
+	if err != nil {
+		return nil, err
+	}
+	params := r.URL.Query()
+	req := api.CostsRequest{Environment: params.Get("env"), Start: params.Get("start"), End: params.Get("end"), Monthly: monthly}
+	if by := params.Get("by"); by != "" {
+		req.GroupBy = strings.Split(by, ",")
+	}
+	return s.query.Costs(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
+}
+
 // alerts takes only env: alerts are current state.
 func (s *Server) alerts(r *http.Request) (any, error) {
 	return s.query.Alerts(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))

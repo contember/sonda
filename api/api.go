@@ -102,6 +102,9 @@ const (
 	// CapabilityAudit reads an AWS account's GuardDuty findings and CloudTrail events. They name
 	// people and their addresses, so only a grant naming it opens it, never the * capability.
 	CapabilityAudit Capability = "audit"
+	// CapabilityCosts reads an AWS account's Cost Explorer costs and budgets. Cost data is
+	// account-wide and each read is billed, so only a grant naming it opens it.
+	CapabilityCosts Capability = "costs"
 	// CapabilityHandshake reads the TLS or SSH handshake or the JWKS of a public host. It
 	// belongs to no service, so it is not in Capabilities, and only a grant naming it opens it.
 	CapabilityHandshake Capability = "handshake"
@@ -111,13 +114,13 @@ const (
 )
 
 // Capabilities lists every capability in display order.
-var Capabilities = []Capability{CapabilityErrors, CapabilityLogs, CapabilityMetrics, CapabilityTraces, CapabilityWorkloads, CapabilityImages, CapabilityResources, CapabilityAlerts, CapabilityWorkflows, CapabilityData, CapabilityAudit}
+var Capabilities = []Capability{CapabilityErrors, CapabilityLogs, CapabilityMetrics, CapabilityTraces, CapabilityWorkloads, CapabilityImages, CapabilityResources, CapabilityAlerts, CapabilityWorkflows, CapabilityData, CapabilityAudit, CapabilityCosts}
 
 func ParseCapability(s string) (Capability, error) {
 	if c := Capability(s); slices.Contains(Capabilities, c) {
 		return c, nil
 	}
-	return "", fmt.Errorf("unknown capability %q (expected errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data or audit)", s)
+	return "", fmt.Errorf("unknown capability %q (expected errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data, audit or costs)", s)
 }
 
 // Dialect names the query language of a native query endpoint.
@@ -1770,4 +1773,55 @@ type Trail struct {
 	Logging        *bool      `json:"logging,omitempty"`
 	LatestDelivery *time.Time `json:"latestDelivery,omitempty"`
 	DeliveryError  string     `json:"deliveryError,omitempty"`
+}
+
+// CostsRequest asks for the costs of the account from Start to End (dates, End exclusive),
+// grouped by GroupBy (service, usage_type or both).
+type CostsRequest struct {
+	Environment string
+	Start       string
+	End         string
+	Monthly     bool
+	GroupBy     []string
+}
+
+// Costs are the unblended costs of the account in the range, per period and per group, with
+// the account's budgets. Groups below the most costly of a period are summed as "other".
+type Costs struct {
+	Account     string       `json:"account"`
+	Start       string       `json:"start"`
+	End         string       `json:"end"`
+	Granularity string       `json:"granularity"`
+	GroupBy     []string     `json:"groupBy"`
+	Currency    string       `json:"currency"`
+	Total       float64      `json:"total"`
+	Top         []CostGroup  `json:"top"`
+	Periods     []CostPeriod `json:"periods"`
+	Budgets     []Budget     `json:"budgets"`
+	// Cached is true when the costs come from Sonda's cache instead of a new billed request.
+	Cached bool `json:"cached,omitempty"`
+}
+
+type CostPeriod struct {
+	Start string  `json:"start"`
+	Total float64 `json:"total"`
+	// Estimated is true while AWS has not finalized the period.
+	Estimated bool        `json:"estimated,omitempty"`
+	Groups    []CostGroup `json:"groups"`
+}
+
+type CostGroup struct {
+	Keys   []string `json:"keys"`
+	Amount float64  `json:"amount"`
+}
+
+// Budget is an AWS Budgets budget with its limit, actual and forecast spend in its period.
+type Budget struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`     // COST, USAGE, ...
+	TimeUnit string   `json:"timeUnit"` // MONTHLY, ...
+	Limit    *float64 `json:"limit,omitempty"`
+	Actual   *float64 `json:"actual,omitempty"`
+	Forecast *float64 `json:"forecast,omitempty"`
+	Unit     string   `json:"unit,omitempty"`
 }

@@ -543,6 +543,7 @@ projects:
             metrics: { source: prom, selector: '{job="crm-api", env="prod"}' }
             data: { source: content, project: crm }
             audit: { source: aws }
+            costs: { source: aws }
           staging:
             logs: { source: loki, selector: '{app="crm-api", env="staging"}' }
             metrics: { source: prom, selector: '{job="crm-api", env="staging"}' }
@@ -611,6 +612,7 @@ func TestWildcardGrants(t *testing.T) {
 			{"shop-api", "staging", api.CapabilityLogs, true},
 			{"crm-api", "production", api.CapabilityData, false},
 			{"crm-api", "production", api.CapabilityAudit, false},
+			{"crm-api", "production", api.CapabilityCosts, false},
 		}},
 		{"audit only where a grant names it", identities.Grant{Project: "crm", Environment: "production", Capability: api.CapabilityAudit}, []access{
 			{"crm-api", "production", api.CapabilityAudit, true},
@@ -618,6 +620,11 @@ func TestWildcardGrants(t *testing.T) {
 		}},
 		{"audit named in every project", identities.Grant{Project: "*", Environment: "*", Capability: api.CapabilityAudit}, []access{
 			{"crm-api", "production", api.CapabilityAudit, true},
+			{"crm-api", "production", api.CapabilityCosts, false},
+		}},
+		{"costs only where a grant names it", identities.Grant{Project: "crm", Environment: "*", Capability: api.CapabilityCosts}, []access{
+			{"crm-api", "production", api.CapabilityCosts, true},
+			{"crm-api", "production", api.CapabilityAudit, false},
 		}},
 		{"a wildcard data grant opens nothing", identities.Grant{Project: "*", Environment: "*", Capability: api.CapabilityData}, []access{
 			{"crm-api", "production", api.CapabilityData, false},

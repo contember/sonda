@@ -550,7 +550,7 @@ func projectCapabilities() []api.Capability {
 
 func capabilityLabel(c api.Capability) string {
 	if c == identities.AnyCapability {
-		return "* every capability except data and audit"
+		return "* every capability except data, audit and costs"
 	}
 	return string(c)
 }

@@ -104,6 +104,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings |
 | `sonda audit findings\|events\|trails <svc>` | An AWS account's GuardDuty findings, CloudTrail events (read-only ones only with `--read-only`) and trails |
+| `sonda costs <svc> [--by service,usage_type] [--monthly]` | An AWS account's costs per day or month with its budgets (cached for an hour, capped per day) |
 | `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry; and the configuration of the other bound kinds (`--kind` selects) |
 | `sonda alerts <svc>` | Active alerts of Prometheus, Grafana or Loki alerting rules |
 | `sonda rules <svc>` | The alerting and recording rules behind them: query, `for`, labels, health, last error, state |
@@ -188,13 +189,15 @@ parts that matter for security:
     `deny_fields`. The API key's role is the main boundary (see below).
   - AWS `audit`: only the `source`; it reads the GuardDuty findings, CloudTrail events and
     trails of that source's account, so put it on a service that stands for the account.
+  - AWS `costs`: only the `source`; it reads the Cost Explorer costs and budgets of that
+    source's account.
 - **Grants** give an identity capabilities (`errors`, `logs`, `metrics`, `traces`, `workloads`, `images`,
-  `resources`, `alerts`, `workflows`, `data`, `audit`) in project environments, e.g. `logs` in `production` of project `engine`. A grant covers every
+  `resources`, `alerts`, `workflows`, `data`, `audit`, `costs`) in project environments, e.g. `logs` in `production` of project `engine`. A grant covers every
   service of the project that configures the capability in that environment, including services
   added to the project later. `data` is the exception: it is granted per service, e.g. `data` in
   `production` of service `shop-api`, and opens only that service's data binding; it is never
-  implied by the others. `audit` is opened only by a grant that names it, never by the `*`
-  capability. Anything else is not found. A `traces` grant also decides which spans of a
+  implied by the others. `audit` and `costs` are opened only by a grant that names them, never by
+  the `*` capability. Anything else is not found. A `traces` grant also decides which spans of a
   trace an identity sees in full; spans of other services are reduced to service, timing and
   status.
 - **Wildcard grants**: `*` in the project, the environment or the capability of a grant matches

@@ -124,6 +124,8 @@ func backends(env *config.Environment, capabilities []api.Capability) map[api.Ca
 			result[capability] = api.BackendInfo{Source: string(env.Data.Source.Type), Dialect: env.Data.Dialect()}
 		case api.CapabilityAudit:
 			result[capability] = api.BackendInfo{Source: string(env.Audit.Source.Type)}
+		case api.CapabilityCosts:
+			result[capability] = api.BackendInfo{Source: string(env.Costs.Source.Type)}
 		}
 	}
 	return result
@@ -314,6 +316,15 @@ func (a *Authorizer) AuditScope(identity *Identity, service, env string) (Accoun
 		return AccountScope{}, err
 	}
 	return AccountScope{Target: target, source: environment.Audit.Source}, nil
+}
+
+// CostScope opens the costs and budgets of the account of the service's costs source.
+func (a *Authorizer) CostScope(identity *Identity, service, env string) (AccountScope, error) {
+	target, environment, err := a.resolve(identity, service, env, api.CapabilityCosts)
+	if err != nil {
+		return AccountScope{}, err
+	}
+	return AccountScope{Target: target, source: environment.Costs.Source}, nil
 }
 
 func (a *Authorizer) DataScope(identity *Identity, service, env string) (DataScope, error) {

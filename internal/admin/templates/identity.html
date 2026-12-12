@@ -20,7 +20,7 @@
     <legend class="field-label">May read</legend>
     <div class="check-list">
       {{range .Capabilities}}
-      <label class="check-field{{if not .Offered}} subtle{{end}}"{{if not .Offered}} title="No service of the project configures it in this environment"{{end}}><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}{{if not .Offered}} disabled{{end}}> {{if eq .Value "*"}}<span class="pill pill-warning">*</span> every capability except data and audit{{else}}{{.Label}}{{end}}</label>
+      <label class="check-field{{if not .Offered}} subtle{{end}}"{{if not .Offered}} title="No service of the project configures it in this environment"{{end}}><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}{{if not .Offered}} disabled{{end}}> {{if eq .Value "*"}}<span class="pill pill-warning">*</span> every capability except data, audit and costs{{else}}{{.Label}}{{end}}</label>
       {{end}}
     </div>
   </fieldset>
@@ -32,7 +32,7 @@
 
 {{define "rule-projects"}}{{if .AnyProject}}<span class="pill pill-warning">*</span> <strong>every project</strong> <span class="subtle">also ones added later</span>{{else if .OtherProjects}}<details class="projects"><summary>{{range $i, $p := .ShownProjects}}{{if $i}}, {{end}}<strong>{{$p}}</strong>{{end}} and {{.OtherProjects}} {{if eq .OtherProjects 1}}other{{else}}others{{end}}</summary><p class="project-list">{{range $i, $p := .Projects}}{{if $i}}, {{end}}{{$p}}{{end}}</p></details>{{else}}{{range $i, $p := .Projects}}{{if $i}}, {{end}}<strong>{{$p}}</strong>{{end}}{{end}}{{end}}
 
-{{define "capability-pills"}}<span class="pills">{{range .}}{{if eq (print .) "*"}}<span class="pill pill-warning" title="Every capability except data and audit, also ones added later">* every capability</span>{{else}}<span class="pill pill-accent">{{.}}</span>{{end}}{{end}}</span>{{end}}
+{{define "capability-pills"}}<span class="pills">{{range .}}{{if eq (print .) "*"}}<span class="pill pill-warning" title="Every capability except data, audit and costs, also ones added later">* every capability</span>{{else}}<span class="pill pill-accent">{{.}}</span>{{end}}{{end}}</span>{{end}}
 
 {{define "content"}}
 {{if .IsNew}}

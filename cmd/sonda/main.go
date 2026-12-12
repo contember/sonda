@@ -55,7 +55,7 @@ func newRootCmd() *cobra.Command {
 		a.metricsCmd(), a.signalCmd(),
 		a.tracesCmd(), a.traceCmd(),
 		a.workloadsCmd(), a.objectsCmd(), a.imagesCmd(), a.imageCmd(), a.resourcesCmd(), a.alertsCmd(), a.rulesCmd(),
-		a.workflowsCmd(), a.workflowCmd(), a.auditCmd(),
+		a.workflowsCmd(), a.workflowCmd(), a.auditCmd(), a.costsCmd(),
 		a.dataCmd(),
 		a.handshakeCmd(),
 		a.dashboardCmd(),

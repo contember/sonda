@@ -2,7 +2,7 @@
 // load balancer access logs in S3, the tasks of ECS services, ECR images with their scan
 // findings, and the configuration of RDS, ElastiCache, ACM, Lambda, EKS, load balancer, Secrets
 // Manager (metadata only), VPC, ECR repository, CloudWatch alarm and Auto Scaling resources,
-// and an account's GuardDuty findings and CloudTrail events.
+// and an account's GuardDuty findings, CloudTrail events, costs and budgets.
 package aws
 
 import (
@@ -17,9 +17,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
+	"github.com/aws/aws-sdk-go-v2/service/budgets"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/costexplorer"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
@@ -83,6 +85,10 @@ type Client struct {
 	autoscaling  autoScalingAPI
 	guardDuty    guardDutyAPI
 	cloudTrail   cloudTrailAPI
+	costExplorer costExplorerAPI
+	budgets      budgetsAPI
+	// costCache keeps Cost Explorer results and counts the billed requests.
+	costCache *costCache
 	// scans keeps the scan summaries of listed images.
 	scans *scanCache
 	// accountMu guards accountID, the account of Sonda's credentials once resolved.
@@ -114,6 +120,8 @@ func New(src *config.Source, cfg sdkaws.Config) *Client {
 	c.autoscaling = autoscaling.NewFromConfig(cfg)
 	c.guardDuty = guardduty.NewFromConfig(cfg)
 	c.cloudTrail = cloudtrail.NewFromConfig(cfg)
+	c.costExplorer = costexplorer.NewFromConfig(cfg, func(o *costexplorer.Options) { o.Region = billingRegion })
+	c.budgets = budgets.NewFromConfig(cfg, func(o *budgets.Options) { o.Region = billingRegion })
 	return c
 }
 
@@ -124,6 +132,7 @@ func newClient(src *config.Source, logs logsAPI, metrics metricsAPI, identity id
 		metrics:   metrics,
 		identity:  identity,
 		scans:     newScanCache(time.Now),
+		costCache: newCostCache(time.Now),
 		firstPoll: 250 * time.Millisecond,
 		maxPoll:   2 * time.Second,
 	}

@@ -121,6 +121,7 @@ type rawEnvironment struct {
 	Workflows *rawBinding         `yaml:"workflows"`
 	Data      *rawDataBinding     `yaml:"data"`
 	Audit     *rawAccountBinding  `yaml:"audit"`
+	Costs     *rawAccountBinding  `yaml:"costs"`
 }
 
 // rawAccountBinding binds a capability that reads a whole AWS account: only its source.
@@ -755,8 +756,11 @@ func (v *validator) service(path, name string, raw rawService, sources map[strin
 		if re.Audit != nil {
 			env.Audit = &AccountBinding{Source: v.sourceRef(envPath+".audit.source", re.Audit.Source, sources, SourceAWS)}
 		}
+		if re.Costs != nil {
+			env.Costs = &AccountBinding{Source: v.sourceRef(envPath+".costs.source", re.Costs.Source, sources, SourceAWS)}
+		}
 		if len(env.Capabilities()) == 0 {
-			v.fail("%s: at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data or audit is required", envPath)
+			v.fail("%s: at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data, audit or costs is required", envPath)
 		}
 		svc.Environments[envName] = env
 	}

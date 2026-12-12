@@ -68,6 +68,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Alerts scope | A Prometheus `selector` over the alert labels, applied by Sonda | Upstream filtering | The alerts API has no label filter; it returns every alert the token can read, and Sonda drops those that do not match. |
 | Resource configuration | Under `resources`, a binding list per kind (load balancers, parameter groups, EKS access entries, secrets, security groups, VPCs, ECR repositories, alarms, Auto Scaling groups), read only when listed; a VPC binding covers its NAT gateways, endpoints and Resolver settings; `kinds` selects lists | A capability per kind; reading them for every bound database or cluster; binding each VPC endpoint or NAT gateway | Same question as the other resources (how is it configured, what changed), so one grant. Reading a kind only when listed keeps a role without its describe actions working. Endpoints and NAT gateways are replaced without notice, while the VPC is the stable unit an operator names. A large binding exceeds the response limit, so a read can name the lists it needs. |
 | Audit capability | A capability `audit` on a service that stands for an AWS account: GuardDuty findings, CloudTrail events and trails; the `*` capability does not open it | Serving them under `resources` or `logs`; scoping events to a service's resources | Findings and events are account-wide; IAM cannot narrow `LookupEvents` or GuardDuty to a service. Events carry people's principals and addresses, so existing wildcard grants must not gain them. |
+| Costs capability | A capability `costs` on a service that stands for an AWS account: Cost Explorer by day or month and service or usage type, with a forced LINKED_ACCOUNT filter, a one-hour cache and a daily request cap; budgets | CloudWatch `AWS/Billing` `EstimatedCharges`; a grant through `metrics` | The billing metric lives in `us-east-1` only, needs the billing alerts preference, has no usage type and an exact service list hides a new service. Cost Explorer bills each request, so repeats are cached and requests capped. |
 | Alerts capability | A new capability `alerts` | Serve alerts under `metrics` | Alerts may come from another source than metrics (Grafana), and a grant should name it. |
 | Alerting and recording rules | `GET …/rules` under `alerts`, from the same rulers' Prometheus-compatible rules API (`/api/v1/rules`), with the same binding and selector | A capability of its own; under `metrics`; rules unscoped | The rules are the definitions behind the alerts a grant already shows; a second grant would not protect anything more. Every ruler returns the rules of all services, so the selector scopes them as it scopes alerts. |
 | Rule scope | A rule belongs to the service when its own labels match the selector (a missing label as the empty value), or, for an alerting rule, when one of its active alert instances matches. State and active count cover only those instances | Rule labels only; the ruler's state of the whole rule | Rules usually carry only static labels (`severity`), so the series labels of their instances often decide. A rule shared by services (`up == 0`) would otherwise show as firing for a service whose instances are fine. |
@@ -150,6 +151,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
   | `audit` | `aws` | `source` only: the whole account of the source's credentials, in its region |
+  | `costs` | `aws` | `source` only: the costs and budgets of the account of the source's credentials |
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
   `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `r2-object`, `logs-insights`,
@@ -167,9 +169,10 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Grant**: one `(project, environment, capability)`. It covers every service of the project
   that configures the capability in that environment, including services added to the project
   later. It never covers another environment or capability. Capabilities: `errors`, `logs`,
-  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `workflows`, `data`, `audit`, and the
-  server-wide `handshake` and `dashboards`, which name no project, service or environment and
-  are each opened only by a grant of exactly that capability. `data` is never implied by another
+  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `workflows`, `data`,
+  `audit`, `costs`, and the server-wide `handshake` and `dashboards`, which name no project,
+  service or environment and are each opened only by a grant of exactly that capability. `data`
+  is never implied by another
   grant, and it is granted per service instead of per project: a `data` grant names one
   service environment and opens only its data binding. A native query requires the same capability as the structured tool for
   that signal type. A `traces` grant also makes the project's spans visible in full inside
@@ -179,8 +182,8 @@ Identity ──< Grant (projects × environments × capabilities)
   every value in that position, matched on each request, so it also covers projects,
   environments and capabilities configured later. Positions match independently: a wildcard
   never widens another position. It never covers `data`, `handshake` or `dashboards`, the `*`
-  capability never covers `audit` (a grant must name it, also with `*` as project or
-  environment), and a `data` grant takes no wildcard. `*` is reserved as a project and
+  capability never covers `audit` or `costs` (a grant must name them, also with `*` as project
+  or environment), and a `data` grant takes no wildcard. `*` is reserved as a project and
   environment name.
 - **Limits**: server defaults from the config plus per-identity overrides from the store. The
   overrides of the first limits are columns of `identities`; `max_metric_points`, added later,
@@ -891,6 +894,21 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - Trails: `DescribeTrails` with shadow trails, and `GetTrailStatus` for the trails the account
   owns; an organization trail of another account has no status.
 
+### Costs specifics
+
+- A `costs` binding names only an `aws` source. Cost Explorer and Budgets are served from
+  `us-east-1` whatever the source's region.
+- `GetCostAndUsage` with the metric `UnblendedCost`, the requested granularity and groups, and
+  always the filter LINKED_ACCOUNT = the account of Sonda's credentials, so a management
+  account never returns its members' costs. A daily range is at most 92 days, a monthly one
+  366; a query of more than 5 pages fails with `limit_exceeded`.
+- Each request is billed (0.01 USD). Sonda keeps a result for an hour (`cached` in the
+  response) and allows each aws source 100 requests per UTC day and process; past that a
+  request fails with `rate_limited`. Replicas count separately.
+- Amounts are rounded to cents; an amount that is not a number fails the request with
+  `upstream_error`. Budgets come from `DescribeBudgets` of the account; an account without
+  budgets has none.
+
 ### Alerts specifics
 
 - Endpoints used: Prometheus `GET /api/v1/alerts` and `/api/v1/rules` (for Mimir, the source
@@ -1563,6 +1581,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/rules` | `alerts` | The service's alerting and recording rules by group: query, `for`, labels, annotations, health, last error; for alerting rules the state and count of the service's active alerts. Takes only `env`. |
 | `/v1/services/{s}/audit/findings` | `audit` | Active GuardDuty findings of the account updated in the range (default 7d), grouped by type; `min_severity`, `limit` (default 50, at most 200) |
 | `/v1/services/{s}/audit/events` | `audit` | CloudTrail events of the account in the range (default 24h), newest first, with counts per event name; `user`, `event`, `resource` (exact), `read_only=true` to include read-only events, `limit` |
+| `/v1/services/{s}/costs` | `costs` | Unblended costs of the account from `start` to `end` (dates, `end` exclusive; default the current month to date), per day or with `monthly=true` per month, grouped `by` `service` (default), `usage_type` or both; the 10 most costly groups per period and the 25 over the range, the rest as `other`; the account's budgets |
 | `/v1/services/{s}/audit/trails` | `audit` | The trails that apply to the region and, for the account's own trails, whether they log and their latest delivery. Takes only `env`. |
 | `/v1/services/{s}/data/schema` | `data` | Entities, fields with types, relations with target and cardinality, unique fields and enums, without denied fields and entities. `entity` (repeatable) selects entities; a schema above 3/4 of `max_response_bytes` comes back as entity names only, marked `truncated` |
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
@@ -1692,6 +1711,7 @@ sonda workflow deploy-runner deploy 0f3a9c2e-5d1b-4c8e-9a7f-2b6d4e8c1a03
 sonda logs query example-run-logs '{"prefix": "2026/12/"}'
 sonda audit events aws-account --since 6h --user deploy-bot
 sonda audit findings aws-account --min-severity 4
+sonda costs aws-account --by service,usage_type
 sonda result res_8KcW --group 2
 sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
@@ -1966,6 +1986,11 @@ Rules:
   `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`. CloudTrail events name the
   principals and source addresses of the people and systems that called AWS, so the `*`
   capability does not open `audit`; grant it by name to the identities that investigate.
+- **Costs.** For `costs`: `ce:GetCostAndUsage` (no resource-level permissions; it reads the
+  whole account, or every linked account of a management account, which is why Sonda forces
+  the LINKED_ACCOUNT filter) and `budgets:ViewBudget` on `arn:aws:budgets::<account>:budget/*`.
+  Cost data is account-wide and IAM cannot narrow it, so it is its own grant on the role and its
+  own capability for identities.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,
   `ssm:GetParameter*`, `kms:Decrypt` and `s3:GetObject` to Sonda's role, so a later broad grant
   cannot open them. An explicit Deny wins over every Allow: if Sonda reads log groups encrypted

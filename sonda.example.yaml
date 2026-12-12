@@ -230,6 +230,8 @@ projects:
       #   environments:
       #     production:
       #       audit: { source: aws-prod }
+      #       # Cost Explorer costs and budgets of the account; also only by a grant naming it.
+      #       costs: { source: aws-prod }
 
       # Web firewall logs hold end users' IP addresses and request headers. aggregate_fields
       # makes the binding aggregate-only: a query must aggregate with stats and may reference
