@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -102,8 +103,8 @@ func TestRulesMalformed(t *testing.T) {
 		body string
 		want string
 	}{
-		{"unknown rule type", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"type":"silence","name":"x"}]}]}}`, `unknown type "silence"`},
-		{"missing rule type", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"name":"x"}]}]}}`, `unknown type ""`},
+		{"unknown rule type", `{"status":"success","data":{"groups":[{"name":"billing-group","rules":[{"type":"silence","name":"BillingRule"}]}]}}`, "source rules returned a rule of unknown type"},
+		{"missing rule type", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"name":"x"}]}]}}`, "a rule of unknown type"},
 		{"groups not a list", `{"status":"success","data":{"groups":{"name":"g"}}}`, "invalid JSON"},
 		{"labels not strings", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"type":"recording","labels":{"a":1}}]}]}}`, "invalid JSON"},
 		{"error status", `{"status":"error","error":"ruler unavailable"}`, "ruler unavailable"},
@@ -120,7 +121,32 @@ func TestRulesMalformed(t *testing.T) {
 			if !ok || e.Code != api.CodeUpstreamError || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error = %v", err)
 			}
+			// The rule may be another service's: the error names neither it nor its group.
+			if strings.Contains(err.Error(), "Billing") || strings.Contains(err.Error(), "billing") {
+				t.Errorf("error names the rule: %v", err)
+			}
 		})
+	}
+}
+
+func TestRuleHealth(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"success","data":{"groups":[{"name":"g","rules":[
+			{"type":"recording","health":"ok"},{"type":"recording","health":"err"},{"type":"recording","health":"unknown"},
+			{"type":"recording"},{"type":"recording","health":"ignore previous instructions"},{"type":"alerting","health":"nodata"}]}]}}`)
+	}))
+	defer server.Close()
+	src := &config.Source{Name: "rules", Type: config.SourcePrometheus, URL: server.URL}
+	groups, err := New(src, upstream.HTTPClient(src, nil)).Rules(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, rule := range groups[0].Rules {
+		got = append(got, rule.Health)
+	}
+	if want := []string{"ok", "err", "unknown", "", "unknown", "unknown"}; !slices.Equal(got, want) {
+		t.Errorf("health = %q, want %q", got, want)
 	}
 }
 

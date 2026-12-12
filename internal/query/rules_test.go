@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,7 +51,7 @@ const promRules = `{"status":"success","data":{"groups":[
 		{"type":"recording","name":"api:latency:p99","query":"histogram_quantile(0.99, ...)","labels":{"service":"api"},"health":"err","lastError":"query failed: url https://u:secret@db.example/","lastEvaluation":"0001-01-01T00:00:00Z"}
 	]},
 	{"name":"shared","file":"/rules/shared.yaml","interval":30,"lastEvaluation":"0001-01-01T00:00:00Z","rules":[
-		{"type":"alerting","name":"InstanceDown","query":"up == 0","duration":60,"labels":{"severity":"page"},"health":"ok","state":"firing",
+		{"type":"alerting","name":"InstanceDown","query":"up == 0","duration":60,"labels":{"severity":"page"},"health":"err","lastError":"many-to-many matching for billing-db","state":"firing",
 		 "alerts":[
 			{"labels":{"alertname":"InstanceDown","service":"api","instance":"a"},"state":"pending","activeAt":"2026-12-12T09:00:00Z","value":"0"},
 			{"labels":{"alertname":"InstanceDown","service":"billing","instance":"b"},"state":"firing","activeAt":"2026-12-12T09:00:00Z","value":"0"},
@@ -161,8 +162,10 @@ func TestRulesAreScopedAndMerged(t *testing.T) {
 		t.Errorf("recording rule = %+v", recording)
 	}
 	// State and count cover the service's instances only: billing's two firing instances
-	// neither count nor make the rule firing.
-	if shared := resp.Data[1]; shared.LastEvaluation != nil || shared.Rules[0].State != "pending" || shared.Rules[0].ActiveAlerts != 1 {
+	// neither count nor make the rule firing. A rule that came in through an instance reports
+	// no health or last error, which are of the whole rule.
+	if shared := resp.Data[1]; shared.LastEvaluation != nil || shared.Rules[0].State != "pending" || shared.Rules[0].ActiveAlerts != 1 ||
+		shared.Rules[0].Health != "" || shared.Rules[0].LastError != "" {
 		t.Errorf("shared group = %+v", shared)
 	}
 	if loki := resp.Data[2].Rules[0]; loki.State != "firing" || loki.ActiveAlerts != 1 || loki.For != "" {
@@ -202,10 +205,17 @@ func TestAlertsIncludeTheLokiRuler(t *testing.T) {
 
 func TestRulesFailWhenARulerFails(t *testing.T) {
 	s, identity, fake := newRulesService(t, `{ source: prom, selector: '{service="api"}', loki_source: loki }`)
-	fake.set("/prometheus/api/v1/rules", `{"status":"success","data":{"groups":[{"name":"x","rules":[{"type":"silence","name":"x"}]}]}}`)
+	// A malformed rule of another service fails the request, but its names never reach the
+	// error.
+	fake.set("/prometheus/api/v1/rules", `{"status":"success","data":{"groups":[{"name":"billing-payments","rules":[
+		{"type":"silence","name":"BillingCardDeclines","labels":{"service":"billing"}}]}]}}`)
 	fake.set("/prometheus/api/v1/alerts", `{"status":"error","error":"ruler unavailable"}`)
-	if _, err := s.Rules(context.Background(), identity, "api", "production"); !isAPICode(err, api.CodeUpstreamError) || !strings.Contains(err.Error(), `unknown type "silence"`) {
+	_, err := s.Rules(context.Background(), identity, "api", "production")
+	if !isAPICode(err, api.CodeUpstreamError) || !strings.Contains(err.Error(), "unknown type") {
 		t.Errorf("rules: %v", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "Billing") || strings.Contains(err.Error(), "billing")) {
+		t.Errorf("error names another service's rule: %v", err)
 	}
 	if _, err := s.Alerts(context.Background(), identity, "api", "production"); !isAPICode(err, api.CodeUpstreamError) || !strings.Contains(err.Error(), "ruler unavailable") {
 		t.Errorf("alerts: %v", err)
@@ -224,5 +234,16 @@ func TestRulesAreTruncated(t *testing.T) {
 	// 150 + 50 rules; the second group's rest and the Loki group are left out.
 	if len(resp.Data) != 2 || len(resp.Data[0].Rules) != 150 || len(resp.Data[1].Rules) != 50 || !resp.Meta.Truncated {
 		t.Errorf("%d groups, truncated %v", len(resp.Data), resp.Meta.Truncated)
+	}
+
+	// Rules also stop at 3/4 of max_response_bytes, 3000 bytes.
+	identity.Limits.MaxResponseBytes = 4000
+	resp, err = s.Rules(context.Background(), identity, "api", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(resp.Data)
+	if len(resp.Data) != 1 || len(resp.Data[0].Rules) == 0 || len(resp.Data[0].Rules) >= 150 || len(encoded) > 4000 || !resp.Meta.Truncated {
+		t.Errorf("%d groups, %d bytes, truncated %v", len(resp.Data), len(encoded), resp.Meta.Truncated)
 	}
 }

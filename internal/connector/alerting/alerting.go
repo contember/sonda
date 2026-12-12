@@ -6,6 +6,7 @@ package alerting
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,9 @@ type Rule struct {
 	State         string            `json:"state"`
 }
 
+// ruleHealth holds the health values Prometheus and Loki report; others are reported as unknown.
+var ruleHealth = []string{"ok", "err", "unknown", ""}
+
 type response[T any] struct {
 	Status string `json:"status"`
 	Error  string `json:"error"`
@@ -92,9 +96,13 @@ func (c *Client) Rules(ctx context.Context) ([]RuleGroup, error) {
 		return nil, err
 	}
 	for _, group := range data.Groups {
-		for _, rule := range group.Rules {
+		for i, rule := range group.Rules {
+			// The rule may belong to another service, so the error names none of it.
 			if rule.Type != RuleAlerting && rule.Type != RuleRecording {
-				return nil, apierr.Upstream("source %s returned rule %q of group %q with unknown type %q", c.source.Name, rule.Name, group.Name, rule.Type)
+				return nil, apierr.Upstream("source %s returned a rule of unknown type", c.source.Name)
+			}
+			if !slices.Contains(ruleHealth, rule.Health) {
+				group.Rules[i].Health = "unknown"
 			}
 		}
 	}

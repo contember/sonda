@@ -795,15 +795,19 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   rulers' order, the alerts source's first, each with `source` (`prometheus`, `grafana`,
   `loki`), `name`, `file`, `interval`, `evaluationTime` and `lastEvaluation` (left out when the
   ruler reports the zero time of a group not evaluated yet).
-- A rule has `type` (`alerting` or `recording`; the connector refuses any other with
-  `upstream_error`), `name`, `query` (PromQL, LogQL, or Grafana's JSON of its queries), `for` and
-  `keepFiringFor` as Prometheus durations, labels, annotations as for alerts, `health` and
-  `lastError` (redacted). An alerting rule also has `state`, the most urgent state of the
-  service's active instances (`firing`, `error`, `nodata`, `pending`, `recovering`) or
-  `inactive`, and `activeAlerts`, their number. Instances of other services neither show nor
-  count.
-- Responses hold at most 200 rules and mark more as `truncated`. Group and rule names, files,
-  queries, labels, annotations and last errors are marked untrusted.
+- A rule has `type` (`alerting` or `recording`; the connector refuses any other with an
+  `upstream_error` that names no rule or group, because the rule may be another service's),
+  `name`, `query` (PromQL, LogQL, or Grafana's JSON of its queries), `for` and `keepFiringFor` as
+  Prometheus durations, labels, annotations as for alerts, `health` (`ok`, `err`, `unknown`;
+  any other value reads as `unknown`) and `lastError` (redacted). Health and last error are of
+  the whole rule, so only a rule whose own labels match the selector reports them; a rule that
+  came in through an instance leaves them empty. An alerting rule also has `state`, the most
+  urgent state of the service's active instances (`firing`, `error`, `nodata`, `pending`,
+  `recovering`) or `inactive`, and `activeAlerts`, their number. Instances of other services
+  neither show nor count.
+- Responses hold at most 200 rules, and stop earlier at 3/4 of `max_response_bytes` as log
+  lines do; either marks them `truncated`. Group and rule names, files, queries, labels,
+  annotations, health and last errors are marked untrusted.
 
 ### Grafana dashboards specifics
 
@@ -1719,8 +1723,10 @@ Rules:
 - **Alerts token.** The alerts and rules APIs return every alert and rule of the Prometheus or
   Loki tenant or the Grafana organization, so the credential reads them for all services;
   Sonda's selector filter is the only scope. A rule's query may name other services' series
-  (`up == 0`); it is returned as written when the rule belongs to the service. For Grafana, use a service account with the Viewer role in the organization that
-  holds the rules.
+  (`up == 0`); it is returned as written when the rule belongs to the service. Its health and
+  last error, which can quote other services' series, are returned only when the rule's own
+  labels match the selector. For Grafana, use a service account with the Viewer role in the
+  organization that holds the rules.
 - **Sonda's identity.** The signing key in the database is a credential: whoever reads it can
   assume every role that trusts the issuer, from anywhere. Whoever controls what the issuer URL
   serves (DNS, TLS certificate, a proxy in front of Sonda) can publish their own key and do the

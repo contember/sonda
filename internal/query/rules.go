@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"time"
 
@@ -18,11 +19,12 @@ const maxRules = 200
 
 var rulesUntrusted = []string{
 	"data[].name", "data[].file", "data[].rules[].name", "data[].rules[].query",
-	"data[].rules[].labels", "data[].rules[].annotations", "data[].rules[].lastError",
+	"data[].rules[].labels", "data[].rules[].annotations", "data[].rules[].health", "data[].rules[].lastError",
 }
 
 // Rules returns the service's alerting and recording rules from every ruler of its alerts
 // binding, groups in the rulers' order. As for alerts, a ruler that fails fails the request.
+// Rules stop at maxRules or at 3/4 of max_response_bytes, as log lines do.
 func (s *Service) Rules(ctx context.Context, identity *authz.Identity, service, env string) (api.Response[[]api.RuleGroup], error) {
 	scope, err := s.authz.AlertScope(identity, service, env)
 	if err != nil {
@@ -31,7 +33,7 @@ func (s *Service) Rules(ctx context.Context, identity *authz.Identity, service, 
 	recordQuery(ctx, scope.Target, scope.Selector())
 	matchers := scope.Matchers()
 	groups := []api.RuleGroup{}
-	left := maxRules
+	left, budget := maxRules, s.lineBudget(identity)
 	truncated := false
 	for _, ruler := range scope.Rulers() {
 		found, err := s.connectors.Alerting[ruler.Name].Rules(ctx)
@@ -43,10 +45,13 @@ func (s *Service) Rules(ctx context.Context, identity *authz.Identity, service, 
 			if len(shaped.Rules) == 0 {
 				continue
 			}
-			if len(shaped.Rules) > left {
-				shaped.Rules, truncated = shaped.Rules[:left], true
+			kept := fitRules(shaped.Rules, left, &budget)
+			left -= kept
+			if kept < len(shaped.Rules) {
+				// Stop at the first rule that does not fit, so no later one is shown after a gap.
+				truncated, left = true, 0
 			}
-			left -= len(shaped.Rules)
+			shaped.Rules = shaped.Rules[:kept]
 			if len(shaped.Rules) > 0 {
 				groups = append(groups, shaped)
 			}
@@ -60,6 +65,19 @@ func (s *Service) Rules(ctx context.Context, identity *authz.Identity, service, 
 		Truncated:   truncated,
 	}
 	return api.Response[[]api.RuleGroup]{Data: groups, Meta: meta}, nil
+}
+
+// fitRules returns how many of the rules fit within left rules and budget bytes of JSON, and
+// takes their size from budget.
+func fitRules(rules []api.Rule, left int, budget *int) int {
+	for i, rule := range rules {
+		encoded, err := json.Marshal(rule)
+		if i == left || err != nil || len(encoded) > *budget {
+			return i
+		}
+		*budget -= len(encoded)
+	}
+	return len(rules)
 }
 
 // scopeRuleGroup keeps the rules of the service: those whose own labels match every matcher of
@@ -84,25 +102,29 @@ func (s *Service) scopeRuleGroup(matchers []*labels.Matcher, ruler *config.Sourc
 				}
 			}
 		}
-		if !matchesAll(matchers, rule.Labels) && len(active) == 0 {
+		own := matchesAll(matchers, rule.Labels)
+		if !own && len(active) == 0 {
 			continue
 		}
-		shaped.Rules = append(shaped.Rules, s.shapeRule(rule, active))
+		shaped.Rules = append(shaped.Rules, s.shapeRule(rule, own, active))
 	}
 	return shaped
 }
 
 // shapeRule reports an alerting rule's state over the service's active instances only, so the
-// instances of other services neither show nor count.
-func (s *Service) shapeRule(rule alerting.Rule, active []string) api.Rule {
+// instances of other services neither show nor count. Health and the last error are of the
+// whole rule, so only a rule whose own labels match (own) reports them: the evaluation error
+// of a rule shared by services can quote another service's series.
+func (s *Service) shapeRule(rule alerting.Rule, own bool, active []string) api.Rule {
 	shaped := api.Rule{
 		Type:        string(rule.Type),
 		Name:        rule.Name,
 		Query:       rule.Query,
 		Labels:      maps.Clone(rule.Labels),
 		Annotations: s.annotations(rule.Annotations),
-		Health:      rule.Health,
-		LastError:   s.redactor.Redact(rule.LastError),
+	}
+	if own {
+		shaped.Health, shaped.LastError = rule.Health, s.redactor.Redact(rule.LastError)
 	}
 	if rule.Type != alerting.RuleAlerting {
 		return shaped
