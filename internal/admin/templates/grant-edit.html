@@ -8,7 +8,7 @@
     <div class="card-body">
       <div class="check-list">
         {{range .Capabilities}}
-        <label class="check-field"><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{if eq .Value "*"}}<span class="pill pill-warning">*</span> every capability except data{{else}}{{.Label}}{{end}}</label>
+        <label class="check-field"><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}> {{if eq .Value "*"}}<span class="pill pill-warning">*</span> every capability except data, audit and costs{{else}}{{.Label}}{{end}}</label>
         {{end}}
       </div>
     </div>

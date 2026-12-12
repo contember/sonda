@@ -865,7 +865,7 @@ func TestParseExistingSourceRules(t *testing.T) {
 		{"prometheus with account", [2]string{"type: prometheus\n", "type: prometheus\n    account_id: acc\n"}, "sources.prom.account_id is allowed only for cloudflare sources"},
 		{"loki with region", [2]string{"type: loki\n", "type: loki\n    region: eu-west-1\n"}, "sources.loki.region is allowed only for aws sources"},
 		{"loki logs with script", [2]string{`logs: { source: loki, selector: '{app="api"}' }`, `logs: { source: loki, selector: '{app="api"}', script: w }`}, "logs.script is not allowed for loki sources"},
-		{"empty environment", [2]string{"            errors: { source: sentry, project: api, environment: production }\n            logs: { source: loki, selector: '{app=\"api\"}' }\n            metrics: { source: prom, selector: '{job=\"api\"}' }\n", "            {}\n"}, "at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows or data is required"},
+		{"empty environment", [2]string{"            errors: { source: sentry, project: api, environment: production }\n            logs: { source: loki, selector: '{app=\"api\"}' }\n            metrics: { source: prom, selector: '{job=\"api\"}' }\n", "            {}\n"}, "at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data, audit or costs is required"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1203,6 +1203,16 @@ projects:
               certificates: [arn:aws:acm:eu-central-1:123456789012:certificate/0f6a2b1c-3d4e-4f50-8a6b-7c8d9e0f1a2b]
               lambdas: [shop-resize]
               eks_clusters: [shop-prod]
+              load_balancers: [arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188]
+              rds_cluster_parameter_groups: [shop-db-params]
+              rds_parameter_groups: [default.postgres16]
+              eks_access_entries: [shop-prod]
+              secrets: [shop/db-password]
+              security_groups: [sg-0123456789abcdef0]
+              vpcs: [vpc-0123456789abcdef0]
+              ecr_repositories: [shop/api]
+              alarms: ['shop-prod order sync lag']
+              autoscaling_groups: [shop-ci-runners, "shop ci spot"]
 `
 
 func TestParseResources(t *testing.T) {
@@ -1218,6 +1228,13 @@ func TestParseResources(t *testing.T) {
 	if !slices.Equal(b.RDSClusters, []string{"shop-db"}) || !slices.Equal(b.RDSInstances, []string{"shop-legacy"}) ||
 		!slices.Equal(b.ElastiCache, []string{"shop-cache"}) || len(b.Certificates) != 1 ||
 		!slices.Equal(b.Lambdas, []string{"shop-resize"}) || !slices.Equal(b.EKSClusters, []string{"shop-prod"}) {
+		t.Errorf("binding = %+v", b)
+	}
+	if len(b.LoadBalancers) != 1 || !slices.Equal(b.RDSClusterParameterGroups, []string{"shop-db-params"}) ||
+		!slices.Equal(b.RDSParameterGroups, []string{"default.postgres16"}) || !slices.Equal(b.EKSAccessEntries, []string{"shop-prod"}) ||
+		!slices.Equal(b.Secrets, []string{"shop/db-password"}) || !slices.Equal(b.SecurityGroups, []string{"sg-0123456789abcdef0"}) ||
+		!slices.Equal(b.VPCs, []string{"vpc-0123456789abcdef0"}) || !slices.Equal(b.ECRRepositories, []string{"shop/api"}) ||
+		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners", "shop ci spot"}) {
 		t.Errorf("binding = %+v", b)
 	}
 }
@@ -1239,6 +1256,16 @@ func TestParseResourcesErrors(t *testing.T) {
 		{"lambda ARN", [2]string{"[shop-resize]", "[arn:aws:lambda:eu-central-1:123456789012:function:shop-resize]"}, "must be a Lambda function name"},
 		{"lambda alias", [2]string{"[shop-resize]", "['shop-resize:live']"}, "must be a Lambda function name"},
 		{"eks ARN", [2]string{"[shop-prod]", "[arn:aws:eks:eu-central-1:123456789012:cluster/shop-prod]"}, "must be an EKS cluster name"},
+		{"load balancer name", [2]string{"[arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188]", "[shop]"}, "must be the ARN of an Application or Network Load Balancer"},
+		{"load balancer region", [2]string{"elasticloadbalancing:eu-central-1", "elasticloadbalancing:us-east-1"}, "load_balancers: \"arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188\" is not in the region"},
+		{"uppercase parameter group", [2]string{"[shop-db-params]", "[Shop-DB-Params]"}, "must be a lowercase DB cluster parameter group name"},
+		{"secret ARN", [2]string{"[shop/db-password]", "['arn:aws:secretsmanager:eu-central-1:123456789012:secret:shop/db-password-AbCdEf']"}, "must be a Secrets Manager secret name"},
+		{"security group name", [2]string{"[sg-0123456789abcdef0]", "[shop-web]"}, "must be a security group ID"},
+		{"vpc name", [2]string{"[vpc-0123456789abcdef0]", "[shop-vpc]"}, "must be a VPC ID"},
+		{"ecr URI", [2]string{"[shop/api]", "[123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop/api]"}, "must be an ECR repository name"},
+		{"alarm ARN", [2]string{"['shop-prod order sync lag']", "['arn:aws:cloudwatch:eu-central-1:123456789012:alarm:lag']"}, "must be a CloudWatch alarm name"},
+		{"alarm with newline", [2]string{"['shop-prod order sync lag']", "[\"lag\\nother\"]"}, "must be a CloudWatch alarm name"},
+		{"autoscaling group with newline", [2]string{"[shop-ci-runners, \"shop ci spot\"]", "[\"ci\\nrunners\"]"}, "must be an Auto Scaling group name"},
 		{"another source type", [2]string{"aws: { type: aws, region: eu-central-1 }", "aws: { type: tempo, url: https://tempo.example }"}, "expected aws"},
 	}
 	for _, tt := range tests {
@@ -1267,7 +1294,7 @@ projects:
             resources: { source: aws }
 `
 	_, err := Parse([]byte(config), env(nil))
-	if err == nil || !strings.Contains(err.Error(), "at least one of rds_clusters, rds_instances, elasticache, certificates, lambdas or eks_clusters is required") {
+	if err == nil || !strings.Contains(err.Error(), "at least one of rds_clusters, rds_instances, elasticache, certificates, lambdas, eks_clusters, load_balancers") {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -1675,5 +1702,58 @@ func TestParseR2AndWorkflowsRejections(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseCosts(t *testing.T) {
+	cfg, err := Parse([]byte(`
+sources:
+  aws: { type: aws, region: eu-central-1 }
+projects:
+  platform:
+    services:
+      account:
+        environments:
+          production:
+            costs: { source: aws }
+`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := cfg.Services["account"].Environments["production"]
+	if got := e.Capabilities(); !slices.Equal(got, []api.Capability{api.CapabilityCosts}) || e.Costs.Source.Name != "aws" {
+		t.Errorf("capabilities = %v", got)
+	}
+}
+
+func TestParseAudit(t *testing.T) {
+	const base = `
+sources:
+  aws: { type: aws, region: eu-central-1 }
+  loki: { type: loki, url: "http://loki:3100" }
+projects:
+  platform:
+    services:
+      account:
+        environments:
+          production:
+            audit: AUDIT
+`
+	cfg, err := Parse([]byte(strings.Replace(base, "AUDIT", "{ source: aws }", 1)), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := cfg.Services["account"].Environments["production"]
+	if got := e.Capabilities(); !slices.Equal(got, []api.Capability{api.CapabilityAudit}) || e.Audit.Source.Name != "aws" || e.Costs != nil {
+		t.Errorf("capabilities = %v, binding = %+v", got, e.Audit)
+	}
+	for binding, want := range map[string]string{
+		"{ source: loki }":                      "expected aws",
+		"{ source: aws, log_groups: [/a] }":     "field log_groups not found",
+		"{ source: aws, regions: [us-east-1] }": "field regions not found",
+	} {
+		if _, err := Parse([]byte(strings.Replace(base, "AUDIT", binding, 1)), env(nil)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v, want containing %q", binding, err, want)
+		}
 	}
 }

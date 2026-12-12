@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/contember/sonda/api"
 )
@@ -134,13 +135,73 @@ func imagesRequest(r *http.Request) (api.ImagesRequest, error) {
 	return api.ImagesRequest{Environment: params.Get("env"), Repository: params.Get("repository"), Limit: limit}, nil
 }
 
-// resources reads the current configuration state; the range selects only the events.
+// resources reads the current configuration state; the range selects only the events, alarm
+// history and scaling activities, and kinds (comma-separated binding lists) the resources read.
 func (s *Server) resources(r *http.Request) (any, error) {
 	w, err := windowFromQuery(r)
 	if err != nil {
 		return nil, err
 	}
-	return s.query.Resources(r.Context(), identityFrom(r.Context()), r.PathValue("service"), w)
+	var kinds []string
+	if param := r.URL.Query().Get("kinds"); param != "" {
+		kinds = strings.Split(param, ",")
+	}
+	return s.query.Resources(r.Context(), identityFrom(r.Context()), r.PathValue("service"), w, kinds)
+}
+
+// findings reads GuardDuty findings updated in the window.
+func (s *Server) findings(r *http.Request) (any, error) {
+	w, err := windowFromQuery(r)
+	if err != nil {
+		return nil, err
+	}
+	minSeverity, err := intParam(r, "min_severity", 0)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", 0)
+	if err != nil {
+		return nil, err
+	}
+	return s.query.Findings(r.Context(), identityFrom(r.Context()), r.PathValue("service"), api.FindingsRequest{Window: w, MinSeverity: minSeverity, Limit: limit})
+}
+
+// auditEvents reads CloudTrail events in the window; read_only=true includes read-only events.
+func (s *Server) auditEvents(r *http.Request) (any, error) {
+	w, err := windowFromQuery(r)
+	if err != nil {
+		return nil, err
+	}
+	readOnly, err := boolParam(r, "read_only", false)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", 0)
+	if err != nil {
+		return nil, err
+	}
+	params := r.URL.Query()
+	req := api.AuditEventsRequest{Window: w, User: params.Get("user"), Event: params.Get("event"), Resource: params.Get("resource"), ReadOnly: readOnly, Limit: limit}
+	return s.query.AuditEvents(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
+}
+
+func (s *Server) trails(r *http.Request) (any, error) {
+	return s.query.Trails(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
+}
+
+// costs reads the account's costs from start to end (dates, end exclusive); by takes
+// service and usage_type, comma-separated.
+func (s *Server) costs(r *http.Request) (any, error) {
+	monthly, err := boolParam(r, "monthly", false)
+	if err != nil {
+		return nil, err
+	}
+	params := r.URL.Query()
+	req := api.CostsRequest{Environment: params.Get("env"), Start: params.Get("start"), End: params.Get("end"), Monthly: monthly}
+	if by := params.Get("by"); by != "" {
+		req.GroupBy = strings.Split(by, ",")
+	}
+	return s.query.Costs(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
 }
 
 // alerts takes only env: alerts are current state.

@@ -1,6 +1,8 @@
 // Package aws queries CloudWatch Logs Insights, CloudWatch Metrics, RDS Performance Insights,
 // load balancer access logs in S3, the tasks of ECS services, ECR images with their scan
-// findings, and the configuration of RDS, ElastiCache, ACM, Lambda and EKS resources.
+// findings, and the configuration of RDS, ElastiCache, ACM, Lambda, EKS, load balancer, Secrets
+// Manager (metadata only), VPC, ECR repository, CloudWatch alarm and Auto Scaling resources,
+// and an account's GuardDuty findings, CloudTrail events, costs and budgets.
 package aws
 
 import (
@@ -14,16 +16,26 @@ import (
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
+	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
+	"github.com/aws/aws-sdk-go-v2/service/budgets"
+	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/costexplorer"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache"
+	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
+	"github.com/aws/aws-sdk-go-v2/service/guardduty"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
 	"github.com/aws/aws-sdk-go-v2/service/pi"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
+	"github.com/aws/aws-sdk-go-v2/service/route53resolver"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 
@@ -52,19 +64,33 @@ type metricsAPI interface {
 }
 
 type Client struct {
-	source   *config.Source
-	logs     logsAPI
-	metrics  metricsAPI
-	identity identityAPI
-	ecs      ecsAPI
-	ecr      ecrAPI
-	rds      rdsAPI
-	cache    elastiCacheAPI
-	acm      acmAPI
-	lambda   lambdaAPI
-	eks      eksAPI
-	s3       s3API
-	pi       piAPI
+	source       *config.Source
+	logs         logsAPI
+	metrics      metricsAPI
+	identity     identityAPI
+	ecs          ecsAPI
+	ecr          ecrAPI
+	rds          rdsAPI
+	cache        elastiCacheAPI
+	acm          acmAPI
+	lambda       lambdaAPI
+	eks          eksAPI
+	s3           s3API
+	pi           piAPI
+	elb          elbAPI
+	secrets      secretsAPI
+	ec2          ec2API
+	resolver     resolverAPI
+	repositories repositoryAPI
+	alarms       alarmAPI
+	autoscaling  autoScalingAPI
+	guardDuty    guardDutyAPI
+	cloudTrail   cloudTrailAPI
+	costExplorer costExplorerAPI
+	budgets      budgetsAPI
+	organization organizationsAPI
+	// costCache keeps Cost Explorer results and counts the billed requests.
+	costCache *costCache
 	// scans keeps the scan summaries of listed images.
 	scans *scanCache
 	// accountMu guards accountID, the account of Sonda's credentials once resolved.
@@ -77,9 +103,10 @@ type Client struct {
 
 // New uses cfg from awsauth.Config, whose credentials are resolved on the first request.
 func New(src *config.Source, cfg sdkaws.Config) *Client {
-	c := newClient(src, cloudwatchlogs.NewFromConfig(cfg), cloudwatch.NewFromConfig(cfg), sts.NewFromConfig(cfg))
+	metrics, registry := cloudwatch.NewFromConfig(cfg), ecr.NewFromConfig(cfg)
+	c := newClient(src, cloudwatchlogs.NewFromConfig(cfg), metrics, sts.NewFromConfig(cfg))
 	c.ecs = ecs.NewFromConfig(cfg)
-	c.ecr = ecr.NewFromConfig(cfg)
+	c.ecr, c.repositories = registry, registry
 	c.rds = rds.NewFromConfig(cfg)
 	c.cache = elasticache.NewFromConfig(cfg)
 	c.acm = acm.NewFromConfig(cfg)
@@ -87,6 +114,17 @@ func New(src *config.Source, cfg sdkaws.Config) *Client {
 	c.eks = eks.NewFromConfig(cfg)
 	c.s3 = s3.NewFromConfig(cfg)
 	c.pi = pi.NewFromConfig(cfg)
+	c.elb = elb.NewFromConfig(cfg)
+	c.secrets = secretsmanager.NewFromConfig(cfg)
+	c.ec2 = ec2.NewFromConfig(cfg)
+	c.resolver = route53resolver.NewFromConfig(cfg)
+	c.alarms = metrics
+	c.autoscaling = autoscaling.NewFromConfig(cfg)
+	c.guardDuty = guardduty.NewFromConfig(cfg)
+	c.cloudTrail = cloudtrail.NewFromConfig(cfg)
+	c.costExplorer = costexplorer.NewFromConfig(cfg, func(o *costexplorer.Options) { o.Region = billingRegion })
+	c.budgets = budgets.NewFromConfig(cfg, func(o *budgets.Options) { o.Region = billingRegion })
+	c.organization = organizations.NewFromConfig(cfg, func(o *organizations.Options) { o.Region = billingRegion })
 	return c
 }
 
@@ -97,6 +135,7 @@ func newClient(src *config.Source, logs logsAPI, metrics metricsAPI, identity id
 		metrics:   metrics,
 		identity:  identity,
 		scans:     newScanCache(time.Now),
+		costCache: newCostCache(time.Now),
 		firstPoll: 250 * time.Millisecond,
 		maxPoll:   2 * time.Second,
 	}
@@ -143,4 +182,11 @@ func (c *Client) apiError(operation string, err error) error {
 		return apierr.Upstream("source %s: AWS throttled %s (%s); retry later", c.source.Name, operation, code)
 	}
 	return apierr.Upstream("source %s: %s failed: %s: %s", c.source.Name, operation, code, apiErr.ErrorMessage())
+}
+
+// isCode reports whether err is an AWS API error with the code, for services such as EC2 that
+// model no exception types.
+func isCode(err error, code string) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == code
 }

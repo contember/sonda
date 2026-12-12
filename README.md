@@ -20,7 +20,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **AWS Application Load Balancer** access logs in S3 | logs |
 | **AWS ECS** running tasks, deployments, service events and task definitions (variable names only) | workloads |
 | **AWS ECR** images and their scan findings | images |
-| **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry | resources |
+| **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry; load balancer listeners and TLS policies, RDS parameters, EKS access entries, secret metadata, security groups, VPC NAT/endpoints/Resolver, ECR repository settings, CloudWatch alarms, Auto Scaling activity | resources |
 | **Grafana Tempo** | traces |
 | **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
 | **Grafana** managed alerting; dashboard panels and queries, never their data | alerts and rules; dashboards (server-wide grant) |
@@ -103,7 +103,9 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda workloads <svc>` | Kubernetes pods or ECS tasks with their image digests, rollouts and events; a cluster's nodes |
 | `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings |
-| `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry |
+| `sonda audit findings\|events\|trails <svc>` | An AWS account's GuardDuty findings, CloudTrail events (read-only ones only with `--read-only`) and trails |
+| `sonda costs <svc> [--by service,usage_type] [--monthly]` | An AWS account's costs per day or month with its budgets (cached for an hour, capped per day) |
+| `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry; and the configuration of the other bound kinds (`--kind` selects) |
 | `sonda alerts <svc>` | Active alerts of Prometheus, Grafana or Loki alerting rules |
 | `sonda rules <svc>` | The alerting and recording rules behind them: query, `for`, labels, health, last error, state |
 | `sonda workflows <svc> [--workflow W]`, `sonda workflow <svc> <workflow> <instance>` | Cloudflare Workflows of the service's Worker script, their instances, one instance with its steps |
@@ -170,9 +172,12 @@ parts that matter for security:
   - ECR `repositories`: 1 to 20 exact repository names (not ARNs or URIs) whose images the
     `images` capability reads.
   - AWS resources: any of `rds_clusters`, `rds_instances`, `elasticache` (replication group
-    IDs), `certificates` (ACM certificate ARNs), `lambdas` and `eks_clusters`, exact identifiers,
-    at most 20 per kind (50 certificates). Sonda reads only their descriptions; it keeps the names of Lambda
-    environment variables and drops their values.
+    IDs), `certificates` (ACM certificate ARNs), `lambdas`, `eks_clusters`, `load_balancers`
+    (ARNs), `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster
+    names), `secrets` (names), `security_groups` and `vpcs` (IDs), `ecr_repositories`, `alarms`
+    and `autoscaling_groups`, exact identifiers, at most 20 per kind (50 certificates and
+    alarms). Sonda reads only their descriptions; it keeps the names of Lambda environment
+    variables and drops their values, and never reads a secret's value.
   - Vercel `project` and `environment`: the project ID (`prj_…`, not the name) and the Vercel
     environment, e.g. `production` or `preview`.
   - Alerts `selector`: a Prometheus selector over the alert labels, with the same rule as above.
@@ -182,12 +187,17 @@ parts that matter for security:
     the selector, or, for an alerting rule, when one of its active alerts does.
   - Contember `project` and `stage`, with an optional `entities` allow list and
     `deny_fields`. The API key's role is the main boundary (see below).
+  - AWS `audit`: only the `source`; it reads the GuardDuty findings, CloudTrail events and
+    trails of that source's account, so put it on a service that stands for the account.
+  - AWS `costs`: only the `source`; it reads the Cost Explorer costs and budgets of that
+    source's account.
 - **Grants** give an identity capabilities (`errors`, `logs`, `metrics`, `traces`, `workloads`, `images`,
-  `resources`, `alerts`, `workflows`, `data`) in project environments, e.g. `logs` in `production` of project `engine`. A grant covers every
+  `resources`, `alerts`, `workflows`, `data`, `audit`, `costs`) in project environments, e.g. `logs` in `production` of project `engine`. A grant covers every
   service of the project that configures the capability in that environment, including services
   added to the project later. `data` is the exception: it is granted per service, e.g. `data` in
   `production` of service `shop-api`, and opens only that service's data binding; it is never
-  implied by the others. Anything else is not found. A `traces` grant also decides which spans of a
+  implied by the others. `audit` and `costs` are opened only by a grant that names them, never by
+  the `*` capability. Anything else is not found. A `traces` grant also decides which spans of a
   trace an identity sees in full; spans of other services are reduced to service, timing and
   status.
 - **Wildcard grants**: `*` in the project, the environment or the capability of a grant matches

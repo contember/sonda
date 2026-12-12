@@ -84,6 +84,52 @@ type fakeResources struct {
 	updateInputs   []*elasticache.DescribeUpdateActionsInput
 	versions       []ekstypes.ClusterVersionInformation
 	majorCalls     int
+	// parameterPages are the pages of one parameter group, served in order by Marker.
+	parameterPages [][]rdstypes.Parameter
+	parameterErr   error
+	accessEntries  map[string]*ekstypes.AccessEntry
+	accessPolicies map[string][]ekstypes.AssociatedAccessPolicy
+}
+
+func (f *fakeResources) parameterPage(marker *string) ([]rdstypes.Parameter, *string) {
+	i := 0
+	if marker != nil {
+		i, _ = strconv.Atoi(*marker)
+	}
+	if i >= len(f.parameterPages) {
+		return nil, nil
+	}
+	var next *string
+	if i+1 < len(f.parameterPages) {
+		next = sdkaws.String(strconv.Itoa(i + 1))
+	}
+	return f.parameterPages[i], next
+}
+
+func (f *fakeResources) DescribeDBClusterParameters(_ context.Context, in *rds.DescribeDBClusterParametersInput, _ ...func(*rds.Options)) (*rds.DescribeDBClusterParametersOutput, error) {
+	page, next := f.parameterPage(in.Marker)
+	return &rds.DescribeDBClusterParametersOutput{Parameters: page, Marker: next}, f.parameterErr
+}
+
+func (f *fakeResources) DescribeDBParameters(_ context.Context, in *rds.DescribeDBParametersInput, _ ...func(*rds.Options)) (*rds.DescribeDBParametersOutput, error) {
+	page, next := f.parameterPage(in.Marker)
+	return &rds.DescribeDBParametersOutput{Parameters: page, Marker: next}, f.parameterErr
+}
+
+func (f *fakeResources) ListAccessEntries(context.Context, *eks.ListAccessEntriesInput, ...func(*eks.Options)) (*eks.ListAccessEntriesOutput, error) {
+	out := &eks.ListAccessEntriesOutput{}
+	for principal := range f.accessEntries {
+		out.AccessEntries = append(out.AccessEntries, principal)
+	}
+	return out, nil
+}
+
+func (f *fakeResources) DescribeAccessEntry(_ context.Context, in *eks.DescribeAccessEntryInput, _ ...func(*eks.Options)) (*eks.DescribeAccessEntryOutput, error) {
+	return &eks.DescribeAccessEntryOutput{AccessEntry: f.accessEntries[sdkaws.ToString(in.PrincipalArn)]}, nil
+}
+
+func (f *fakeResources) ListAssociatedAccessPolicies(_ context.Context, in *eks.ListAssociatedAccessPoliciesInput, _ ...func(*eks.Options)) (*eks.ListAssociatedAccessPoliciesOutput, error) {
+	return &eks.ListAssociatedAccessPoliciesOutput{ClusterName: in.ClusterName, PrincipalArn: in.PrincipalArn, AssociatedAccessPolicies: f.accessPolicies[sdkaws.ToString(in.PrincipalArn)]}, nil
 }
 
 func (f *fakeResources) DescribeDBClusters(context.Context, *rds.DescribeDBClustersInput, ...func(*rds.Options)) (*rds.DescribeDBClustersOutput, error) {

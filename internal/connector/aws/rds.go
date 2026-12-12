@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 
+	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/authz"
 )
@@ -24,6 +26,8 @@ type rdsAPI interface {
 	DescribeDBClusterSnapshots(ctx context.Context, in *rds.DescribeDBClusterSnapshotsInput, opts ...func(*rds.Options)) (*rds.DescribeDBClusterSnapshotsOutput, error)
 	DescribeDBSnapshots(ctx context.Context, in *rds.DescribeDBSnapshotsInput, opts ...func(*rds.Options)) (*rds.DescribeDBSnapshotsOutput, error)
 	DescribeEvents(ctx context.Context, in *rds.DescribeEventsInput, opts ...func(*rds.Options)) (*rds.DescribeEventsOutput, error)
+	DescribeDBClusterParameters(ctx context.Context, in *rds.DescribeDBClusterParametersInput, opts ...func(*rds.Options)) (*rds.DescribeDBClusterParametersOutput, error)
+	DescribeDBParameters(ctx context.Context, in *rds.DescribeDBParametersInput, opts ...func(*rds.Options)) (*rds.DescribeDBParametersOutput, error)
 }
 
 const (
@@ -34,6 +38,8 @@ const (
 	maxSnapshots = 500
 	// maxResourceEvents stops reading the events of one database.
 	maxResourceEvents = 500
+	// maxParameters stops reading one parameter group; an engine has fewer than 500.
+	maxParameters = 1000
 )
 
 // RDSCluster describes a bound DB cluster. A cluster that does not exist is a configuration
@@ -301,4 +307,75 @@ func (c *Client) RDSEvents(ctx context.Context, scope authz.ResourceScope, sourc
 		}
 		marker = out.Marker
 	}
+}
+
+// RDSParameters reads the parameters of a bound parameter group that have a value: a DB cluster
+// parameter group when cluster is true, otherwise a DB parameter group. The response does not
+// name the group, so the scope check is on the request. It reports whether the list was cut.
+func (c *Client) RDSParameters(ctx context.Context, scope authz.ResourceScope, group string, cluster bool) ([]api.Parameter, bool, error) {
+	if (cluster && !scope.HasRDSClusterParameterGroup(group)) || (!cluster && !scope.HasRDSParameterGroup(group)) {
+		return nil, false, c.outsideScope()
+	}
+	var (
+		parameters []api.Parameter
+		marker     *string
+		read       int
+	)
+	for {
+		var (
+			page      []rdstypes.Parameter
+			next      *string
+			err       error
+			operation string
+		)
+		if cluster {
+			operation = "DescribeDBClusterParameters"
+			var out *rds.DescribeDBClusterParametersOutput
+			out, err = c.rds.DescribeDBClusterParameters(ctx, &rds.DescribeDBClusterParametersInput{DBClusterParameterGroupName: sdkaws.String(group), MaxRecords: sdkaws.Int32(rdsPage), Marker: marker})
+			if err == nil {
+				page, next = out.Parameters, out.Marker
+			}
+		} else {
+			operation = "DescribeDBParameters"
+			var out *rds.DescribeDBParametersOutput
+			out, err = c.rds.DescribeDBParameters(ctx, &rds.DescribeDBParametersInput{DBParameterGroupName: sdkaws.String(group), MaxRecords: sdkaws.Int32(rdsPage), Marker: marker})
+			if err == nil {
+				page, next = out.Parameters, out.Marker
+			}
+		}
+		var notFound *rdstypes.DBParameterGroupNotFoundFault
+		if errors.As(err, &notFound) {
+			return nil, false, apierr.Upstream("source %s: parameter group %s not found", c.source.Name, group)
+		}
+		if err != nil {
+			return nil, false, c.apiError(operation, err)
+		}
+		read += len(page)
+		for _, p := range page {
+			if p.ParameterValue == nil {
+				continue
+			}
+			parameters = append(parameters, api.Parameter{
+				Name:        sdkaws.ToString(p.ParameterName),
+				Value:       sdkaws.ToString(p.ParameterValue),
+				Source:      sdkaws.ToString(p.Source),
+				ApplyType:   sdkaws.ToString(p.ApplyType),
+				ApplyMethod: string(p.ApplyMethod),
+			})
+		}
+		if next == nil || sdkaws.ToString(next) == "" {
+			break
+		}
+		if read >= maxParameters {
+			sortParameters(parameters)
+			return parameters, true, nil
+		}
+		marker = next
+	}
+	sortParameters(parameters)
+	return parameters, false, nil
+}
+
+func sortParameters(parameters []api.Parameter) {
+	slices.SortFunc(parameters, func(a, b api.Parameter) int { return strings.Compare(a.Name, b.Name) })
 }

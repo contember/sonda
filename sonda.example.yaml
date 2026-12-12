@@ -211,9 +211,27 @@ projects:
       #         certificates: [arn:aws:acm:eu-west-1:123456789012:certificate/0f6a2b1c-3d4e-4f50-8a6b-7c8d9e0f1a2b]
       #         lambdas: [engine-thumbnails]
       #         eks_clusters: [prod]
+      #         # Configuration reads; each kind needs its own describe actions on the role.
+      #         load_balancers: [arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/engine/50dc6c495c0c9188]
+      #         rds_cluster_parameter_groups: [engine-cluster-params]
+      #         eks_access_entries: [prod]
+      #         secrets: [engine/database]
+      #         security_groups: [sg-0123456789abcdef0]
+      #         vpcs: [vpc-0123456789abcdef0]
+      #         ecr_repositories: [engine]
+      #         alarms: [engine-queue-age]
+      #         autoscaling_groups: [ci-runners]
       #   # With CloudWatch metrics, a signal is a mapping with a metric name and a statistic.
       #   signals:
       #     cpu: { metric: CPUUtilization, stat: Average }
+      # A service that stands for the AWS account: GuardDuty findings, CloudTrail events and
+      # trails of the account of aws-prod. Only a grant naming audit opens it, never *.
+      # aws-account:
+      #   environments:
+      #     production:
+      #       audit: { source: aws-prod }
+      #       # Cost Explorer costs and budgets of the account; also only by a grant naming it.
+      #       costs: { source: aws-prod }
 
       # Web firewall logs hold end users' IP addresses and request headers. aggregate_fields
       # makes the binding aggregate-only: a query must aggregate with stats and may reference
