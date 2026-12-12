@@ -382,7 +382,7 @@ func encodedJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// The lookup cap counts distinct UIDs while the dashboard is read, so the 21st is never looked up.
+// Only the first maxDatasourceLookups distinct UIDs are looked up, in dashboard order.
 func TestDashboardCapsDatasourceLookups(t *testing.T) {
 	var panels []string
 	for i := range maxDatasourceLookups + 5 {
@@ -421,9 +421,12 @@ func TestDashboardHidesInvalidLibraryUIDs(t *testing.T) {
 	}
 }
 
-// A cancelled request stops the lookups instead of running the rest.
+// A cancelled request ends with context.Canceled after the lookup in flight; the remaining UIDs
+// are neither requested nor audited. The HTTP client alone already ends it, so the loop's own
+// ctx check is not observable here.
 func TestDashboardStopsLookupsWhenCancelled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	recorded, record := audit.WithRecord(context.Background())
+	ctx, cancel := context.WithCancel(recorded)
 	defer cancel()
 	var lookups int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -447,6 +450,16 @@ func TestDashboardStopsLookupsWhenCancelled(t *testing.T) {
 	}
 	if lookups != 1 {
 		t.Errorf("%d lookups after cancelling, want 1", lookups)
+	}
+	_, _, queries := record.Snapshot()
+	var audited int
+	for _, q := range queries {
+		if strings.Contains(q, "/api/datasources/uid/") {
+			audited++
+		}
+	}
+	if audited != 1 {
+		t.Errorf("audited lookups = %d (%v), want 1", audited, queries)
 	}
 }
 
