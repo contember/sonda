@@ -13,6 +13,7 @@ import (
 	"github.com/contember/sonda/internal/connector/awsauth"
 	"github.com/contember/sonda/internal/connector/cloudflare"
 	"github.com/contember/sonda/internal/connector/contember"
+	"github.com/contember/sonda/internal/connector/grafana"
 	"github.com/contember/sonda/internal/connector/kubernetes"
 	"github.com/contember/sonda/internal/connector/loki"
 	"github.com/contember/sonda/internal/connector/prometheus"
@@ -37,6 +38,8 @@ type Connectors struct {
 	// Alerting holds a client for every Prometheus and Grafana source.
 	Alerting  map[string]*alerting.Client
 	Contember map[string]*contember.Client
+	// Grafana reads dashboards of every grafana source.
+	Grafana map[string]*grafana.Client
 	// Handshake reads TLS and SSH handshakes of public hosts; it is bound to no source.
 	Handshake *handshake.Prober
 }
@@ -55,6 +58,7 @@ func NewConnectors(cfg *config.Config, identity *issuer.Issuer) (Connectors, err
 		Vercel:     map[string]*vercel.Client{},
 		Alerting:   map[string]*alerting.Client{},
 		Contember:  map[string]*contember.Client{},
+		Grafana:    map[string]*grafana.Client{},
 	}
 	var sourceURLs []string
 	for _, src := range cfg.Sources {
@@ -114,6 +118,7 @@ func (c Connectors) add(name string, src *config.Source, client *http.Client) er
 		c.Kubernetes[name] = kubernetes.New(src, client)
 	case config.SourceGrafana:
 		c.Alerting[name] = alerting.New(src, client)
+		c.Grafana[name] = grafana.New(src, client)
 	case config.SourceVercel:
 		c.Vercel[name] = vercel.New(src, client)
 	case config.SourceContember:

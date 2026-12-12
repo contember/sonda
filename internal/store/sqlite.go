@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS identity_server_grants (
 	PRIMARY KEY (identity, capability)
 );
 
+-- Grants of the server-wide dashboards capability. Not in identity_server_grants: a Sonda that
+-- reads that table fails on a capability it does not know, so an older one ignores only this.
+CREATE TABLE IF NOT EXISTS identity_dashboard_grants (
+	identity   TEXT NOT NULL REFERENCES identities (name) ON DELETE CASCADE,
+	capability TEXT NOT NULL,
+	PRIMARY KEY (identity, capability)
+);
+
 -- People who sign in to the admin UI through admin.oauth, each as one identity. A person is
 -- matched by the issuer and the subject of their access token, never by a name or an address.
 CREATE TABLE IF NOT EXISTS identity_people (

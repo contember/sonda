@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/identities"
 	"github.com/contember/sonda/internal/store"
 )
@@ -72,6 +73,8 @@ type identityPage struct {
 	// DataOptions are the service environments whose data can still be granted.
 	DataOptions []dataGrant
 	Handshake   string
+	// Dashboards is the dashboards grant's value, empty when no grafana source is configured.
+	Dashboards  string
 	Limits      []limitField
 	LimitsError string
 	// SignIn is set when people sign in through admin.oauth and can be linked to an identity.
@@ -224,6 +227,9 @@ func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fi
 		page.Grants.Rules[i].EditURL = "/admin/identities/" + identity.Name + "/grants/edit?" + page.Grants.Rules[i].EditQuery()
 	}
 	page.Handshake = grantValue(identities.Grant{Capability: api.CapabilityHandshake})
+	if dashboards := (identities.Grant{Capability: api.CapabilityDashboards}); h.configured(dashboards) {
+		page.Dashboards = grantValue(dashboards)
+	}
 	for _, svcName := range sortedKeys(h.cfg.Services) {
 		svc := h.cfg.Services[svcName]
 		for _, envName := range sortedKeys(svc.Environments) {
@@ -644,6 +650,14 @@ func (h *Handler) configured(g identities.Grant) bool {
 	if !g.Valid() {
 		return false
 	}
+	if g.Capability == api.CapabilityDashboards {
+		for _, src := range h.cfg.Sources {
+			if src.Type == config.SourceGrafana {
+				return true
+			}
+		}
+		return false
+	}
 	if identities.ServerWide(g.Capability) {
 		return true
 	}
@@ -674,8 +688,11 @@ func (h *Handler) configured(g identities.Grant) bool {
 }
 
 // grantTarget names what a grant covers: its project, its service for a per-service grant, or
-// public hosts for a server-wide grant.
+// public hosts or Grafana dashboards for a server-wide grant.
 func grantTarget(g identities.Grant) string {
+	if g.Capability == api.CapabilityDashboards {
+		return "Grafana dashboards"
+	}
 	if identities.ServerWide(g.Capability) {
 		return "public hosts"
 	}

@@ -101,6 +101,9 @@ const (
 	// CapabilityHandshake reads the TLS or SSH handshake or the JWKS of a public host. It
 	// belongs to no service, so it is not in Capabilities, and only a grant naming it opens it.
 	CapabilityHandshake Capability = "handshake"
+	// CapabilityDashboards reads the panels and query text of Grafana dashboards, never their
+	// data. Like handshake it belongs to no service and only a grant naming it opens it.
+	CapabilityDashboards Capability = "dashboards"
 )
 
 // Capabilities lists every capability in display order.
@@ -1213,4 +1216,78 @@ type JWK struct {
 	Crv *string `json:"crv"`
 	// KeyBits is the RSA modulus length or the EC curve size; null otherwise.
 	KeyBits *int `json:"keyBits"`
+}
+
+// Dashboard is the structure and query text of a Grafana dashboard, never its data. Titles,
+// descriptions, names and queries are written by people.
+type Dashboard struct {
+	UID     string   `json:"uid"`
+	Title   string   `json:"title"`
+	Folder  string   `json:"folder,omitempty"`
+	Version int      `json:"version"`
+	Link    string   `json:"link"`
+	Tags    []string `json:"tags,omitempty"`
+	// Variables are the template variables, in dashboard order.
+	Variables []DashboardVariable `json:"variables"`
+	// Panels are flattened in dashboard order; rows are not panels, they name Row.
+	Panels []DashboardPanel `json:"panels"`
+}
+
+type DashboardVariable struct {
+	Name       string               `json:"name"`
+	Type       string               `json:"type"`
+	Label      string               `json:"label,omitempty"`
+	Datasource *DashboardDatasource `json:"datasource,omitempty"`
+	// Query is the variable's query, its options (custom, interval) or its value (constant,
+	// textbox).
+	Query string `json:"query,omitempty"`
+	// Current is the saved value of a custom, constant, interval, textbox or datasource
+	// variable. Other types read their values from a datasource, so theirs is left out.
+	Current []string `json:"current,omitempty"`
+}
+
+type DashboardPanel struct {
+	// Row is the title of the row the panel is in, empty above the first row.
+	Row         string               `json:"row,omitempty"`
+	ID          int                  `json:"id"`
+	Title       string               `json:"title"`
+	Type        string               `json:"type"`
+	Description string               `json:"description,omitempty"`
+	Datasource  *DashboardDatasource `json:"datasource,omitempty"`
+	// LibraryPanel is set for a library panel; its model replaced the dashboard's copy.
+	LibraryPanel *LibraryPanel     `json:"libraryPanel,omitempty"`
+	Targets      []DashboardTarget `json:"targets"`
+}
+
+type LibraryPanel struct {
+	UID  string `json:"uid"`
+	Name string `json:"name,omitempty"`
+	// Unresolved reports that the library panel was not resolved: Grafana answered 403 or 404,
+	// the UID is invalid (then UID is empty) or the lookup cap was reached. The panel is then the
+	// dashboard's copy, which may hold no queries.
+	Unresolved bool `json:"unresolved,omitempty"`
+}
+
+// DashboardDatasource is a datasource reference as the dashboard writes it. Name is set when
+// Grafana resolved the UID for the token; Variable is a ${var} or $var reference as written.
+type DashboardDatasource struct {
+	Type     string `json:"type,omitempty"`
+	UID      string `json:"uid,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Variable string `json:"variable,omitempty"`
+}
+
+type DashboardTarget struct {
+	RefID      string               `json:"refId,omitempty"`
+	Datasource *DashboardDatasource `json:"datasource,omitempty"`
+	Hide       bool                 `json:"hide,omitempty"`
+	// Field names the target field the query text came from: expr, query, rawSql, …
+	Field string `json:"field,omitempty"`
+	Query string `json:"query,omitempty"`
+	// Fields are the sorted names of the target's fields when no known query field holds text,
+	// without refId, datasource, hide and editor state. Their values are never returned: such a
+	// target can hold data itself, e.g. a snapshot's frames.
+	Fields []string `json:"fields,omitempty"`
+	// QueryType is the target's queryType when it has no query field, e.g. snapshot.
+	QueryType string `json:"queryType,omitempty"`
 }

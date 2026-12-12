@@ -572,6 +572,82 @@ func TestHandshakeIsGrantedOnItsOwn(t *testing.T) {
 	}
 }
 
+func TestDashboardsAreGrantedOnTheirOwn(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnvConfig(t, `
+admin:
+  token: `+adminToken+`
+sources:
+  loki: { type: loki, url: "http://loki:3100" }
+  grafana: { type: grafana, url: "http://grafana:3000", auth: { type: bearer, token: g } }
+projects:
+  api:
+    services:
+      api:
+        environments:
+          production:
+            logs: { source: loki, selector: '{app="api"}' }
+`)
+	env.login(t)
+	dashboards := identities.Grant{Capability: api.CapabilityDashboards}
+	handshake := identities.Grant{Capability: api.CapabilityHandshake}
+	everything := identities.Grant{Project: identities.Wildcard, Environment: identities.Wildcard, Capability: identities.AnyCapability}
+	status, body := env.post(t, "/admin/identities", url.Values{"name": {"agent"}, "grant": {grantValue(everything), grantValue(handshake)}})
+	if status != http.StatusOK {
+		t.Fatalf("create: status %d\n%s", status, body)
+	}
+	token := shownToken(t, body)
+	identity, err := env.authz.Authenticate(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.authz.DashboardScope(identity, ""); err == nil {
+		t.Error("a wildcard or handshake grant opened dashboards")
+	}
+
+	if _, page := env.get(t, "/admin/identities/agent"); !strings.Contains(page, `name="grant" value="`+template.HTMLEscapeString(grantValue(dashboards))+`"`) {
+		t.Fatalf("page does not offer the dashboards grant:\n%s", page)
+	}
+	if status, body := env.post(t, "/admin/identities/agent/grants", url.Values{"grant": {grantValue(dashboards)}}); status != http.StatusSeeOther {
+		t.Fatalf("grant: status %d\n%s", status, body)
+	}
+	identity, err = env.authz.Authenticate(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope, err := env.authz.DashboardScope(identity, ""); err != nil || scope.Source().Name != "grafana" {
+		t.Errorf("the dashboards grant: %v", err)
+	}
+	_, edit := env.get(t, "/admin/identities/agent")
+	if !strings.Contains(edit, "Remove dashboards") || !strings.Contains(edit, "Remove handshake") {
+		t.Errorf("edit page does not show both grants:\n%s", edit)
+	}
+	_, list := env.get(t, "/admin/identities")
+	if !strings.Contains(list, "of Grafana") {
+		t.Errorf("list does not show the grant:\n%s", list)
+	}
+	if status, body := env.post(t, "/admin/identities/agent/grants", url.Values{"remove": {grantValue(dashboards)}}); status != http.StatusSeeOther {
+		t.Fatalf("remove: status %d\n%s", status, body)
+	}
+	if got := storedGrants(t, env, "agent"); !sameGrants(got, []identities.Grant{everything, handshake}) {
+		t.Errorf("grants after removing dashboards = %+v", got)
+	}
+}
+
+// Without a grafana source the grant opens nothing, so it is neither offered nor accepted.
+func TestDashboardsNeedAGrafanaSource(t *testing.T) {
+	env := newTestEnv(t)
+	env.login(t)
+	createWithGrants(t, env, "agent", identities.Grant{Capability: api.CapabilityHandshake})
+	dashboards := identities.Grant{Capability: api.CapabilityDashboards}
+	if _, page := env.get(t, "/admin/identities/agent"); strings.Contains(page, "Grafana dashboards") {
+		t.Errorf("page offers dashboards without a grafana source:\n%s", page)
+	}
+	if status, _ := env.post(t, "/admin/identities/agent/grants", url.Values{"grant": {grantValue(dashboards)}}); status != http.StatusUnprocessableEntity {
+		t.Errorf("grant without a grafana source: status %d", status)
+	}
+}
+
 func TestRejectsInvalidWildcardGrants(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t)

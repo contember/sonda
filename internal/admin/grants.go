@@ -17,9 +17,10 @@ const shownProjects = 3
 // grantsView is an identity's stored grants as the admin UI shows them.
 type grantsView struct {
 	// Rules are the project grants, grouped so that one row stands for many grants.
-	Rules     []grantRule
-	Data      []dataGrant
-	Handshake bool
+	Rules      []grantRule
+	Data       []dataGrant
+	Handshake  bool
+	Dashboards bool
 	// Stale are stored grants for projects, services or capabilities that are no longer
 	// configured. They have no effect.
 	Stale []staleGrant
@@ -122,6 +123,8 @@ func (h *Handler) grantsView(grants []identities.Grant) grantsView {
 		switch {
 		case !h.configured(g):
 			v.Stale = append(v.Stale, staleGrant{Name: grantName(g), Value: grantValue(g)})
+		case g.Capability == api.CapabilityDashboards:
+			v.Dashboards = true
 		case identities.ServerWide(g.Capability):
 			v.Handshake = true
 		case identities.PerService(g.Capability):
@@ -236,7 +239,8 @@ func sortCapabilities(caps []api.Capability) {
 // the rules behind a disclosure.
 type accessSummary struct {
 	grantsView
-	// Shown are the first targets: the * project, named projects, data services, public hosts.
+	// Shown are the first targets: the * project, named projects, data services, public hosts,
+	// Grafana dashboards.
 	Shown  []summaryTarget
 	Others int
 }
@@ -274,6 +278,9 @@ func (h *Handler) accessSummary(grants []identities.Grant) accessSummary {
 	}
 	if s.Handshake {
 		targets = append(targets, summaryTarget{Name: "public hosts"})
+	}
+	if s.Dashboards {
+		targets = append(targets, summaryTarget{Name: "Grafana dashboards"})
 	}
 	s.Shown = targets[:min(len(targets), shownProjects)]
 	s.Others = len(targets) - len(s.Shown)

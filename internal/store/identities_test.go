@@ -28,6 +28,8 @@ func TestRefusesGrantsOfTheWrongKind(t *testing.T) {
 			{Project: "api", Capability: api.CapabilityHandshake},
 			{Project: "*", Environment: "*", Capability: api.CapabilityHandshake},
 			{Environment: "production", Capability: api.CapabilityHandshake},
+			{Project: "*", Environment: "*", Capability: api.CapabilityDashboards},
+			{Service: "api", Environment: "production", Capability: api.CapabilityDashboards},
 		} {
 			id := identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{g}}
 			if err := st.Create(context.Background(), id); err == nil {
@@ -149,6 +151,7 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	// and added stays.
 	kept := created.Grants[2]
 	newGrants := []identities.Grant{
+		{Capability: api.CapabilityDashboards},
 		{Capability: api.CapabilityHandshake},
 		{Service: "billing-db", Environment: "staging", Capability: api.CapabilityData},
 		{Project: identities.Wildcard, Environment: "production", Capability: api.CapabilityMetrics},
@@ -200,6 +203,15 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	}
 	if serverWide != 1 {
 		t.Errorf("rows: %d server-wide, want 1", serverWide)
+	}
+	// Dashboards grants have a table of their own: a Sonda without the capability fails on an
+	// unknown capability in identity_server_grants, but does not read this table.
+	var dashboards int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_dashboard_grants WHERE identity = 'agent' AND capability = 'dashboards'`).Scan(&dashboards); err != nil {
+		t.Fatal(err)
+	}
+	if dashboards != 1 {
+		t.Errorf("rows: %d dashboards, want 1", dashboards)
 	}
 
 	if err := st.SetTokenHash(ctx, "agent", sha256.Sum256([]byte("two"))); err != nil {

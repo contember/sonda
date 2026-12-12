@@ -6,8 +6,8 @@ Sonda is a self-hostable, read-only gateway that gives AI agents one credential 
 service-centric interface to production telemetry in Sentry, Loki, Prometheus, Cloudflare
 Workers Observability, AWS CloudWatch and Grafana Tempo, to what runs in Kubernetes and ECS
 the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
-resources, to application data in Contember projects, and to the TLS and SSH handshakes and
-public JSON Web Key Sets of public hosts.
+resources, to application data in Contember projects, to the TLS and SSH handshakes and
+public JSON Web Key Sets of public hosts, and to the panels and queries of Grafana dashboards.
 It stores no telemetry and no data. It queries sources on demand, enforces per-service
 authorization, and returns compact, evidence-carrying responses.
 
@@ -63,6 +63,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
 | JWKS reads | `GET /v1/jwks` under the `handshake` grant: one credential-free GET of a public key set, answered with each key's public description and a `privateMembers` flag | A new capability; returning the body; following redirects | An identity that cannot reach a server itself needs to see which keys it publishes. It reaches the same public addresses as a handshake, so the same grant fits. The body may hold private members, so it never leaves Sonda. A redirect would need every hop re-vetted; refusing it keeps one vetted address per request, and a key set is served at its URL. |
+| Dashboard reads | `GET /v1/dashboards/{uid}` through the existing `grafana` source with a Viewer token: variables, panels and the query text of each target, never data | Running the panel queries through Grafana (`/api/ds/query`); a new source type | The agent reproduces a dashboard by running its queries itself through a service it is granted, so data stays scoped per service. Running them through Grafana would read data with a token that sees the whole organization. The alerts source already holds the right token. |
+| Dashboards grant | A server-wide capability `dashboards`, granted by name only, stored in `identity_dashboard_grants`; it opens every configured `grafana` source | A per-project capability; a per-service binding of dashboard UIDs; a grant per `grafana` source; storing it with `handshake` in `identity_server_grants` | The token sees every dashboard of the organization, and their queries name metrics, logs and labels of every project, so a grant cannot be narrower than all of them. Binding dashboard UIDs per service would need a config change for every new dashboard and still expose the other projects' queries on a shared dashboard. A Sonda that reads `identity_server_grants` fails on a capability it does not know, so an older Sonda would reject the whole identity; a table of its own is ignored by it. A grant per source would make the grant name a source; a deployment that needs the split configures only the Grafana organizations every granted identity may see. |
 | Workspaces | One server = one workspace | Multi-workspace in v1 | No current need. Nothing in the model prevents adding it later. |
 
 ## 2. Domain model
@@ -84,7 +86,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
   | `tempo` | Grafana Tempo | traces | `url`, auth, headers |
   | `kubernetes` | Kubernetes API server | workloads | `url`, bearer token; without `url`, the pod's service account (in-cluster); optional `argocd_namespace` where Argo CD Applications live |
-  | `grafana` | Grafana-managed alerting | alerts | `url`, auth, headers |
+  | `grafana` | Grafana-managed alerting, dashboards | alerts, dashboards (server-wide) | `url`, auth, headers |
   | `vercel` | Vercel Observability events | logs | `team_id` (`team_…`, not the slug), bearer token; `url` defaults to `https://api.vercel.com` |
   | `contember` | Contember Content API | data | `url` (engine base URL), bearer API key, headers |
 
@@ -99,7 +101,8 @@ Identity ──< Grant (projects × environments × capabilities)
   Sonda. Sonda then serves an OIDC discovery document and signs tokens of its own workload
   identity (section 4).
 - **Grafana** (optional): base URL and a datasource UID per source. Used only to build Explore
-  links in responses. Sonda queries Grafana only through a `grafana` source, for alerts.
+  links in responses. Sonda queries Grafana only through a `grafana` source, for alerts and
+  dashboards.
 - **Project**: a product whose services may run on several platforms. Has a description and
   services. Identities are granted access per project.
 - **Service**: a logical application in one project. Has a description, an optional repository,
@@ -143,8 +146,8 @@ Identity ──< Grant (projects × environments × capabilities)
   that configures the capability in that environment, including services added to the project
   later. It never covers another environment or capability. Capabilities: `errors`, `logs`,
   `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `data`, and the
-  server-wide `handshake`, which names no project, service or environment and is opened only
-  by a grant of exactly `handshake`. `data` is never implied by another
+  server-wide `handshake` and `dashboards`, which name no project, service or environment and
+  are each opened only by a grant of exactly that capability. `data` is never implied by another
   grant, and it is granted per service instead of per project: a `data` grant names one
   service environment and opens only its data binding. A native query requires the same capability as the structured tool for
   that signal type. A `traces` grant also makes the project's spans visible in full inside
@@ -153,7 +156,7 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Wildcard grant**: `*` as the project, environment or capability of a project grant matches
   every value in that position, matched on each request, so it also covers projects,
   environments and capabilities configured later. Positions match independently: a wildcard
-  never widens another position. It never covers `data` or `handshake`, and a `data` grant
+  never widens another position. It never covers `data`, `handshake` or `dashboards`, and a `data` grant
   takes no wildcard. `*` is reserved as a project and environment name.
 - **Limits**: server defaults from the config plus per-identity overrides from the store. The
   data limits (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`)
@@ -290,9 +293,10 @@ internal/connector
   tempo/           Tempo HTTP API client
   kubernetes/      Kubernetes API client: pods, controllers and the objects that select them, events, Argo CD Applications, nodes, metrics API
   alerting/        Prometheus-compatible alerts API client (Prometheus, Mimir, Grafana)
+  grafana/         Grafana dashboard client: dashboard, library panel and datasource name, never data
   vercel/          Vercel Observability events client: runtime logs
   contember/       Contember Content API client (introspection and checked queries)
-internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, data, results; one backend per source type
+internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, data, dashboards, results; one backend per source type
 internal/shape     grouping (Drain), redaction, truncation, series summaries, trace trees, source links
 internal/audit     per-request record of service, environment and upstream queries
 internal/store     SQLite or Postgres: identities (implements identities.Store), audit log, result handles, signing keys
@@ -306,7 +310,7 @@ Boundaries:
 - `httpapi` parses requests into `api` types and calls `query`. Nothing reaches a connector
   without a scope from `authz`.
 - `authz` is the only way to get a scope: `ErrorScope`, `LogScope`, `MetricScope`,
-  `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope`) and `DataScope`, which resolve to one typed variant per source type (`SelectorScope`,
+  `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope`), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
   `CloudflareScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `ContemberScope`). Connector methods
   take a scope or a `policy` value, never a service name from the request. A usable scope
   cannot be built outside `authz` (fields are unexported; accessors return copies).
@@ -383,6 +387,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 | `tempo` | `GET /api/search`, `GET /api/v2/traces/{id}` | `policy` TraceQL, trace ID |
 | `vercel` | `POST /v1/observability/events` (event `vercel.log`) | `policy` Vercel query, `VercelScope` |
 | `contember` | `POST /content/{project}/{stage}`: introspection, and queries without variables | `ContemberScope`, `policy.ContemberGraphQL` |
+| `grafana` | `GET /api/dashboards/uid/{uid}`, `/api/library-elements/{uid}`, `/api/datasources/uid/{uid}` | `DashboardScope`, a UID checked against Grafana's charset |
 
 - `policy` values (`policy.LogQL`, `policy.PromQL`, `policy.TraceQL`, the Cloudflare query,
   the Insights query, the CloudWatch metric, the Vercel query, `policy.ContemberGraphQL`) can only be constructed by `policy`. A connector
@@ -707,6 +712,54 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   newest first. Responses hold at most 100 alerts and mark more as `truncated`.
 - Annotations whose names start with `__` (Grafana's dashboard and panel references) are
   dropped. Annotation values are redacted; labels, annotations and values are marked untrusted.
+
+### Grafana dashboards specifics
+
+- `GET /v1/dashboards/{uid}` needs the `dashboards` grant (`not_found` without it, as for an
+  unknown service). The grant opens every configured `grafana` source; there is no grant per
+  source. `source` names a `grafana` source; it may be left out when exactly one is
+  configured, is `invalid_request` listing the names when several are, and `not_found` when it
+  names no `grafana` source or none is configured. The UID must be 1 to 40 letters, digits,
+  `-` or `_` (Grafana's charset), else `invalid_request` before any upstream call; it is
+  path-escaped anyway.
+- Upstream calls: `GET /api/dashboards/uid/{uid}` (404 is `not_found`, 403 for a folder the
+  token may not see is `upstream_error`), `GET /api/library-elements/{uid}` once per library
+  panel UID (at most 50), and `GET /api/datasources/uid/{uid}` once per distinct datasource UID
+  for its name, for the first 20 distinct UIDs in dashboard order (collection stops there); only
+  `uid`, `name` and `type` are decoded. A Viewer usually gets 403 there: the datasource keeps
+  type and UID without a name. A library panel that is not resolved (403 or 404, an invalid
+  UID, which is then reported empty, or past the cap) is marked `unresolved` and keeps the
+  dashboard's copy. Other failures fail the request, and a cancelled or timed-out request stops
+  the lookups. Sonda never
+  calls `/api/ds/query` or any endpoint that returns data, and never looks up UIDs of Grafana's
+  built-in datasources (type `datasource`) or variable references.
+- Panels are flattened in dashboard order. A row is not a panel: the panels after an expanded
+  row, and those a collapsed row holds, carry its title in `row`. Rows of the old schema
+  (`dashboard.rows`) are read the same way. A library panel's model replaces the dashboard's
+  copy, keeping the panel ID.
+- A datasource is reported as written: `{type, uid}` with the looked-up name, a plain name, or
+  a variable reference (`$var`, `${var}`, `[[var]]`) in `variable`.
+- A target reports `refId`, `datasource`, `hide`, and the text of the first non-empty string
+  among `expr`, `query`, `rawSql`, `expression`, `logql`, `queryText`, `rawQuery`, `sql` and
+  `target`, naming the field. Without one, the target reports only the sorted names of its
+  fields (`fields`, without `refId`, `datasource`, `hide`, `key`, `editorMode` and
+  `datasourceId`) and its `queryType` when that is a string, never a value: such a target can
+  hold data itself, e.g. the frames of a `snapshot` query of Grafana's built-in datasource, or
+  TestData's `csvContent` and `rawFrameContent`. A denylist of such fields would stay
+  incomplete.
+- Variables report name, type, label, datasource and query (the text of a query object, or its
+  `definition`). `current` is reported only for `custom`, `constant`, `interval`, `textbox` and
+  `datasource` variables: a person wrote it or it names a datasource. A query variable's value
+  was read from a datasource, so it is data and left out. Constant and textbox values are
+  redacted.
+- Query text is not redacted: it is what the agent asks for. Descriptions are. Everything but
+  numeric IDs and flags is written by people or plugins and listed in `meta.untrusted`, panel
+  and variable types and library panel UIDs included.
+- Variables, then panels, are kept in order while they fit into 3/4 of `max_response_bytes`;
+  the rest is left out and the response marked `truncated`.
+- The link is the source URL without credentials or query, plus `/d/{uid}`.
+- Audit: the record has no service; each upstream call is a query line
+  `grafana <source> GET <path>`.
 
 ## 5. Authorization
 
@@ -1281,6 +1334,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/handshake/tls` | `handshake` | `host`, `port` (443 or 8443, default 443) → protocol, key exchange group, cipher suite, the served chain (at most 10, leaf first) with key algorithm and size, signature algorithm, issuer, validity and the leaf's names, and whether it verifies against the system roots |
 | `/v1/handshake/ssh` | `handshake` | `host`, `port` (1-65535, default 22) → banner, offered key exchanges and host key algorithms, and the host key of each type with its fingerprint |
 | `/v1/jwks` | `handshake` | `url` (https) → the fetched URL, the address connected to, each key's `kid`, `kty`, `alg`, `use`, `crv` and `keyBits`, and `privateMembers`; never the body or key material |
+| `/v1/dashboards/{uid}` | `dashboards` | `source` (a `grafana` source; required when several are configured) → title, folder, version, link, tags, template variables and the panels in order with their row, datasource and the query text of each target; never data |
 
 `metrics/query` takes the query as a string in every dialect; for Cloudflare and CloudWatch it
 holds JSON.
@@ -1399,13 +1453,15 @@ sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
 sonda handshake tls www.example.com
 sonda handshake ssh git.example.com -p 2222
+sonda dashboard shop-api --source grafana
 ```
 
 - Config: `SONDA_URL` and `SONDA_TOKEN`, or `~/.config/sonda/config.yaml` written by `sonda auth login` with mode 0600; a wider mode is reported, and in a terminal Sonda offers to fix it.
 - Output: JSON when stdout is not a TTY, compact text on a TTY. `--format json|text` overrides.
   `describe` shows each capability with its source type and dialect, e.g.
   `logs(cloudflare: cloudflare-query)`. `trace` prints one line per span, indented by depth;
-  stubs show as `[service]  (not granted)`.
+  stubs show as `[service]  (not granted)`. `dashboard` prints the variables, then each panel
+  with its row, datasource and one line per query.
 - Exit codes: `0` success, `1` usage error, `2` not found / unauthenticated, `3` limit or rate limit,
   `4` upstream error.
 - Ships with `skills/sonda/SKILL.md` that teaches agents the investigation flow: `overview` →
@@ -1425,7 +1481,9 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
   (`project / *`, `* / environment`, `* / *`) and a `*` capability column can always be
   selected; the edit page lists what each saved wildcard grant covers today. `data` has its own
   matrix of service environments with a data binding. `handshake` is one checkbox of its own,
-  "Public hosts". A new or rotated token is shown once; only its SHA-256 is stored.
+  "Public hosts", and so is `dashboards`, "Grafana dashboards", offered only when a `grafana`
+  source is configured (otherwise a stored one is stale). A new or rotated token is shown once;
+  only its SHA-256 is stored.
 - **Services**: the configured projects, services, environments and capabilities with the
   source and scope each reads, how many identities hold a grant there, and the sources with
   type, scheme and host, auth type and header names. Credentials, header values, URL paths and
@@ -1616,6 +1674,13 @@ Rules:
   CDN address as a source's API. A JWKS read is one credential-free `GET` to such an address;
   it returns only the public description of the keys, so a response that is not a key set
   reveals no more than its status and that it is not one.
+- **Dashboards.** The `grafana` source's token sees every dashboard of the organization, and
+  their queries name metrics, log streams, labels and tables of every project in it. So the
+  `dashboards` grant is server-wide and must be named; no project grant or wildcard implies
+  it. It opens every configured `grafana` source; configure only Grafana organizations whose
+  dashboards every granted identity may see. Sonda returns query text, never data: the agent runs a query through a service it is
+  granted, which scopes it as usual. Use a Viewer service account; it cannot read datasource
+  settings, so names may be missing. Sonda decodes only a datasource's UID, name and type.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,
   `ssm:GetParameter*`, `kms:Decrypt` and `s3:GetObject` to Sonda's role, so a later broad grant
   cannot open them. An explicit Deny wins over every Allow: if Sonda reads log groups encrypted

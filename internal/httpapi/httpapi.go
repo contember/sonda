@@ -59,6 +59,7 @@ func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, log *s
 	mux.Handle("GET /v1/handshake/tls", s.handle(s.handshakeTLS))
 	mux.Handle("GET /v1/handshake/ssh", s.handle(s.handshakeSSH))
 	mux.Handle("GET /v1/jwks", s.handle(s.jwks))
+	mux.Handle("GET /v1/dashboards/{uid}", s.handle(s.dashboard))
 	return mux
 }
 
