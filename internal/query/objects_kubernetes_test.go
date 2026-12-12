@@ -207,21 +207,37 @@ func TestRelateObjectsKeepsTraefikRoutesAndMiddlewares(t *testing.T) {
 }
 
 func TestRedactMatchHidesMatcherValues(t *testing.T) {
-	for rule, want := range map[string]string{
-		"Host(`api.example.com`) && Header(`X-Origin-Secret`, `s3cr3tvalue`) && PathPrefix(`/v1`)": "Host(`api.example.com`) && Header(`X-Origin-Secret`, `[REDACTED]`) && PathPrefix(`/v1`)",
-		"HeaderRegexp(`X-Api-Key`, `^abc123$`)":                                                    "HeaderRegexp(`X-Api-Key`, `[REDACTED]`)",
-		"Query(`token`, `abc123`) || QueryRegexp(`sig`, `^[a-f0-9]+$`)":                            "Query(`token`, `[REDACTED]`) || QueryRegexp(`sig`, `[REDACTED]`)",
+	for _, tc := range []struct{ rule, want string }{
+		{"Host(`api.example.com`) && Header(`X-Origin-Secret`, `s3cr3tvalue`) && PathPrefix(`/v1`)",
+			"Host(`api.example.com`) && Header(`X-Origin-Secret`, `[REDACTED]`) && PathPrefix(`/v1`)"},
+		{"HeaderRegexp(`X-Api-Key`, `^abc123$`)", "HeaderRegexp(`X-Api-Key`, `[REDACTED]`)"},
+		{"Query(`token`, `abc123`) || QueryRegexp(`sig`, `^[a-f0-9]+$`)", "Query(`token`, `[REDACTED]`) || QueryRegexp(`sig`, `[REDACTED]`)"},
+		// A value with "=" is hidden whole.
+		{"Query(`token`, `c2VjcmV0dG9rZW4=`)", "Query(`token`, `[REDACTED]`)"},
+		{"QueryRegexp(`sig`, `^abc=.*$`)", "QueryRegexp(`sig`, `[REDACTED]`)"},
 		// Traefik v2 matchers, double-quoted literals and grouping.
-		`(Host("a.example.com") || Host("b.example.com")) && Headers("X-Key", "s3\"cr3t") && HeadersRegexp(` + "`X-Other`, `x.*`)": `(Host("a.example.com") || Host("b.example.com")) && Headers("X-Key", "[REDACTED]") && HeadersRegexp(` + "`X-Other`, `[REDACTED]`)",
-		"Query(`mobile=true`, `id=1`) && Path(`/`)": "Query(`mobile=[REDACTED]`, `id=[REDACTED]`) && Path(`/`)",
-		"header(`X-Key`,`v`)":                       "header(`X-Key`,`[REDACTED]`)",
+		{`(Host("a.example.com") || Host("b.example.com")) && Headers("X-Key", "s3\"cr3t") && HeadersRegexp(` + "`X-Other`, `x.*`)",
+			`(Host("a.example.com") || Host("b.example.com")) && Headers("X-Key", "[REDACTED]") && HeadersRegexp(` + "`X-Other`, `[REDACTED]`)"},
+		{"Query(`mobile=true`) && Path(`/`)", "Query(`mobile=[REDACTED]`) && Path(`/`)"},
+		{"Query(`mobile=true`, `id=1`)", "Query(`mobile=[REDACTED]`, `[REDACTED]`)"},
+		{"header(`X-Key`,`v`)", "header(`X-Key`,`[REDACTED]`)"},
 		// Other literals go through the redactor.
-		"PathPrefix(`/hook?token=abc123`)": "PathPrefix(`/hook?token=[REDACTED]`)",
-		// A literal that does not end hides the rest.
-		"Host(`a.example.com`) && Header(`X-Key`, `s3cr3t": "Host(`a.example.com`) && Header(`X-Key`, [REDACTED]",
+		{"PathPrefix(`/hook?token=abc123`)", "PathPrefix(`/hook?token=[REDACTED]`)"},
+		// A literal that does not end, or a comment, hides the rest of the rule.
+		{"Host(`a.example.com`) && Header(`X-Key`, `s3cr3t", "Host(`a.example.com`) && Header(`X-Key`, [REDACTED]"},
+		{"Header(`X`, /* ` */ `s3cr3t`)", "Header(`X`, [REDACTED]"},
+		{"Host(`a.example.com`) // `s3cr3t`", "Host(`a.example.com`) [REDACTED]"},
+		{"Host(`a.example.com`) && Header(`X`, // x\n`s3cr3t`)", "Host(`a.example.com`) && Header(`X`, [REDACTED]"},
+		// A value that is not a string literal hides the rest of its matcher.
+		{"Header(`X`, 's3cr3t') && Path(`/`)", "Header(`X`, [REDACTED]) && Path(`/`)"},
+		{"Header(`X`, s3cr3t)", "Header(`X`, [REDACTED])"},
+		{"Header(`X`, 12345) && Path(`/`)", "Header(`X`, [REDACTED]) && Path(`/`)"},
+		{"Header(`X`, (`s3cr3t`)) && Path(`/`)", "Header(`X`, [REDACTED]) && Path(`/`)"},
+		{"Header(`X`, ')s3cr3t') && Path(`/`)", "Header(`X`, [REDACTED]) && Path(`/`)"},
+		{"Header(`X`, s3cr3t", "Header(`X`, [REDACTED]"},
 	} {
-		if got := testService(t).redactMatch(rule); got != want {
-			t.Errorf("redactMatch(%s)\n got %s\nwant %s", rule, got, want)
+		if got := testService(t).redactMatch(tc.rule); got != tc.want {
+			t.Errorf("redactMatch(%s)\n got %s\nwant %s", tc.rule, got, tc.want)
 		}
 	}
 }
