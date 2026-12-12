@@ -898,7 +898,9 @@ drop the scope. Matchers combine with AND, so:
   `limit_exceeded`. The check runs on each poll, so a query can scan a little more than the
   limit. A query is also stopped when the request ends (timeout or disconnect).
 - A query with a `stats` stage returns series (by its `bin()` column, or one point at the
-  range end); other queries return lines.
+  range end): a column whose every value is a number is a series, the others are labels. A
+  `stats` result without such a column (`stats latest(x) by y`) returns its rows as
+  `field=value` lines, as other queries that do not return events do.
 - Aggregate-only binding: `aggregate_fields` (1 to 100 unique field names, never `@message`,
   `@logStream`, `@log`, `@ptr` or a keyword; a `*` segment stands for one array index, as in
   `labels.*.name`) is for log groups whose events hold end users' personal data, such as web

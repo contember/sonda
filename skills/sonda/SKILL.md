@@ -155,7 +155,7 @@ write the service name, selector, script, log group or namespace yourself.
   `SOURCE`, `join`, `appendcols`, `lookup`, `cidrlookup` and `unmask` are rejected anywhere;
   write a field with such a name in backticks. Not supported: `/` as division, escaped quotes
   or slashes inside literals, `/` or `[` inside a regex `[...]` class. A `stats` query returns
-  series.
+  series of its numeric columns; one without a numeric column returns its rows as lines.
 - An aggregate-only `logs-insights` binding (`describe` shows `aggregate-only over <fields>`,
   JSON `aggregateFields`) holds personal data in its raw events. A query must have a `stats`
   stage, may use only `filter`, `stats`, `sort`, `limit`, `display`, no subquery, and may
