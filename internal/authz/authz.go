@@ -105,7 +105,7 @@ func backends(env *config.Environment, capabilities []api.Capability) map[api.Ca
 		case api.CapabilityErrors:
 			result[capability] = api.BackendInfo{Source: string(env.Errors.Source.Type)}
 		case api.CapabilityLogs:
-			result[capability] = api.BackendInfo{Source: string(env.Logs.Source.Type), Dialect: env.Logs.Dialect()}
+			result[capability] = api.BackendInfo{Source: string(env.Logs.Source.Type), Dialect: env.Logs.Dialect(), AggregateFields: slices.Clone(env.Logs.AggregateFields)}
 		case api.CapabilityMetrics:
 			result[capability] = api.BackendInfo{Source: string(env.Metrics.Source.Type), Dialect: env.Metrics.Dialect()}
 		case api.CapabilityTraces:
@@ -371,7 +371,7 @@ func (s LogScope) CloudWatch() (LogGroupScope, bool) {
 	if s.binding.Source.Type != config.SourceAWS || s.binding.ALB != nil {
 		return LogGroupScope{}, false
 	}
-	return LogGroupScope{Target: s.Target, source: s.binding.Source, groups: s.binding.LogGroups}, true
+	return LogGroupScope{Target: s.Target, source: s.binding.Source, groups: s.binding.LogGroups, aggregateFields: s.binding.AggregateFields}, true
 }
 
 func (s LogScope) ALB() (ALBLogScope, bool) {
@@ -628,14 +628,19 @@ func (s ResourceScope) HasEKSCluster(name string) bool {
 // LogGroupScope restricts an AWS account to the service's CloudWatch log groups.
 type LogGroupScope struct {
 	Target
-	source *config.Source
-	groups []string
+	source          *config.Source
+	groups          []string
+	aggregateFields []string
 }
 
 func (s LogGroupScope) Source() *config.Source { return s.source }
 
 // LogGroups returns a copy, so callers cannot change the scope.
 func (s LogGroupScope) LogGroups() []string { return slices.Clone(s.groups) }
+
+// AggregateFields returns the field allowlist of an aggregate-only binding as a copy; nil when
+// the binding returns events.
+func (s LogGroupScope) AggregateFields() []string { return slices.Clone(s.aggregateFields) }
 
 // ALBLogScope restricts an AWS account to the access log files of one load balancer.
 type ALBLogScope struct {

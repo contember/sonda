@@ -113,7 +113,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `errors` | `sentry` | `project` + Sentry `environment` |
   | `logs` | `loki` | `selector`, e.g. `{app="engine", namespace="prod"}` |
   | `logs` | `cloudflare` | `script` (Worker script name) |
-  | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*`; or the access logs of one Application Load Balancer: `bucket`, optional `prefix` and `load_balancer` (its ARN, in the source's region) |
+  | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*`, and optional `aggregate_fields` (section 6, Logs Insights); or the access logs of one Application Load Balancer: `bucket`, optional `prefix` and `load_balancer` (its ARN, in the source's region) |
   | `logs` | `vercel` | `project` (the ID `prj_…`; Vercel returns nothing for a name) + Vercel `environment`, e.g. `production`, `preview` |
   | `metrics` | `prometheus` | `selector`, e.g. `{job="engine", namespace="prod"}` |
   | `metrics` | `cloudflare` | `script`; optional `durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets` (resource name → ID) |
@@ -274,7 +274,7 @@ internal/authz     token → Identity; (Identity, service, env, capability) → 
 internal/policy    query scoping per dialect; backend-neutral filters; time range and step
 internal/logql     LogQL lexer that finds and rewrites stream selectors
 internal/traceql   TraceQL lexer that finds and rewrites spanset filters
-internal/insights  Logs Insights lexer that splits a query into stages
+internal/insights  Logs Insights lexer that splits a query into stages and their field references
 internal/gqlguard  GraphQL checker for the Contember Content API: normalizes and validates a query against the role's schema
 internal/telemetry backend-neutral records: log streams, spans, trace summaries, structured metric queries
 internal/issuer    OIDC issuer of Sonda's own identity: signing keys, discovery, JWKS, tokens
@@ -746,7 +746,7 @@ Every native query is scoped by `policy`, in the way that the dialect allows:
 | TraceQL | Scope condition added to every spanset filter by `internal/traceql` | Re-lex, every filter ends with the condition; Tempo oracle tests |
 | Cloudflare query | Agent filters wrapped in a group, AND-combined with the script filter | Post-check of every event, aggregate and trace |
 | Vercel KQL | Agent filter in parentheses, AND-combined with the environment; the project in the request scope | Post-check of every log's project and environment |
-| Logs Insights | Allowlist of commands, `SOURCE` and other cross-group words rejected; log groups set by the API parameter | Post-check with `ListLogGroupsForQuery` |
+| Logs Insights | Allowlist of commands, `SOURCE` and other cross-group words rejected; log groups set by the API parameter; an aggregate-only binding also requires `stats` and allowlists the referenced fields | Post-check with `ListLogGroupsForQuery` |
 | Cloudflare metric | No agent query text: the server builds GraphQL from a catalog | Post-check of every row's script or resource ID |
 | CloudWatch metric | No agent query text: `MetricStat` with the scope's namespace and dimensions | — |
 | Contember GraphQL | Project and stage in the URL, set by the server; the key's read-only role; `internal/gqlguard` rules | The normalized query is parsed and validated again, and the rules run on that text |
@@ -899,6 +899,22 @@ drop the scope. Matchers combine with AND, so:
   limit. A query is also stopped when the request ends (timeout or disconnect).
 - A query with a `stats` stage returns series (by its `bin()` column, or one point at the
   range end); other queries return lines.
+- Aggregate-only binding: `aggregate_fields` (1 to 100 unique field names, never `@message`,
+  `@logStream`, `@log`, `@ptr` or a keyword; a `*` segment stands for one array index, as in
+  `labels.*.name`) is for log groups whose events hold end users' personal data, such as web
+  firewall or load balancer logs with client IPs and request headers. A query must have a
+  top-level `stats` stage, use only `filter`, `stats`, `sort`, `limit` and `display`, and have
+  no subquery. Every field it references, filters included (else a filter is a yes/no oracle
+  on any value), must match the allowlist exactly, case included, or be `@timestamp` or an
+  alias that `as` declares in an earlier `stats` stage. The lexer reports each stage's field
+  references: bare words that are not keywords in their position, function names (a plain
+  identifier before `(`), numbers or durations, and backtick-quoted names. Functions must be
+  documented ones that read only their arguments (stats, string, number, date and IP
+  functions); `*` only `count(*)` or a multiplication, as elsewhere it may mean every
+  field. `and`, `or`, `like`, `in` are keywords only after an operand, `by`/`as` only at the top level of
+  `stats`, `asc`/`desc` only at the top level of `sort`; elsewhere they count as fields and
+  are refused. `logs search` is refused, `logs fields` lists only allowed fields, and
+  `describe` reports the allowlist as `aggregateFields`. Header projections are not supported.
 - The IAM restriction of `logs:StartQuery` to the configured log groups adds an independent
   layer (section 12).
 

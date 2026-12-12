@@ -155,18 +155,20 @@ type rawErrorBinding struct {
 // rawBinding holds the fields of every log, metric and trace binding variant; the source
 // type decides which of them are allowed.
 type rawBinding struct {
-	Source       string                     `yaml:"source"`
-	Selector     string                     `yaml:"selector"`
-	Script       string                     `yaml:"script"`
-	LogGroups    []string                   `yaml:"log_groups"`
-	Bucket       string                     `yaml:"bucket"`
-	Prefix       string                     `yaml:"prefix"`
-	LoadBalancer string                     `yaml:"load_balancer"`
-	Namespace    string                     `yaml:"namespace"`
-	Dimensions   map[string]dimensionValues `yaml:"dimensions"`
-	Service      string                     `yaml:"service"`
-	Project      string                     `yaml:"project"`
-	Environment  string                     `yaml:"environment"`
+	Source    string   `yaml:"source"`
+	Selector  string   `yaml:"selector"`
+	Script    string   `yaml:"script"`
+	LogGroups []string `yaml:"log_groups"`
+	// AggregateFields is a node, so a key set to null or nothing can be told from no key.
+	AggregateFields yaml.Node                  `yaml:"aggregate_fields"`
+	Bucket          string                     `yaml:"bucket"`
+	Prefix          string                     `yaml:"prefix"`
+	LoadBalancer    string                     `yaml:"load_balancer"`
+	Namespace       string                     `yaml:"namespace"`
+	Dimensions      map[string]dimensionValues `yaml:"dimensions"`
+	Service         string                     `yaml:"service"`
+	Project         string                     `yaml:"project"`
+	Environment     string                     `yaml:"environment"`
 
 	DurableObjectNamespaces map[string]string `yaml:"durable_object_namespaces"`
 	D1Databases             map[string]string `yaml:"d1_databases"`
@@ -851,6 +853,9 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 		if raw.LogGroups != nil {
 			v.logGroups(path, raw.LogGroups)
 		}
+		if hasKey(raw.AggregateFields) {
+			v.aggregateFields(path, raw.AggregateFields)
+		}
 		return binding
 	}
 	switch src.Type {
@@ -866,8 +871,11 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 			binding.ALB = v.albLogs(path, raw, src)
 			break
 		}
-		v.bindingFields(path, raw, src, "log_groups")
+		v.bindingFields(path, raw, src, "log_groups", "aggregate_fields")
 		binding.LogGroups = v.logGroups(path, raw.LogGroups)
+		if hasKey(raw.AggregateFields) {
+			binding.AggregateFields = v.aggregateFields(path, raw.AggregateFields)
+		}
 	case SourceVercel:
 		v.bindingFields(path, raw, src, "project", "environment")
 		binding.Project, binding.Environment = v.vercelProject(path, raw.Project, raw.Environment)
@@ -1178,6 +1186,7 @@ func (v *validator) bindingFields(path string, raw rawBinding, src *Source, allo
 		{"selector", raw.Selector != ""},
 		{"script", raw.Script != ""},
 		{"log_groups", raw.LogGroups != nil},
+		{"aggregate_fields", hasKey(raw.AggregateFields)},
 		{"bucket", raw.Bucket != ""},
 		{"prefix", raw.Prefix != ""},
 		{"load_balancer", raw.LoadBalancer != ""},
@@ -1302,6 +1311,53 @@ func (v *validator) logGroups(path string, raw []string) []string {
 			v.fail("%s.log_groups: duplicate log group %q", path, group)
 		}
 		seen[group] = true
+	}
+	return raw
+}
+
+// maxAggregateFields bounds the allowlist of an aggregate-only binding.
+const maxAggregateFields = 100
+
+var (
+	aggregateField = regexp.MustCompile(`^@?[A-Za-z_][A-Za-z0-9_]*(\.([A-Za-z0-9_]+|\*))*$`)
+	// rawEventFields hold or point to the whole event, so an aggregate-only binding never allows them.
+	rawEventFields = []string{"@message", "@logstream", "@log", "@ptr"}
+	// insightsKeywords cannot be field names, because the query lexer reads them as keywords.
+	insightsKeywords = []string{"and", "or", "not", "like", "in", "by", "as", "asc", "desc"}
+)
+
+// hasKey reports whether a mapping key was present, even with a null or empty value.
+func hasKey(node yaml.Node) bool { return node.Kind != 0 }
+
+// aggregateFields checks the allowlist of an aggregate-only Logs Insights binding: plain field
+// names, where a "*" segment stands for one array index. A key that is present but null or
+// empty fails, so a blank allowlist never turns into a binding that returns events.
+func (v *validator) aggregateFields(path string, node yaml.Node) []string {
+	var raw []string
+	if node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = *node.Alias
+	}
+	if node.Kind != yaml.SequenceNode || node.Decode(&raw) != nil {
+		v.fail("%s.aggregate_fields must be a list of 1 to %d field names", path, maxAggregateFields)
+		return nil
+	}
+	if len(raw) == 0 || len(raw) > maxAggregateFields {
+		v.fail("%s.aggregate_fields must have 1 to %d entries", path, maxAggregateFields)
+	}
+	seen := map[string]bool{}
+	for _, field := range raw {
+		lower := strings.ToLower(field)
+		switch {
+		case !aggregateField.MatchString(field):
+			v.fail("%s.aggregate_fields: %q must be a field name like country or labels.*.name (* stands for an array index)", path, field)
+		case slices.Contains(rawEventFields, lower):
+			v.fail("%s.aggregate_fields: %q holds the raw event and is never allowed", path, field)
+		case slices.Contains(insightsKeywords, lower):
+			v.fail("%s.aggregate_fields: %q is a Logs Insights keyword", path, field)
+		case seen[field]:
+			v.fail("%s.aggregate_fields: duplicate field %q", path, field)
+		}
+		seen[field] = true
 	}
 	return raw
 }

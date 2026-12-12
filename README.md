@@ -121,7 +121,12 @@ parts that matter for security:
   - Cloudflare `script`: the Worker script name. Metrics bindings can also map the service's
     Durable Object namespaces, D1 databases, queues and R2 buckets by name to their IDs
     (`durable_object_namespaces`, `d1_databases`, `queues`, `r2_buckets`).
-  - CloudWatch `log_groups`: 1 to 50 exact log group names, no patterns or ARNs.
+  - CloudWatch `log_groups`: 1 to 50 exact log group names, no patterns or ARNs. Optional
+    `aggregate_fields` makes the binding aggregate-only, for log groups whose events hold end
+    users' personal data (web firewall or load balancer logs with client IPs and headers):
+    queries must aggregate with `stats` and may reference only the listed fields and
+    `@timestamp`, filters included; `logs search` is refused. A `*` segment stands for one
+    array index (`labels.*.name`). `@message`, `@logStream`, `@log` and `@ptr` are never allowed.
   - Load balancer access logs: `bucket`, optional `prefix` and `load_balancer`, the ARN of one
     Application Load Balancer in the source's region. Sonda reads only that load balancer's
     files. They carry the clients' IP addresses, usually end users' ones.

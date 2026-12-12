@@ -219,13 +219,17 @@ type Selector struct {
 // LogBinding scopes a log source to one service. Exactly one variant is set, by source type:
 // Selector (loki), Script (cloudflare), LogGroups or ALB (aws), Project with Environment (vercel).
 type LogBinding struct {
-	Source      *Source
-	Selector    *Selector
-	Script      string
-	LogGroups   []string
-	ALB         *ALBLogs
-	Project     string
-	Environment string
+	Source    *Source
+	Selector  *Selector
+	Script    string
+	LogGroups []string
+	// AggregateFields makes a LogGroups binding aggregate-only: queries must have a stats stage
+	// and may reference only these fields and @timestamp. A "*" segment stands for one array
+	// index, as in labels.*.name. Empty for a binding that returns events.
+	AggregateFields []string
+	ALB             *ALBLogs
+	Project         string
+	Environment     string
 }
 
 // ALBLogs locates the access logs one Application Load Balancer writes to S3.

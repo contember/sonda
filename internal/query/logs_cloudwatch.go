@@ -63,7 +63,9 @@ func (b *cloudWatchLogs) fields(ctx context.Context, r api.TimeRange) (api.LogFi
 	}
 	result := api.LogFields{Fields: make([]api.LogField, 0, len(fields))}
 	for _, f := range fields {
-		result.Fields = append(result.Fields, api.LogField{Name: f.Name})
+		if policy.InsightsFieldAllowed(b.scope, f.Name) {
+			result.Fields = append(result.Fields, api.LogField{Name: f.Name})
+		}
 	}
 	return result, nil
 }

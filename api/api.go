@@ -135,6 +135,10 @@ const (
 type BackendInfo struct {
 	Source  string  `json:"source"`
 	Dialect Dialect `json:"dialect,omitempty"`
+	// AggregateFields is set for an aggregate-only logs binding: queries must aggregate with
+	// stats and may reference only these fields and @timestamp. A "*" segment stands for one
+	// array index, as in labels.*.name.
+	AggregateFields []string `json:"aggregateFields,omitempty"`
 }
 
 // Window selects an environment and a time range. Since is a duration like "1h" or "7d"
