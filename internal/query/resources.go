@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/connector/aws"
 	"github.com/contember/sonda/internal/policy"
@@ -46,6 +47,14 @@ var resourcesUntrusted = []string{
 	"data.clusters[].health[].message",
 	"data.clusters[].addons[].health[].message",
 	"data.events[].message",
+	"data.parameterGroups[].parameters[].value",
+	"data.securityGroups[].description",
+	"data.alarms[].stateReason",
+	"data.alarms[].history[].summary",
+	"data.autoScalingGroups[].activities[].description",
+	"data.autoScalingGroups[].activities[].cause",
+	"data.autoScalingGroups[].activities[].message",
+	"data.networks[].natGateways[].failure",
 }
 
 // resourceReader is the part of the AWS connector the resources use case reads through. Every
@@ -71,11 +80,26 @@ type resourceReader interface {
 	EKSAddons(ctx context.Context, scope authz.ResourceScope, cluster string) ([]ekstypes.Addon, bool, error)
 	EKSAddonVersions(ctx context.Context, addon, kubernetesVersion string) ([]ekstypes.AddonVersionInfo, error)
 	EKSClusterVersion(ctx context.Context, version string) (ekstypes.ClusterVersionInformation, bool, error)
+	LoadBalancer(ctx context.Context, scope authz.ResourceScope, arn string) (api.LoadBalancer, bool, error)
+	RDSParameters(ctx context.Context, scope authz.ResourceScope, group string, cluster bool) ([]api.Parameter, bool, error)
+	EKSAccessEntries(ctx context.Context, scope authz.ResourceScope, cluster string) ([]api.AccessEntry, bool, error)
+	Secret(ctx context.Context, scope authz.ResourceScope, name string) (api.Secret, error)
+	SecurityGroup(ctx context.Context, scope authz.ResourceScope, id string) (api.SecurityGroup, error)
+	Network(ctx context.Context, scope authz.ResourceScope, vpc string) (api.Network, error)
+	Repository(ctx context.Context, scope authz.ResourceScope, name string) (api.Repository, error)
+	Alarm(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.Alarm, bool, error)
+	AutoScalingGroup(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.AutoScalingGroup, bool, error)
 }
 
-// Resources returns the configuration state of the service's managed resources and the
-// database events in the range.
-func (s *Service) Resources(ctx context.Context, identity *authz.Identity, service string, w api.Window) (api.Response[api.Resources], error) {
+// Resources returns the configuration state of the service's managed resources, and the
+// database events, alarm state changes and scaling activities in the range. kinds selects
+// binding lists (api.ResourceKinds); empty reads every bound resource.
+func (s *Service) Resources(ctx context.Context, identity *authz.Identity, service string, w api.Window, kinds []string) (api.Response[api.Resources], error) {
+	for _, kind := range kinds {
+		if !slices.Contains(api.ResourceKinds, kind) {
+			return api.Response[api.Resources]{}, apierr.InvalidRequest("unknown resource kind %q; kinds are %s", kind, strings.Join(api.ResourceKinds, ", "))
+		}
+	}
 	scope, err := s.authz.ResourceScope(identity, service, w.Environment)
 	if err != nil {
 		return api.Response[api.Resources]{}, err
@@ -88,9 +112,9 @@ func (s *Service) Resources(ctx context.Context, identity *authz.Identity, servi
 	if !ok {
 		return api.Response[api.Resources]{}, unsupported("resources", scope.Source())
 	}
-	query := resourcesQuery(scope)
+	query := resourcesQuery(scope, kinds)
 	recordQuery(ctx, scope.Target, query)
-	reader := resourceRead{reader: client, scope: scope, redactor: s.redactor, r: r, now: s.now()}
+	reader := resourceRead{reader: client, scope: scope, kinds: kinds, redactor: s.redactor, r: r, now: s.now()}
 	data, truncated, err := reader.read(ctx)
 	if err != nil {
 		return api.Response[api.Resources]{}, err
@@ -106,6 +130,7 @@ func (s *Service) Resources(ctx context.Context, identity *authz.Identity, servi
 type resourceRead struct {
 	reader   resourceReader
 	scope    authz.ResourceScope
+	kinds    []string
 	redactor *shape.Redactor
 	r        api.TimeRange
 	now      time.Time
@@ -115,16 +140,40 @@ type resourceRead struct {
 	events    []api.ResourceEvent
 }
 
+// selected returns the bound identifiers of a kind, or none when the request selects other kinds.
+func (b *resourceRead) selected(kind string, bound []string) []string {
+	if len(b.kinds) > 0 && !slices.Contains(b.kinds, kind) {
+		return nil
+	}
+	return bound
+}
+
 func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
-	clusters, instances := b.scope.RDSClusters(), b.scope.RDSInstances()
-	caches, certificates := b.scope.ElastiCache(), b.scope.Certificates()
-	functions, eksClusters := b.scope.Lambdas(), b.scope.EKSClusters()
+	clusters, instances := b.selected("rds_clusters", b.scope.RDSClusters()), b.selected("rds_instances", b.scope.RDSInstances())
+	caches, certificates := b.selected("elasticache", b.scope.ElastiCache()), b.selected("certificates", b.scope.Certificates())
+	functions, eksClusters := b.selected("lambdas", b.scope.Lambdas()), b.selected("eks_clusters", b.scope.EKSClusters())
+	loadBalancers := b.selected("load_balancers", b.scope.LoadBalancers())
+	clusterParameters := b.selected("rds_cluster_parameter_groups", b.scope.RDSClusterParameterGroups())
+	instanceParameters := b.selected("rds_parameter_groups", b.scope.RDSParameterGroups())
+	accessClusters, secrets := b.selected("eks_access_entries", b.scope.EKSAccessEntries()), b.selected("secrets", b.scope.Secrets())
+	securityGroups, vpcs := b.selected("security_groups", b.scope.SecurityGroups()), b.selected("vpcs", b.scope.VPCs())
+	repositories, alarms := b.selected("ecr_repositories", b.scope.ECRRepositories()), b.selected("alarms", b.scope.Alarms())
+	groups := b.selected("autoscaling_groups", b.scope.AutoScalingGroups())
 	data := api.Resources{
-		Databases:    make([]api.Database, len(clusters)+len(instances)),
-		Caches:       make([]api.Cache, len(caches)),
-		Certificates: make([]api.Certificate, len(certificates)),
-		Functions:    make([]api.Function, len(functions)),
-		Clusters:     make([]api.KubernetesCluster, len(eksClusters)),
+		Databases:         make([]api.Database, len(clusters)+len(instances)),
+		Caches:            make([]api.Cache, len(caches)),
+		Certificates:      make([]api.Certificate, len(certificates)),
+		Functions:         make([]api.Function, len(functions)),
+		Clusters:          make([]api.KubernetesCluster, len(eksClusters)),
+		LoadBalancers:     make([]api.LoadBalancer, len(loadBalancers)),
+		ParameterGroups:   make([]api.ParameterGroup, len(clusterParameters)+len(instanceParameters)),
+		ClusterAccess:     make([]api.ClusterAccess, len(accessClusters)),
+		Secrets:           make([]api.Secret, len(secrets)),
+		SecurityGroups:    make([]api.SecurityGroup, len(securityGroups)),
+		Networks:          make([]api.Network, len(vpcs)),
+		Repositories:      make([]api.Repository, len(repositories)),
+		Alarms:            make([]api.Alarm, len(alarms)),
+		AutoScalingGroups: make([]api.AutoScalingGroup, len(groups)),
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(resourceReads)
@@ -146,6 +195,78 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	for i, name := range eksClusters {
 		g.Go(func() (err error) { data.Clusters[i], err = b.kubernetes(ctx, name); return err })
 	}
+	for i, arn := range loadBalancers {
+		g.Go(func() error {
+			lb, cut, err := b.reader.LoadBalancer(ctx, b.scope, arn)
+			data.LoadBalancers[i] = lb
+			b.markTruncated(cut)
+			return err
+		})
+	}
+	for i, name := range clusterParameters {
+		g.Go(func() (err error) { data.ParameterGroups[i], err = b.parameterGroup(ctx, name, true); return err })
+	}
+	for i, name := range instanceParameters {
+		g.Go(func() (err error) {
+			data.ParameterGroups[len(clusterParameters)+i], err = b.parameterGroup(ctx, name, false)
+			return err
+		})
+	}
+	for i, cluster := range accessClusters {
+		g.Go(func() error {
+			entries, cut, err := b.reader.EKSAccessEntries(ctx, b.scope, cluster)
+			data.ClusterAccess[i] = api.ClusterAccess{Cluster: cluster, Entries: entries}
+			b.markTruncated(cut)
+			return err
+		})
+	}
+	for i, name := range secrets {
+		g.Go(func() (err error) { data.Secrets[i], err = b.reader.Secret(ctx, b.scope, name); return err })
+	}
+	for i, id := range securityGroups {
+		g.Go(func() (err error) {
+			data.SecurityGroups[i], err = b.reader.SecurityGroup(ctx, b.scope, id)
+			data.SecurityGroups[i].Description = b.redactor.Redact(data.SecurityGroups[i].Description)
+			return err
+		})
+	}
+	for i, vpc := range vpcs {
+		g.Go(func() (err error) {
+			data.Networks[i], err = b.reader.Network(ctx, b.scope, vpc)
+			for j := range data.Networks[i].NATGateways {
+				gateway := &data.Networks[i].NATGateways[j]
+				gateway.Failure = b.redactor.Redact(gateway.Failure)
+			}
+			return err
+		})
+	}
+	for i, name := range repositories {
+		g.Go(func() (err error) { data.Repositories[i], err = b.reader.Repository(ctx, b.scope, name); return err })
+	}
+	for i, name := range alarms {
+		g.Go(func() error {
+			alarm, cut, err := b.reader.Alarm(ctx, b.scope, name, b.r.From, b.r.To)
+			alarm.StateReason = b.redactor.Redact(alarm.StateReason)
+			for j := range alarm.History {
+				alarm.History[j].Summary = b.redactor.Redact(alarm.History[j].Summary)
+			}
+			data.Alarms[i] = alarm
+			b.markTruncated(cut)
+			return err
+		})
+	}
+	for i, name := range groups {
+		g.Go(func() error {
+			group, cut, err := b.reader.AutoScalingGroup(ctx, b.scope, name, b.r.From, b.r.To)
+			for j := range group.Activities {
+				a := &group.Activities[j]
+				a.Description, a.Cause, a.Message = b.redactor.Redact(a.Description), b.redactor.Redact(a.Cause), b.redactor.Redact(a.Message)
+			}
+			data.AutoScalingGroups[i] = group
+			b.markTruncated(cut)
+			return err
+		})
+	}
 	if err := g.Wait(); err != nil {
 		return api.Resources{}, false, err
 	}
@@ -155,6 +276,23 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 		data.Events = []api.ResourceEvent{}
 	}
 	return data, b.truncated || len(b.events) > maxResourceEvents, nil
+}
+
+func (b *resourceRead) parameterGroup(ctx context.Context, name string, cluster bool) (api.ParameterGroup, error) {
+	parameters, cut, err := b.reader.RDSParameters(ctx, b.scope, name, cluster)
+	if err != nil {
+		return api.ParameterGroup{}, err
+	}
+	b.markTruncated(cut)
+	group := api.ParameterGroup{Name: name, Kind: "instance", Parameters: make([]api.Parameter, 0, len(parameters))}
+	if cluster {
+		group.Kind = "cluster"
+	}
+	for _, p := range parameters {
+		p.Value = b.redactor.Redact(p.Value)
+		group.Parameters = append(group.Parameters, p)
+	}
+	return group, nil
 }
 
 func (b *resourceRead) markTruncated(cut bool) {
@@ -486,6 +624,7 @@ func (b *resourceRead) cache(ctx context.Context, id string) (api.Cache, error) 
 		SnapshotRetentionDays:   int(sdkaws.ToInt32(group.SnapshotRetentionLimit)),
 		SnapshotWindow:          sdkaws.ToString(group.SnapshotWindow),
 		TransitEncryption:       sdkaws.ToBool(group.TransitEncryptionEnabled),
+		TransitEncryptionMode:   string(group.TransitEncryptionMode),
 		AtRestEncryption:        sdkaws.ToBool(group.AtRestEncryptionEnabled),
 		AuthToken:               sdkaws.ToBool(group.AuthTokenEnabled),
 		AutoMinorVersionUpgrade: sdkaws.ToBool(group.AutoMinorVersionUpgrade),
@@ -708,8 +847,8 @@ func newestFirst(versions []string) []string {
 	return versions
 }
 
-// resourcesQuery records the bound resources, e.g. "rds_clusters=shop-db lambdas=resize".
-func resourcesQuery(scope authz.ResourceScope) string {
+// resourcesQuery records the selected bound resources, e.g. "rds_clusters=shop-db lambdas=resize".
+func resourcesQuery(scope authz.ResourceScope, kinds []string) string {
 	var parts []string
 	for _, kind := range []struct {
 		name  string
@@ -717,8 +856,12 @@ func resourcesQuery(scope authz.ResourceScope) string {
 	}{
 		{"rds_clusters", scope.RDSClusters()}, {"rds_instances", scope.RDSInstances()}, {"elasticache", scope.ElastiCache()},
 		{"certificates", scope.Certificates()}, {"lambdas", scope.Lambdas()}, {"eks_clusters", scope.EKSClusters()},
+		{"load_balancers", scope.LoadBalancers()}, {"rds_cluster_parameter_groups", scope.RDSClusterParameterGroups()},
+		{"rds_parameter_groups", scope.RDSParameterGroups()}, {"eks_access_entries", scope.EKSAccessEntries()},
+		{"secrets", scope.Secrets()}, {"security_groups", scope.SecurityGroups()}, {"vpcs", scope.VPCs()},
+		{"ecr_repositories", scope.ECRRepositories()}, {"alarms", scope.Alarms()}, {"autoscaling_groups", scope.AutoScalingGroups()},
 	} {
-		if len(kind.items) > 0 {
+		if len(kind.items) > 0 && (len(kinds) == 0 || slices.Contains(kinds, kind.name)) {
 			parts = append(parts, kind.name+"="+strings.Join(kind.items, ","))
 		}
 	}
@@ -746,6 +889,26 @@ func resourcesSourceRef(scope authz.ResourceScope, query string) api.SourceRef {
 		ref.URL = console + "/lambda/home" + q + "#/functions/" + url.PathEscape(scope.Lambdas()[0])
 	case len(scope.EKSClusters()) > 0:
 		ref.URL = console + "/eks/home" + q + "#/clusters/" + url.PathEscape(scope.EKSClusters()[0])
+	case len(scope.EKSAccessEntries()) > 0:
+		ref.URL = console + "/eks/home" + q + "#/clusters/" + url.PathEscape(scope.EKSAccessEntries()[0]) + "?selectedTab=cluster-access-tab"
+	case len(scope.LoadBalancers()) > 0:
+		ref.URL = console + "/ec2/home" + q + "#LoadBalancer:loadBalancerArn=" + url.QueryEscape(scope.LoadBalancers()[0])
+	case len(scope.RDSClusterParameterGroups()) > 0:
+		ref.URL = console + "/rds/home" + q + "#parameter-groups-detail:ids=" + url.QueryEscape(scope.RDSClusterParameterGroups()[0]) + ";type=DbClusterParameterGroup"
+	case len(scope.RDSParameterGroups()) > 0:
+		ref.URL = console + "/rds/home" + q + "#parameter-groups-detail:ids=" + url.QueryEscape(scope.RDSParameterGroups()[0]) + ";type=DbParameterGroup"
+	case len(scope.Secrets()) > 0:
+		ref.URL = console + "/secretsmanager/secret" + q + "&name=" + url.QueryEscape(scope.Secrets()[0])
+	case len(scope.SecurityGroups()) > 0:
+		ref.URL = console + "/ec2/home" + q + "#SecurityGroup:groupId=" + url.QueryEscape(scope.SecurityGroups()[0])
+	case len(scope.VPCs()) > 0:
+		ref.URL = console + "/vpcconsole/home" + q + "#VpcDetails:VpcId=" + url.QueryEscape(scope.VPCs()[0])
+	case len(scope.ECRRepositories()) > 0:
+		ref.URL = console + "/ecr/repositories/private/" + q + "&name=" + url.QueryEscape(scope.ECRRepositories()[0])
+	case len(scope.Alarms()) > 0:
+		ref.URL = console + "/cloudwatch/home" + q + "#alarmsV2:alarm/" + url.PathEscape(scope.Alarms()[0])
+	case len(scope.AutoScalingGroups()) > 0:
+		ref.URL = console + "/ec2/home" + q + "#AutoScalingGroupDetails:id=" + url.QueryEscape(scope.AutoScalingGroups()[0])
 	}
 	return ref
 }

@@ -13,24 +13,35 @@ import (
 )
 
 func (a *app) resourcesCmd() *cobra.Command {
-	var window windowFlags
+	var (
+		window windowFlags
+		kinds  []string
+	)
 	cmd := &cobra.Command{
 		Use:   "resources <service>",
-		Short: "Show the versions, upgrades, maintenance, backups and expiry of the service's managed resources",
+		Short: "Show the configuration, versions, upgrades, maintenance and expiry of the service's managed resources",
 		Long: "Show the service's managed resources now: RDS and Aurora databases with their engine version,\n" +
 			"available upgrades, support dates, pending maintenance and backups; ElastiCache with newer\n" +
 			"engine versions and pending updates; ACM certificates with expiry and renewal; Lambda runtimes;\n" +
-			"EKS clusters with their support dates and add-on versions. Database events are those in the range.",
+			"EKS clusters with their support dates and add-on versions; and, where bound, load balancer\n" +
+			"listeners with TLS policies and certificates, RDS parameter values, EKS access entries, secret\n" +
+			"metadata (never values), security groups, VPC NAT gateways, endpoints and Resolver settings,\n" +
+			"ECR repository settings, CloudWatch alarms and Auto Scaling groups. Database events, alarm\n" +
+			"state changes and scaling activities are those in the range.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := window.query()
 			if err != nil {
 				return err
 			}
+			if len(kinds) > 0 {
+				params.Set("kinds", strings.Join(kinds, ","))
+			}
 			return fetch(a, cmd, "/v1/services/"+url.PathEscape(args[0])+"/resources", params, renderResources)
 		},
 	}
 	window.register(cmd, "24h")
+	cmd.Flags().StringSliceVar(&kinds, "kind", nil, "read only these binding lists, e.g. alarms,load_balancers ("+strings.Join(api.ResourceKinds, ", ")+")")
 	return cmd
 }
 
@@ -71,6 +82,7 @@ func renderResources(w io.Writer, resp api.Response[api.Resources]) {
 		fmt.Fprintf(w, "\ncache %s  %s %s  %s\n", c.Identifier, c.Engine, valueOrDash(c.EngineVersion), valueOrDash(c.Status))
 		fmt.Fprintf(w, "  newer: %s\n", listOrDash(c.NewerVersions))
 		fmt.Fprintf(w, "  snapshots: retention=%dd window=%s  maintenance window=%s\n", c.SnapshotRetentionDays, valueOrDash(c.SnapshotWindow), valueOrDash(c.MaintenanceWindow))
+		fmt.Fprintf(w, "  encryption: transit=%t mode=%s  at rest=%t  auth token=%t\n", c.TransitEncryption, valueOrDash(c.TransitEncryptionMode), c.AtRestEncryption, c.AuthToken)
 		writeMaintenance(w, "  ", c.PendingUpdates)
 	}
 	for _, c := range d.Certificates {
@@ -99,6 +111,7 @@ func renderResources(w io.Writer, resp api.Response[api.Resources]) {
 			writeHealth(w, "    ", a.Health)
 		}
 	}
+	renderConfiguration(w, d)
 	if len(d.Events) > 0 {
 		fmt.Fprintln(w, "\nEVENTS")
 		t := table(w)
@@ -144,5 +157,118 @@ func formatDate(t *time.Time) string {
 func writeHealth(w io.Writer, indent string, issues []api.HealthIssue) {
 	for _, h := range issues {
 		fmt.Fprintf(w, "%shealth %s %s\n", indent, h.Code, h.Message)
+	}
+}
+
+// renderConfiguration writes the kinds a binding names explicitly: load balancers, parameter
+// groups, access entries, secrets, security groups, networks, repositories, alarms and Auto
+// Scaling groups.
+func renderConfiguration(w io.Writer, d api.Resources) {
+	for _, lb := range d.LoadBalancers {
+		fmt.Fprintf(w, "\nload balancer %s  %s %s  %s  %s\n", lb.Name, lb.Type, lb.Scheme, valueOrDash(lb.State), lb.DNSName)
+		for _, l := range lb.Listeners {
+			line := fmt.Sprintf("  listener %s:%d  -> %s", l.Protocol, l.Port, listOrDash(l.DefaultActions))
+			if l.SSLPolicy != "" {
+				line += "  policy=" + l.SSLPolicy
+			}
+			if l.MutualTLS != "" && l.MutualTLS != "off" {
+				line += "  mtls=" + l.MutualTLS
+			}
+			fmt.Fprintln(w, line)
+			for _, c := range l.Certificates {
+				suffix := ""
+				if c.Default {
+					suffix = " (default)"
+				}
+				fmt.Fprintf(w, "    certificate %s%s\n", c.ARN, suffix)
+			}
+		}
+		for _, p := range lb.SSLPolicies {
+			fmt.Fprintf(w, "  policy %s  %s  ciphers=%s\n", p.Name, listOrDash(p.Protocols), listOrDash(p.Ciphers))
+		}
+	}
+	for _, g := range d.ParameterGroups {
+		fmt.Fprintf(w, "\n%s parameter group %s  %d parameters with a value\n", g.Kind, g.Name, len(g.Parameters))
+		t := table(w)
+		for _, p := range g.Parameters {
+			fmt.Fprintf(t, "  %s\t%s\t%s\t%s\n", p.Name, p.Value, p.Source, p.ApplyType)
+		}
+		t.Flush()
+	}
+	for _, c := range d.ClusterAccess {
+		fmt.Fprintf(w, "\naccess entries of %s\n", c.Cluster)
+		for _, e := range c.Entries {
+			fmt.Fprintf(w, "  %s  %s  user=%s groups=%s\n", e.Principal, valueOrDash(e.Type), valueOrDash(e.Username), listOrDash(e.Groups))
+			for _, p := range e.Policies {
+				fmt.Fprintf(w, "    policy %s  %s %s\n", p.Policy, p.Scope, strings.Join(p.Namespaces, ","))
+			}
+		}
+	}
+	for _, s := range d.Secrets {
+		fmt.Fprintf(w, "\nsecret %s  rotation=%t %s  stages=%s versions=%d\n", s.Name, s.RotationEnabled, s.RotationSchedule, listOrDash(s.Stages), s.Versions)
+		fmt.Fprintf(w, "  changed %s  rotated %s  accessed %s  next rotation %s\n", formatTime(s.LastChanged), formatTime(s.LastRotated), formatDate(s.LastAccessed), formatTime(s.NextRotation))
+		if s.Deleted != nil {
+			fmt.Fprintf(w, "  scheduled for deletion %s\n", formatTime(s.Deleted))
+		}
+	}
+	for _, g := range d.SecurityGroups {
+		fmt.Fprintf(w, "\nsecurity group %s %s  vpc=%s\n", g.ID, g.Name, valueOrDash(g.VPC))
+		for _, set := range []struct {
+			name  string
+			rules []api.SecurityGroupRule
+		}{{"in ", g.Ingress}, {"out", g.Egress}} {
+			for _, r := range set.rules {
+				fmt.Fprintf(w, "  %s %s %s  %s\n", set.name, r.Protocol, r.Ports, listOrDash(r.Peers))
+			}
+		}
+	}
+	for _, n := range d.Networks {
+		fmt.Fprintf(w, "\nvpc %s  %s  %s\n", n.VPC, valueOrDash(n.State), listOrDash(n.CIDRs))
+		for _, g := range n.NATGateways {
+			fmt.Fprintf(w, "  nat %s  %s  %s  %s  %s %s\n", g.ID, g.State, g.Connectivity, g.Subnet, listOrDash(g.PublicIPs), g.Failure)
+		}
+		for _, e := range n.Endpoints {
+			fmt.Fprintf(w, "  endpoint %s  %s  %s  %s\n", e.ID, e.Service, e.Type, e.State)
+		}
+		fmt.Fprintf(w, "  dns firewall: fail open=%s\n", valueOrDash(n.DNSFirewall.FailOpen))
+		for _, a := range n.DNSFirewall.RuleGroups {
+			fmt.Fprintf(w, "    rule group %s (%s)  priority=%d  %s\n", a.Name, a.RuleGroup, a.Priority, a.Status)
+		}
+		for _, l := range n.QueryLogs {
+			fmt.Fprintf(w, "  query log %s  %s  -> %s\n", valueOrDash(l.Name), l.Status, valueOrDash(l.Destination))
+		}
+	}
+	for _, r := range d.Repositories {
+		fmt.Fprintf(w, "\nrepository %s  tags=%s  scanOnPush=%t  encryption=%s\n", r.Name, r.TagMutability, r.ScanOnPush, valueOrDash(r.Encryption))
+	}
+	for _, a := range d.Alarms {
+		fmt.Fprintf(w, "\nalarm %s  %s since %s  actions=%t\n", a.Name, a.State, formatTime(a.StateUpdated), a.ActionsEnabled)
+		if a.Condition != "" {
+			fmt.Fprintf(w, "  when %s\n", a.Condition)
+		}
+		if a.Rule != "" {
+			fmt.Fprintf(w, "  rule %s\n", a.Rule)
+		}
+		if a.StateReason != "" {
+			fmt.Fprintf(w, "  reason: %s\n", a.StateReason)
+		}
+		for _, h := range a.History {
+			fmt.Fprintf(w, "  %s  %s\n", h.Time.Format(time.RFC3339), h.Summary)
+		}
+	}
+	for _, g := range d.AutoScalingGroups {
+		fmt.Fprintf(w, "\nautoscaling group %s  desired=%d min=%d max=%d  in service %d/%d  %s\n", g.Name, g.Desired, g.Min, g.Max, g.InService, g.Instances, valueOrDash(g.LaunchTemplate))
+		if len(g.InstanceTypes) > 0 || g.SpotStrategy != "" {
+			fmt.Fprintf(w, "  types=%s  spot=%s\n", listOrDash(g.InstanceTypes), valueOrDash(g.SpotStrategy))
+		}
+		if len(g.SuspendedProcesses) > 0 {
+			fmt.Fprintf(w, "  suspended: %s\n", listOrDash(g.SuspendedProcesses))
+		}
+		for _, a := range g.Activities {
+			fmt.Fprintf(w, "  %s  %s  %s\n", formatTime(a.Start), a.Status, a.Description)
+			if a.Cause != "" {
+				fmt.Fprintf(w, "    cause: %s\n", a.Cause)
+			}
+		}
 	}
 }

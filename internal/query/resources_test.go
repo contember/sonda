@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -188,13 +189,51 @@ func (f fakeResourceReader) EKSClusterVersion(context.Context, string) (ekstypes
 	return ekstypes.ClusterVersionInformation{EndOfStandardSupportDate: at(24 * 10)}, true, nil
 }
 
-func readResources(t *testing.T, reader resourceReader, binding string) (api.Resources, bool) {
+const leak = "password=hunter2"
+
+func (f fakeResourceReader) LoadBalancer(_ context.Context, _ authz.ResourceScope, arn string) (api.LoadBalancer, bool, error) {
+	return api.LoadBalancer{ARN: arn, Listeners: []api.Listener{{Port: 443, Protocol: "HTTPS", SSLPolicy: "ELBSecurityPolicy-TLS13-1-2-2021-06"}}}, true, nil
+}
+
+func (f fakeResourceReader) RDSParameters(_ context.Context, _ authz.ResourceScope, group string, cluster bool) ([]api.Parameter, bool, error) {
+	return []api.Parameter{{Name: "rds.custom", Value: leak, Source: "user"}}, false, nil
+}
+
+func (f fakeResourceReader) EKSAccessEntries(context.Context, authz.ResourceScope, string) ([]api.AccessEntry, bool, error) {
+	return []api.AccessEntry{{Principal: "arn:aws:iam::123456789012:role/deploy"}}, false, nil
+}
+
+func (f fakeResourceReader) Secret(_ context.Context, _ authz.ResourceScope, name string) (api.Secret, error) {
+	return api.Secret{Name: name, Stages: []string{"AWSCURRENT"}}, nil
+}
+
+func (f fakeResourceReader) SecurityGroup(_ context.Context, _ authz.ResourceScope, id string) (api.SecurityGroup, error) {
+	return api.SecurityGroup{ID: id, Description: "web, " + leak}, nil
+}
+
+func (f fakeResourceReader) Network(_ context.Context, _ authz.ResourceScope, vpc string) (api.Network, error) {
+	return api.Network{VPC: vpc, NATGateways: []api.NATGateway{{ID: "nat-1", Failure: leak}}}, nil
+}
+
+func (f fakeResourceReader) Repository(_ context.Context, _ authz.ResourceScope, name string) (api.Repository, error) {
+	return api.Repository{Name: name, TagMutability: "MUTABLE"}, nil
+}
+
+func (f fakeResourceReader) Alarm(_ context.Context, _ authz.ResourceScope, name string, _, _ time.Time) (api.Alarm, bool, error) {
+	return api.Alarm{Name: name, State: "ALARM", StateReason: leak, History: []api.AlarmHistoryItem{{Time: *at(-1), Summary: leak}}}, false, nil
+}
+
+func (f fakeResourceReader) AutoScalingGroup(_ context.Context, _ authz.ResourceScope, name string, _, _ time.Time) (api.AutoScalingGroup, bool, error) {
+	return api.AutoScalingGroup{Name: name, Activities: []api.ScalingActivity{{Description: leak, Cause: leak, Message: leak}}}, false, nil
+}
+
+func readResources(t *testing.T, reader resourceReader, binding string, kinds ...string) (api.Resources, bool) {
 	t.Helper()
 	redactor, err := shape.NewRedactor(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := &resourceRead{reader: reader, scope: testResourceScope(t, binding), redactor: redactor,
+	read := &resourceRead{reader: reader, scope: testResourceScope(t, binding), kinds: kinds, redactor: redactor,
 		r: api.TimeRange{From: resourcesNow.Add(-24 * time.Hour), To: resourcesNow}, now: resourcesNow}
 	data, truncated, err := read.read(context.Background())
 	if err != nil {
@@ -320,5 +359,55 @@ func TestCertificateExpiredHoursAgoHasNegativeDays(t *testing.T) {
 	data, _ := readResources(t, fakeResourceReader{notAfter: at(-1)}, `{ source: aws, certificates: [`+testCertificateARN+`] }`)
 	if len(data.Certificates) != 1 || data.Certificates[0].DaysLeft == nil || *data.Certificates[0].DaysLeft != -1 {
 		t.Errorf("certificates = %+v, want daysLeft -1", data.Certificates)
+	}
+}
+
+const configurationBinding = `{ source: aws, rds_clusters: [shop-db],
+  load_balancers: [arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188],
+  rds_cluster_parameter_groups: [shop-db-params], rds_parameter_groups: [shop-params], eks_access_entries: [shop-prod],
+  secrets: [shop/db], security_groups: [sg-0123456789abcdef0], vpcs: [vpc-0123456789abcdef0], ecr_repositories: [shop/api],
+  alarms: [shop-lag], autoscaling_groups: [shop-runners] }`
+
+func TestResourcesConfigurationKinds(t *testing.T) {
+	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding)
+	if !truncated {
+		t.Error("a cut listener list must mark the response truncated")
+	}
+	if len(data.LoadBalancers) != 1 || len(data.ParameterGroups) != 2 || data.ParameterGroups[0].Kind != "cluster" || data.ParameterGroups[1].Kind != "instance" ||
+		len(data.ClusterAccess) != 1 || data.ClusterAccess[0].Cluster != "shop-prod" || len(data.Secrets) != 1 || len(data.SecurityGroups) != 1 ||
+		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 {
+		t.Fatalf("resources = %+v", data)
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "hunter2") {
+		t.Errorf("untrusted text is not redacted: %s", encoded)
+	}
+}
+
+func TestResourcesKindsSelectBindingLists(t *testing.T) {
+	data, _ := readResources(t, fakeResourceReader{}, configurationBinding, "alarms", "secrets")
+	if len(data.Alarms) != 1 || len(data.Secrets) != 1 || len(data.Databases) != 0 || len(data.LoadBalancers) != 0 || len(data.AutoScalingGroups) != 0 {
+		t.Errorf("resources = %+v", data)
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "loadBalancers") || strings.Contains(string(encoded), "networks") {
+		t.Errorf("unselected kinds are listed: %s", encoded)
+	}
+	scope := testResourceScope(t, configurationBinding)
+	if got := resourcesQuery(scope, []string{"alarms"}); got != "alarms=shop-lag" {
+		t.Errorf("query = %q", got)
+	}
+}
+
+func TestResourcesRejectsUnknownKind(t *testing.T) {
+	_, err := (&Service{}).Resources(context.Background(), nil, "db", api.Window{}, []string{"buckets"})
+	if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeInvalidRequest {
+		t.Errorf("error = %v", err)
 	}
 }

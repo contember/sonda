@@ -3,11 +3,14 @@ package aws
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 
+	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/authz"
 )
@@ -19,10 +22,17 @@ type eksAPI interface {
 	DescribeAddon(ctx context.Context, in *eks.DescribeAddonInput, opts ...func(*eks.Options)) (*eks.DescribeAddonOutput, error)
 	DescribeAddonVersions(ctx context.Context, in *eks.DescribeAddonVersionsInput, opts ...func(*eks.Options)) (*eks.DescribeAddonVersionsOutput, error)
 	DescribeClusterVersions(ctx context.Context, in *eks.DescribeClusterVersionsInput, opts ...func(*eks.Options)) (*eks.DescribeClusterVersionsOutput, error)
+	ListAccessEntries(ctx context.Context, in *eks.ListAccessEntriesInput, opts ...func(*eks.Options)) (*eks.ListAccessEntriesOutput, error)
+	DescribeAccessEntry(ctx context.Context, in *eks.DescribeAccessEntryInput, opts ...func(*eks.Options)) (*eks.DescribeAccessEntryOutput, error)
+	ListAssociatedAccessPolicies(ctx context.Context, in *eks.ListAssociatedAccessPoliciesInput, opts ...func(*eks.Options)) (*eks.ListAssociatedAccessPoliciesOutput, error)
 }
 
-// maxAddons stops the add-on list of one cluster; a cluster has far fewer.
-const maxAddons = 50
+const (
+	// maxAddons stops the add-on list of one cluster; a cluster has far fewer.
+	maxAddons = 50
+	// maxAccessEntries stops the access entry list of one cluster.
+	maxAccessEntries = 100
+)
 
 // EKSCluster describes a bound cluster. One that does not exist is a configuration error.
 func (c *Client) EKSCluster(ctx context.Context, scope authz.ResourceScope, name string) (ekstypes.Cluster, error) {
@@ -132,4 +142,91 @@ func (c *Client) EKSClusterVersion(ctx context.Context, version string) (ekstype
 		}
 	}
 	return ekstypes.ClusterVersionInformation{}, false, nil
+}
+
+// EKSAccessEntries reads the access entries of a cluster bound for them, each with its access
+// policies, sorted by principal. It reports whether the list was cut.
+func (c *Client) EKSAccessEntries(ctx context.Context, scope authz.ResourceScope, cluster string) ([]api.AccessEntry, bool, error) {
+	if !scope.HasEKSAccessEntries(cluster) {
+		return nil, false, c.outsideScope()
+	}
+	var (
+		principals []string
+		next       *string
+		truncated  bool
+	)
+	for {
+		out, err := c.eks.ListAccessEntries(ctx, &eks.ListAccessEntriesInput{ClusterName: sdkaws.String(cluster), MaxResults: sdkaws.Int32(maxAccessEntries), NextToken: next})
+		var notFound *ekstypes.ResourceNotFoundException
+		if errors.As(err, &notFound) {
+			return nil, false, apierr.Upstream("source %s: EKS cluster %s not found", c.source.Name, cluster)
+		}
+		if err != nil {
+			return nil, false, c.apiError("ListAccessEntries", err)
+		}
+		principals = append(principals, out.AccessEntries...)
+		if len(principals) >= maxAccessEntries {
+			truncated = len(principals) > maxAccessEntries || out.NextToken != nil
+			principals = principals[:maxAccessEntries]
+			break
+		}
+		if out.NextToken == nil {
+			break
+		}
+		next = out.NextToken
+	}
+	slices.Sort(principals)
+	entries := make([]api.AccessEntry, 0, len(principals))
+	for _, principal := range principals {
+		out, err := c.eks.DescribeAccessEntry(ctx, &eks.DescribeAccessEntryInput{ClusterName: sdkaws.String(cluster), PrincipalArn: sdkaws.String(principal)})
+		if err != nil {
+			return nil, false, c.apiError("DescribeAccessEntry", err)
+		}
+		e := out.AccessEntry
+		if e == nil || sdkaws.ToString(e.ClusterName) != cluster || sdkaws.ToString(e.PrincipalArn) != principal {
+			return nil, false, c.outsideScope()
+		}
+		entry := api.AccessEntry{
+			Principal: principal,
+			Type:      sdkaws.ToString(e.Type),
+			Username:  sdkaws.ToString(e.Username),
+			Groups:    e.KubernetesGroups,
+			Created:   e.CreatedAt,
+		}
+		policies, err := c.accessPolicies(ctx, cluster, principal)
+		if err != nil {
+			return nil, false, err
+		}
+		entry.Policies = policies
+		entries = append(entries, entry)
+	}
+	return entries, truncated, nil
+}
+
+func (c *Client) accessPolicies(ctx context.Context, cluster, principal string) ([]api.AccessPolicy, error) {
+	var (
+		policies []api.AccessPolicy
+		next     *string
+	)
+	for {
+		out, err := c.eks.ListAssociatedAccessPolicies(ctx, &eks.ListAssociatedAccessPoliciesInput{ClusterName: sdkaws.String(cluster), PrincipalArn: sdkaws.String(principal), NextToken: next})
+		if err != nil {
+			return nil, c.apiError("ListAssociatedAccessPolicies", err)
+		}
+		if sdkaws.ToString(out.ClusterName) != cluster || sdkaws.ToString(out.PrincipalArn) != principal {
+			return nil, c.outsideScope()
+		}
+		for _, p := range out.AssociatedAccessPolicies {
+			arn := sdkaws.ToString(p.PolicyArn)
+			policy := api.AccessPolicy{Policy: arn[strings.LastIndex(arn, "/")+1:]}
+			if p.AccessScope != nil {
+				policy.Scope, policy.Namespaces = string(p.AccessScope.Type), p.AccessScope.Namespaces
+			}
+			policies = append(policies, policy)
+		}
+		if out.NextToken == nil || len(policies) >= maxAccessEntries {
+			return policies, nil
+		}
+		next = out.NextToken
+	}
 }

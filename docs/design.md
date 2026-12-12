@@ -66,6 +66,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Resources capability | A new capability `resources`: the configuration state of the managed resources a service names (RDS and Aurora, ElastiCache, ACM certificates, Lambda functions, EKS clusters) from describe calls: versions, upgrades, support dates, pending maintenance, backups, expiry | A capability per resource kind; listing every resource of an account; reading it from Terraform state | One question (what needs upgrading, renewing or attention) across kinds, so one grant. Resources are bound per service by exact identifier like log groups, so a grant cannot reach a database the service does not own. Terraform state holds secrets and lags reality. |
 | Alerts source | The Prometheus-compatible alerts API of Prometheus/Mimir (`/api/v1/alerts`) or of Grafana-managed alerting (a `grafana` source) | Alertmanager; Grafana's own alerting API | One response shape for both. Alertmanager holds only firing alerts, after grouping and silencing. |
 | Alerts scope | A Prometheus `selector` over the alert labels, applied by Sonda | Upstream filtering | The alerts API has no label filter; it returns every alert the token can read, and Sonda drops those that do not match. |
+| Resource configuration | Under `resources`, a binding list per kind (load balancers, parameter groups, EKS access entries, secrets, security groups, VPCs, ECR repositories, alarms, Auto Scaling groups), read only when listed; a VPC binding covers its NAT gateways, endpoints and Resolver settings; `kinds` selects lists | A capability per kind; reading them for every bound database or cluster; binding each VPC endpoint or NAT gateway | Same question as the other resources (how is it configured, what changed), so one grant. Reading a kind only when listed keeps a role without its describe actions working. Endpoints and NAT gateways are replaced without notice, while the VPC is the stable unit an operator names. A large binding exceeds the response limit, so a read can name the lists it needs. |
 | Alerts capability | A new capability `alerts` | Serve alerts under `metrics` | Alerts may come from another source than metrics (Grafana), and a grant should name it. |
 | Alerting and recording rules | `GET …/rules` under `alerts`, from the same rulers' Prometheus-compatible rules API (`/api/v1/rules`), with the same binding and selector | A capability of its own; under `metrics`; rules unscoped | The rules are the definitions behind the alerts a grant already shows; a second grant would not protect anything more. Every ruler returns the rules of all services, so the selector scopes them as it scopes alerts. |
 | Rule scope | A rule belongs to the service when its own labels match the selector (a missing label as the empty value), or, for an alerting rule, when one of its active alert instances matches. State and active count cover only those instances | Rule labels only; the ruler's state of the whole rule | Rules usually carry only static labels (`severity`), so the series labels of their instances often decide. A rule shared by services (`up == 0`) would otherwise show as firing for a service whose instances are fine. |
@@ -97,7 +98,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `loki` | Loki | logs; alerts and rules of its ruler, through `loki_source` | `url`, auth, headers |
   | `prometheus` | Prometheus, Mimir, Thanos, VictoriaMetrics, Grafana Cloud | metrics, alerts | `url`, auth, headers |
   | `cloudflare` | Workers Observability, GraphQL Analytics, R2 objects, Workflows | logs, metrics, traces, workflows | `account_id`, bearer token; `url` defaults to `https://api.cloudflare.com/client/v4`; optional `r2` with `access_key_id` and `secret_access_key` (an R2 API token) for R2 logs |
-  | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
+  | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics and alarms, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS, ELB, Secrets Manager (metadata), EC2 and Route 53 Resolver network settings, Auto Scaling | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
   | `tempo` | Grafana Tempo | traces | `url`, auth, headers |
   | `kubernetes` | Kubernetes API server | workloads | `url`, bearer token; without `url`, the pod's service account (in-cluster); optional `argocd_namespace` where Argo CD Applications live |
   | `grafana` | Grafana-managed alerting, dashboards | alerts, dashboards (server-wide) | `url`, auth, headers |
@@ -143,7 +144,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `workloads` | `kubernetes` | `namespace` + `labels` (1 or more exact `key: value` pairs, values not empty); or `nodes: true` alone, for a service that stands for the cluster's nodes |
   | `workloads` | `aws` | ECS `cluster` + `service`: names, not ARNs |
   | `images` | `aws` | `repositories`: 1 to 20 unique ECR repository names in the source's region, not ARNs or URIs |
-  | `resources` | `aws` | any of `rds_clusters`, `rds_instances` (standalone instances), `elasticache` (replication group IDs), `certificates` (ACM certificate ARNs in the source's region), `lambdas` (function names), `eks_clusters`: at least one entry, each list unique and at most 20 long (certificates 50), exact identifiers (RDS and ElastiCache lowercase, as AWS stores them), no ARNs except certificates |
+  | `resources` | `aws` | any of `rds_clusters`, `rds_instances` (standalone instances), `elasticache` (replication group IDs), `certificates` (ACM certificate ARNs in the source's region), `lambdas` (function names), `eks_clusters`, `load_balancers` (ARNs of Application or Network Load Balancers in the source's region), `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster names), `secrets` (names), `security_groups` (`sg-…`), `vpcs` (`vpc-…`), `ecr_repositories`, `alarms` (CloudWatch alarm names), `autoscaling_groups`: at least one entry, each list unique and at most 20 long (certificates and alarms 50), exact identifiers (RDS and ElastiCache lowercase, as AWS stores them), no ARNs except certificates and load balancers |
   | `workflows` | `cloudflare` | `script`: the Worker script whose Workflows the service sees |
   | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
@@ -734,9 +735,41 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - EKS: version, platform version, support type, health issues, endpoint access, and per add-on
   its version, status, health issues, the newer versions compatible with the cluster's
   Kubernetes version and the default one. Add-on configuration values are not returned.
-- Event messages, maintenance descriptions, health issue messages and Lambda state reasons are
-  redacted and marked untrusted. The source link opens the first database in the RDS console,
-  or else the first bound resource in its console.
+- Configuration kinds are read only when the binding names them, so a role without their
+  describe actions keeps serving the other kinds; `kinds` selects binding lists, as a large
+  binding can exceed the response limit. A list cut at its cap marks the response truncated.
+  - Load balancers: `DescribeLoadBalancers` by ARN, `DescribeListeners` (at most 50), per TLS
+    listener `DescribeListenerCertificates` (the default first), and `DescribeSSLPolicies` for
+    the policies in use (protocols and ciphers by priority, from the ELB catalog). Default
+    actions are summarized (`redirect HTTPS:443 HTTP_301`, `forward <target group>`); bodies of
+    fixed responses and authentication settings are not returned.
+  - Parameter groups: `DescribeDBClusterParameters` or `DescribeDBParameters`, every parameter
+    with a value (also engine defaults, which hold formulas such as `max_connections`), with its
+    source (`user` is modified), apply type and method. The response does not name the group, so
+    the check is on the request. Values are redacted and marked untrusted.
+  - EKS access entries: `ListAccessEntries` (at most 100), `DescribeAccessEntry` and
+    `ListAssociatedAccessPolicies` per principal; each must name the bound cluster and principal.
+  - Secrets: `DescribeSecret` only; the connector's Secrets Manager interface has no call that
+    returns a value. The secret's description and tags are dropped. The returned name must equal
+    the bound name, because a name that ends like an ARN suffix can resolve to another secret.
+  - Security groups: rules per direction with protocol, ports and peers (CIDR, prefix list,
+    security group, `account/sg-…` when foreign); rule descriptions are dropped, the group's own
+    description is redacted and untrusted.
+  - VPCs: `DescribeVpcs`, NAT gateways and VPC endpoints filtered by the VPC (at most 100 each,
+    endpoint policies not returned), the DNS Firewall configuration and rule group associations,
+    and Resolver query logging with each configuration's destination. Every item must name the
+    VPC.
+  - ECR repositories: `DescribeRepositories`: tag mutability, scan on push, encryption.
+  - Alarms: `DescribeAlarms` (metric and composite) with a condition summary, and
+    `DescribeAlarmHistory` state updates in the range, at most 20, newest first.
+  - Auto Scaling groups: sizes, instances in service, launch template, mixed instances policy,
+    suspended processes, and `DescribeScalingActivities` that started in the range, at most 50,
+    newest first (spot interruptions and rebalancing show as terminations with their cause).
+  - ElastiCache also reports `transitEncryptionMode` (`preferred` still accepts plain connections).
+- Event messages, maintenance descriptions, health issue messages, Lambda state reasons,
+  parameter values, security group descriptions, alarm reasons and history, scaling activity
+  texts and NAT gateway failures are redacted and marked untrusted. The source link opens the
+  first database in the RDS console, or else the first bound resource in its console.
 
 ### Sonda's identity and EKS
 
@@ -1496,7 +1529,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/workloads/objects` | `workloads` | Configuration of the objects that run the service: Kubernetes controllers with container specs, related Services, Ingress rules, NetworkPolicies, budgets, autoscalers, ConfigMap keys and Argo CD status; or the ECS service and its task definitions. Variable names only. Takes only `env` |
 | `/v1/services/{s}/images` | `images` | Images of the service's repositories with tags, push time and scan summary: those with `digest` (repeatable), or the newest `limit`. Takes `env`, `repository`, `limit`; no range |
 | `/v1/services/{s}/images/{digest}` | `images` | One image with the findings of its latest scan, most severe first. Takes `env`, `repository`, `limit` |
-| `/v1/services/{s}/resources` | `resources` | Bound RDS/Aurora databases, ElastiCache replication groups, ACM certificates, Lambda functions and EKS clusters now: versions, upgrades, support dates, pending maintenance, backups, expiry; database events in the range (default 24h) |
+| `/v1/services/{s}/resources` | `resources` | Bound RDS/Aurora databases, ElastiCache replication groups, ACM certificates, Lambda functions and EKS clusters now: versions, upgrades, support dates, pending maintenance, backups, expiry; database events in the range (default 24h); the configuration of the other bound kinds, with alarm state changes and scaling activities in the range. `kinds` (comma-separated binding lists) reads only those |
 | `/v1/services/{s}/workflows` | `workflows` | The workflows of the service's Worker script with created, modified and last trigger times and instance counts per status. Takes only `env` |
 | `/v1/services/{s}/workflows/{w}/instances` | `workflows` | Instances of one workflow, newest first: ID, status, created, started and ended times, trigger, version and the error of the first 20 errored ones (`truncated` when an error is left out). Takes `status`, `limit` and a range (default 24h) |
 | `/v1/services/{s}/workflows/{w}/instances/{id}` | `workflows` | One instance with its steps (name, type, status, times, duration, attempts, error), redacted and cut params and outputs. Takes only `env` |
@@ -1621,6 +1654,7 @@ sonda workloads eks-prod-nodes
 sonda images shop-web -e production --digest sha256:d403…
 sonda image shop-web sha256:d403… --limit 20
 sonda resources engine-db -e production --since 7d
+sonda resources shop-edge -e production --kind load_balancers,alarms
 sonda alerts engine-api -e production
 sonda rules engine-api -e production
 sonda workflows deploy-runner
@@ -1860,7 +1894,22 @@ Rules:
   `elasticache:DescribeCacheClusters`, `elasticache:DescribeCacheEngineVersions`,
   `elasticache:DescribeUpdateActions`; `acm:DescribeCertificate`;
   `lambda:GetFunctionConfiguration`; `eks:DescribeCluster`, `eks:ListAddons`,
-  `eks:DescribeAddon`, `eks:DescribeAddonVersions`, `eks:DescribeClusterVersions`. Nothing
+  `eks:DescribeAddon`, `eks:DescribeAddonVersions`, `eks:DescribeClusterVersions`. Per
+  configuration kind, only when bound: `elasticloadbalancing:DescribeLoadBalancers`,
+  `DescribeListeners`, `DescribeListenerCertificates`, `DescribeSSLPolicies`;
+  `rds:DescribeDBClusterParameters`, `rds:DescribeDBParameters` (limitable to the parameter
+  group ARNs); `eks:ListAccessEntries`, `eks:DescribeAccessEntry`,
+  `eks:ListAssociatedAccessPolicies` (limitable to the cluster and its access entries);
+  `secretsmanager:DescribeSecret` (limitable to the secret ARNs; keep the Deny of
+  `GetSecretValue` below); `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`,
+  `ec2:DescribeNatGateways`, `ec2:DescribeVpcEndpoints`,
+  `route53resolver:GetFirewallConfig`, `route53resolver:ListFirewallRuleGroupAssociations`,
+  `route53resolver:ListResolverQueryLogConfigAssociations`,
+  `route53resolver:GetResolverQueryLogConfig`; `ecr:DescribeRepositories`;
+  `cloudwatch:DescribeAlarms`, `cloudwatch:DescribeAlarmHistory`;
+  `autoscaling:DescribeAutoScalingGroups`, `autoscaling:DescribeScalingActivities`. The EC2,
+  ELB, Auto Scaling and CloudWatch describe actions support no resource-level permissions, so
+  they read the whole account and region; Sonda's scope is the binding. Nothing
   else: no `acm:GetCertificate`/`ExportCertificate`, no `lambda:GetFunction` (it returns a code
   download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
   environment variables, which often hold credentials, and IAM cannot exclude them; Sonda drops

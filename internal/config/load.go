@@ -144,6 +144,17 @@ type rawResourceBinding struct {
 	Certificates []string `yaml:"certificates"`
 	Lambdas      []string `yaml:"lambdas"`
 	EKSClusters  []string `yaml:"eks_clusters"`
+
+	LoadBalancers             []string `yaml:"load_balancers"`
+	RDSClusterParameterGroups []string `yaml:"rds_cluster_parameter_groups"`
+	RDSParameterGroups        []string `yaml:"rds_parameter_groups"`
+	EKSAccessEntries          []string `yaml:"eks_access_entries"`
+	Secrets                   []string `yaml:"secrets"`
+	SecurityGroups            []string `yaml:"security_groups"`
+	VPCs                      []string `yaml:"vpcs"`
+	ECRRepositories           []string `yaml:"ecr_repositories"`
+	Alarms                    []string `yaml:"alarms"`
+	AutoScalingGroups         []string `yaml:"autoscaling_groups"`
 }
 
 type rawDataBinding struct {
@@ -1180,26 +1191,42 @@ const (
 	maxBoundResources = 20
 	// maxBoundCertificates is higher: a service that serves customer domains has one each.
 	maxBoundCertificates = 50
+	// maxBoundAlarms is higher: a service often has an alarm per signal.
+	maxBoundAlarms = 50
 )
 
 var (
 	// rdsIdentifier is a DB cluster or instance identifier: a letter, then letters, numbers and
 	// hyphens. RDS stores identifiers lowercase, so the binding must match what it returns.
 	rdsIdentifier = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	// rdsParameterGroup is a parameter group name, stored lowercase; default groups contain dots.
+	rdsParameterGroup = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,254}$`)
 	// elastiCacheID is a replication group ID, stored lowercase like RDS identifiers.
 	elastiCacheID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
 	// lambdaName is an unqualified function name, not an ARN or a name with a version or alias.
 	lambdaName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	eksName    = regexp.MustCompile(`^[0-9A-Za-z][A-Za-z0-9_-]{0,99}$`)
 	acmARN     = regexp.MustCompile(`^arn:aws[a-z-]*:acm:([a-z0-9-]+):[0-9]{12}:certificate/[A-Za-z0-9-]+$`)
+	// loadBalancerARN is the ARN of an Application or Network Load Balancer.
+	loadBalancerARN = regexp.MustCompile(`^arn:aws[a-z-]*:elasticloadbalancing:([a-z0-9-]+):[0-9]{12}:loadbalancer/(?:app|net)/[A-Za-z0-9-]{1,32}/[0-9a-f]{1,32}$`)
+	// secretName is a Secrets Manager secret name; a colon, and so an ARN, is not allowed.
+	secretName    = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]{1,512}$`)
+	securityGroup = regexp.MustCompile(`^sg-[0-9a-f]{8,17}$`)
+	vpcID         = regexp.MustCompile(`^vpc-[0-9a-f]{8,17}$`)
+	// alarmName is a CloudWatch alarm name: any printable text, matched exactly.
+	alarmName = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,255}$`)
+	// autoScalingGroup is an Auto Scaling group name: printable ASCII without spaces, not an ARN.
+	autoScalingGroup = regexp.MustCompile(`^[\x21-\x7e]{1,255}$`)
 )
 
 // resourceBinding requires at least one resource, each list unique and at most 20 entries long
-// (certificates 50),
-// with exact identifiers (no ARNs or patterns), except certificates, which ACM addresses by ARN
-// only; their region must be the source's.
+// (certificates and alarms 50), with exact identifiers (no patterns), and ARNs only where AWS
+// addresses the resource by ARN (certificates, load balancers); their region must be the source's.
 func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources map[string]*Source) *ResourceBinding {
 	src := v.sourceRef(path+".source", raw.Source, sources, SourceAWS)
+	notARN := func(valid func(string) bool) func(string) bool {
+		return func(s string) bool { return valid(s) && !strings.HasPrefix(s, "arn:") }
+	}
 	lists := []struct {
 		field  string
 		values []string
@@ -1213,6 +1240,18 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		{"certificates", raw.Certificates, acmARN.MatchString, "an ACM certificate ARN", maxBoundCertificates},
 		{"lambdas", raw.Lambdas, lambdaName.MatchString, "a Lambda function name (not an ARN, version or alias)", maxBoundResources},
 		{"eks_clusters", raw.EKSClusters, eksName.MatchString, "an EKS cluster name (not an ARN)", maxBoundResources},
+		{"load_balancers", raw.LoadBalancers, loadBalancerARN.MatchString, "the ARN of an Application or Network Load Balancer", maxBoundResources},
+		{"rds_cluster_parameter_groups", raw.RDSClusterParameterGroups, rdsParameterGroup.MatchString, "a lowercase DB cluster parameter group name (not an ARN)", maxBoundResources},
+		{"rds_parameter_groups", raw.RDSParameterGroups, rdsParameterGroup.MatchString, "a lowercase DB parameter group name (not an ARN)", maxBoundResources},
+		{"eks_access_entries", raw.EKSAccessEntries, eksName.MatchString, "an EKS cluster name (not an ARN)", maxBoundResources},
+		{"secrets", raw.Secrets, secretName.MatchString, "a Secrets Manager secret name (not an ARN)", maxBoundResources},
+		{"security_groups", raw.SecurityGroups, securityGroup.MatchString, "a security group ID (sg-...)", maxBoundResources},
+		{"vpcs", raw.VPCs, vpcID.MatchString, "a VPC ID (vpc-...)", maxBoundResources},
+		{"ecr_repositories", raw.ECRRepositories, func(s string) bool {
+			return len(s) <= 256 && ecrRepository.MatchString(s) && !strings.Contains(s, ".dkr.ecr.")
+		}, "an ECR repository name (not an ARN or URI)", maxBoundResources},
+		{"alarms", raw.Alarms, notARN(alarmName.MatchString), "a CloudWatch alarm name (not an ARN or pattern)", maxBoundAlarms},
+		{"autoscaling_groups", raw.AutoScalingGroups, notARN(autoScalingGroup.MatchString), "an Auto Scaling group name (not an ARN)", maxBoundResources},
 	}
 	total := 0
 	for _, list := range lists {
@@ -1232,23 +1271,43 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		}
 	}
 	if total == 0 {
-		v.fail("%s: at least one of rds_clusters, rds_instances, elasticache, certificates, lambdas or eks_clusters is required", path)
+		fields := make([]string, len(lists))
+		for i, list := range lists {
+			fields[i] = list.field
+		}
+		v.fail("%s: at least one of %s is required", path, strings.Join(fields, ", "))
 	}
 	if src != nil && src.AWS != nil {
-		for _, arn := range raw.Certificates {
-			if m := acmARN.FindStringSubmatch(arn); m != nil && m[1] != src.AWS.Region {
-				v.fail("%s.certificates: %q is not in the region of source %s (%s)", path, arn, src.Name, src.AWS.Region)
+		for _, region := range []struct {
+			field  string
+			values []string
+			arn    *regexp.Regexp
+		}{{"certificates", raw.Certificates, acmARN}, {"load_balancers", raw.LoadBalancers, loadBalancerARN}} {
+			for _, arn := range region.values {
+				if m := region.arn.FindStringSubmatch(arn); m != nil && m[1] != src.AWS.Region {
+					v.fail("%s.%s: %q is not in the region of source %s (%s)", path, region.field, arn, src.Name, src.AWS.Region)
+				}
 			}
 		}
 	}
 	return &ResourceBinding{
-		Source:       src,
-		RDSClusters:  raw.RDSClusters,
-		RDSInstances: raw.RDSInstances,
-		ElastiCache:  raw.ElastiCache,
-		Certificates: raw.Certificates,
-		Lambdas:      raw.Lambdas,
-		EKSClusters:  raw.EKSClusters,
+		Source:                    src,
+		RDSClusters:               raw.RDSClusters,
+		RDSInstances:              raw.RDSInstances,
+		ElastiCache:               raw.ElastiCache,
+		Certificates:              raw.Certificates,
+		Lambdas:                   raw.Lambdas,
+		EKSClusters:               raw.EKSClusters,
+		LoadBalancers:             raw.LoadBalancers,
+		RDSClusterParameterGroups: raw.RDSClusterParameterGroups,
+		RDSParameterGroups:        raw.RDSParameterGroups,
+		EKSAccessEntries:          raw.EKSAccessEntries,
+		Secrets:                   raw.Secrets,
+		SecurityGroups:            raw.SecurityGroups,
+		VPCs:                      raw.VPCs,
+		ECRRepositories:           raw.ECRRepositories,
+		Alarms:                    raw.Alarms,
+		AutoScalingGroups:         raw.AutoScalingGroups,
 	}
 }
 

@@ -885,6 +885,265 @@ type Resources struct {
 	Clusters     []KubernetesCluster `json:"clusters"`
 	// Events are the database events in the range, newest first.
 	Events []ResourceEvent `json:"events"`
+
+	// The kinds below are present only when the binding names them.
+	LoadBalancers     []LoadBalancer     `json:"loadBalancers,omitempty"`
+	ParameterGroups   []ParameterGroup   `json:"parameterGroups,omitempty"`
+	ClusterAccess     []ClusterAccess    `json:"clusterAccess,omitempty"`
+	Secrets           []Secret           `json:"secrets,omitempty"`
+	SecurityGroups    []SecurityGroup    `json:"securityGroups,omitempty"`
+	Networks          []Network          `json:"networks,omitempty"`
+	Repositories      []Repository       `json:"repositories,omitempty"`
+	Alarms            []Alarm            `json:"alarms,omitempty"`
+	AutoScalingGroups []AutoScalingGroup `json:"autoScalingGroups,omitempty"`
+}
+
+// ResourceKinds are the binding lists of a resources binding, in the order the response lists
+// them; the kinds parameter of a resources read selects among them.
+var ResourceKinds = []string{
+	"rds_clusters", "rds_instances", "elasticache", "certificates", "lambdas", "eks_clusters",
+	"load_balancers", "rds_cluster_parameter_groups", "rds_parameter_groups", "eks_access_entries",
+	"secrets", "security_groups", "vpcs", "ecr_repositories", "alarms", "autoscaling_groups",
+}
+
+// LoadBalancer is an Application or Network Load Balancer with its listeners.
+type LoadBalancer struct {
+	ARN            string     `json:"arn"`
+	Name           string     `json:"name"`
+	Type           string     `json:"type"`   // application, network
+	Scheme         string     `json:"scheme"` // internet-facing, internal
+	State          string     `json:"state"`
+	DNSName        string     `json:"dnsName,omitempty"`
+	IPAddressType  string     `json:"ipAddressType,omitempty"`
+	SecurityGroups []string   `json:"securityGroups,omitempty"`
+	Listeners      []Listener `json:"listeners"`
+	// SSLPolicies describes each security policy a listener uses, once.
+	SSLPolicies []SSLPolicy `json:"sslPolicies,omitempty"`
+}
+
+type Listener struct {
+	Port      int    `json:"port"`
+	Protocol  string `json:"protocol"`
+	SSLPolicy string `json:"sslPolicy,omitempty"`
+	ALPN      string `json:"alpn,omitempty"`
+	// MutualTLS is the mutual authentication mode: off, passthrough or verify.
+	MutualTLS string `json:"mutualTLS,omitempty"`
+	// DefaultActions summarize the default rule, e.g. "redirect HTTPS:443 HTTP_301".
+	DefaultActions []string              `json:"defaultActions"`
+	Certificates   []ListenerCertificate `json:"certificates,omitempty"`
+}
+
+type ListenerCertificate struct {
+	ARN     string `json:"arn"`
+	Default bool   `json:"default,omitempty"`
+}
+
+type SSLPolicy struct {
+	Name      string   `json:"name"`
+	Protocols []string `json:"protocols"`
+	Ciphers   []string `json:"ciphers"`
+}
+
+// ParameterGroup holds the parameters of an RDS DB cluster parameter group (Kind cluster) or DB
+// parameter group (Kind instance) that have a value.
+type ParameterGroup struct {
+	Name       string      `json:"name"`
+	Kind       string      `json:"kind"`
+	Parameters []Parameter `json:"parameters"`
+}
+
+type Parameter struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	// Source is user (modified), system or engine-default.
+	Source      string `json:"source"`
+	ApplyType   string `json:"applyType,omitempty"`   // static, dynamic
+	ApplyMethod string `json:"applyMethod,omitempty"` // immediate, pending-reboot
+}
+
+// ClusterAccess lists the access entries of an EKS cluster: which IAM principals reach the
+// Kubernetes API, as which user and groups, with which access policies.
+type ClusterAccess struct {
+	Cluster string        `json:"cluster"`
+	Entries []AccessEntry `json:"entries"`
+}
+
+type AccessEntry struct {
+	Principal string         `json:"principal"`
+	Type      string         `json:"type,omitempty"`
+	Username  string         `json:"username,omitempty"`
+	Groups    []string       `json:"groups,omitempty"`
+	Policies  []AccessPolicy `json:"policies,omitempty"`
+	Created   *time.Time     `json:"created,omitempty"`
+}
+
+type AccessPolicy struct {
+	Policy string `json:"policy"`
+	// Scope is cluster or namespace; Namespaces lists the namespaces of a namespace scope.
+	Scope      string   `json:"scope"`
+	Namespaces []string `json:"namespaces,omitempty"`
+}
+
+// Secret is the metadata of a Secrets Manager secret. Sonda never reads its value.
+type Secret struct {
+	Name             string `json:"name"`
+	KMSKey           string `json:"kmsKey,omitempty"`
+	RotationEnabled  bool   `json:"rotationEnabled"`
+	RotationSchedule string `json:"rotationSchedule,omitempty"`
+	RotationFunction string `json:"rotationFunction,omitempty"`
+	OwningService    string `json:"owningService,omitempty"`
+	// Stages are the staging labels of its versions; AWSPENDING left over marks a stuck rotation.
+	Stages       []string        `json:"stages"`
+	Versions     int             `json:"versions"`
+	Created      *time.Time      `json:"created,omitempty"`
+	LastChanged  *time.Time      `json:"lastChanged,omitempty"`
+	LastRotated  *time.Time      `json:"lastRotated,omitempty"`
+	LastAccessed *time.Time      `json:"lastAccessed,omitempty"`
+	NextRotation *time.Time      `json:"nextRotation,omitempty"`
+	Deleted      *time.Time      `json:"deleted,omitempty"`
+	Replicas     []SecretReplica `json:"replicas,omitempty"`
+}
+
+type SecretReplica struct {
+	Region string `json:"region"`
+	Status string `json:"status"`
+}
+
+type SecurityGroup struct {
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	VPC         string              `json:"vpc,omitempty"`
+	Description string              `json:"description,omitempty"`
+	Ingress     []SecurityGroupRule `json:"ingress"`
+	Egress      []SecurityGroupRule `json:"egress"`
+}
+
+// SecurityGroupRule allows traffic of a protocol and port range from or to its peers: CIDR
+// blocks, prefix lists (pl-...) and security groups (sg-..., with the account when foreign).
+type SecurityGroupRule struct {
+	Protocol string   `json:"protocol"` // tcp, udp, icmp, all or a protocol number
+	Ports    string   `json:"ports"`    // e.g. 443, 1024-65535, all
+	Peers    []string `json:"peers"`
+}
+
+// Network is a VPC with its NAT gateways, VPC endpoints and Route 53 Resolver configuration.
+type Network struct {
+	VPC            string            `json:"vpc"`
+	State          string            `json:"state"`
+	CIDRs          []string          `json:"cidrs"`
+	NATGateways    []NATGateway      `json:"natGateways"`
+	Endpoints      []VPCEndpoint     `json:"endpoints"`
+	DNSFirewall    DNSFirewall       `json:"dnsFirewall"`
+	QueryLogs      []ResolverLogging `json:"queryLogs"`
+	TruncatedLists bool              `json:"truncatedLists,omitempty"`
+}
+
+type NATGateway struct {
+	ID           string   `json:"id"`
+	State        string   `json:"state"`
+	Subnet       string   `json:"subnet"`
+	Connectivity string   `json:"connectivity"` // public, private
+	PublicIPs    []string `json:"publicIPs,omitempty"`
+	Failure      string   `json:"failure,omitempty"`
+}
+
+type VPCEndpoint struct {
+	ID             string   `json:"id"`
+	Service        string   `json:"service"`
+	Type           string   `json:"type"` // Interface, Gateway, GatewayLoadBalancer, ...
+	State          string   `json:"state"`
+	PrivateDNS     bool     `json:"privateDNS,omitempty"`
+	Subnets        []string `json:"subnets,omitempty"`
+	SecurityGroups []string `json:"securityGroups,omitempty"`
+	RouteTables    []string `json:"routeTables,omitempty"`
+}
+
+// DNSFirewall is the Route 53 Resolver DNS Firewall of a VPC: whether queries pass when the
+// firewall fails, and the rule groups associated with the VPC in priority order.
+type DNSFirewall struct {
+	FailOpen   string                `json:"failOpen,omitempty"` // ENABLED, DISABLED, USE_LOCAL_RESOURCE_SETTING
+	RuleGroups []FirewallAssociation `json:"ruleGroups"`
+}
+
+type FirewallAssociation struct {
+	Name               string `json:"name"`
+	RuleGroup          string `json:"ruleGroup"`
+	Priority           int    `json:"priority"`
+	Status             string `json:"status"`
+	MutationProtection string `json:"mutationProtection,omitempty"`
+}
+
+// ResolverLogging is a Resolver query logging configuration associated with the VPC.
+type ResolverLogging struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	Status      string `json:"status"`
+}
+
+// Repository is the configuration of an ECR repository.
+type Repository struct {
+	Name          string     `json:"name"`
+	URI           string     `json:"uri,omitempty"`
+	TagMutability string     `json:"tagMutability"`
+	ScanOnPush    bool       `json:"scanOnPush"`
+	Encryption    string     `json:"encryption,omitempty"`
+	KMSKey        string     `json:"kmsKey,omitempty"`
+	Created       *time.Time `json:"created,omitempty"`
+}
+
+// Alarm is a CloudWatch metric or composite alarm with its state changes in the range.
+type Alarm struct {
+	Name         string     `json:"name"`
+	Type         string     `json:"type"` // metric, composite
+	State        string     `json:"state"`
+	StateReason  string     `json:"stateReason,omitempty"`
+	StateUpdated *time.Time `json:"stateUpdated,omitempty"`
+	// Condition summarizes a metric alarm, e.g. "AWS/SQS ApproximateAgeOfOldestMessage Maximum > 600 for 3 of 3 x 60s".
+	Condition      string            `json:"condition,omitempty"`
+	Dimensions     map[string]string `json:"dimensions,omitempty"`
+	MissingData    string            `json:"missingData,omitempty"`
+	Rule           string            `json:"rule,omitempty"`
+	ActionsEnabled bool              `json:"actionsEnabled"`
+	Actions        []string          `json:"actions,omitempty"`
+	// History holds the state changes in the range, newest first.
+	History []AlarmHistoryItem `json:"history"`
+}
+
+type AlarmHistoryItem struct {
+	Time    time.Time `json:"time"`
+	Summary string    `json:"summary"`
+}
+
+// AutoScalingGroup is an EC2 Auto Scaling group with its scaling activities in the range.
+type AutoScalingGroup struct {
+	Name           string `json:"name"`
+	Min            int    `json:"min"`
+	Max            int    `json:"max"`
+	Desired        int    `json:"desired"`
+	Instances      int    `json:"instances"`
+	InService      int    `json:"inService"`
+	Status         string `json:"status,omitempty"`
+	LaunchTemplate string `json:"launchTemplate,omitempty"`
+	// InstanceTypes, OnDemandBase, OnDemandPercent and SpotStrategy come from a mixed instances policy.
+	InstanceTypes      []string `json:"instanceTypes,omitempty"`
+	OnDemandBase       *int     `json:"onDemandBase,omitempty"`
+	OnDemandPercent    *int     `json:"onDemandPercent,omitempty"`
+	SpotStrategy       string   `json:"spotStrategy,omitempty"`
+	CapacityRebalance  bool     `json:"capacityRebalance,omitempty"`
+	SuspendedProcesses []string `json:"suspendedProcesses,omitempty"`
+	// Activities are the scaling activities in the range, newest first; spot interruptions
+	// show as terminations whose cause names the interruption.
+	Activities []ScalingActivity `json:"activities"`
+}
+
+type ScalingActivity struct {
+	Start       *time.Time `json:"start,omitempty"`
+	End         *time.Time `json:"end,omitempty"`
+	Status      string     `json:"status"`
+	Description string     `json:"description"`
+	Cause       string     `json:"cause,omitempty"`
+	Message     string     `json:"message,omitempty"`
 }
 
 // Database is an RDS or Aurora DB cluster (Kind cluster) or a standalone DB instance (Kind
@@ -984,16 +1243,18 @@ type Cache struct {
 	Engine        string `json:"engine"`
 	EngineVersion string `json:"engineVersion"`
 	// NewerVersions are the engine versions ElastiCache offers above the current one, newest first.
-	NewerVersions           []string          `json:"newerVersions"`
-	Status                  string            `json:"status"`
-	NodeType                string            `json:"nodeType,omitempty"`
-	Members                 int               `json:"members"`
-	MultiAZ                 bool              `json:"multiAZ"`
-	AutomaticFailover       bool              `json:"automaticFailover"`
-	SnapshotRetentionDays   int               `json:"snapshotRetentionDays"`
-	SnapshotWindow          string            `json:"snapshotWindow,omitempty"`
-	MaintenanceWindow       string            `json:"maintenanceWindow,omitempty"`
-	TransitEncryption       bool              `json:"transitEncryption"`
+	NewerVersions         []string `json:"newerVersions"`
+	Status                string   `json:"status"`
+	NodeType              string   `json:"nodeType,omitempty"`
+	Members               int      `json:"members"`
+	MultiAZ               bool     `json:"multiAZ"`
+	AutomaticFailover     bool     `json:"automaticFailover"`
+	SnapshotRetentionDays int      `json:"snapshotRetentionDays"`
+	SnapshotWindow        string   `json:"snapshotWindow,omitempty"`
+	MaintenanceWindow     string   `json:"maintenanceWindow,omitempty"`
+	TransitEncryption     bool     `json:"transitEncryption"`
+	// TransitEncryptionMode is preferred (plain connections still accepted) or required.
+	TransitEncryptionMode   string            `json:"transitEncryptionMode,omitempty"`
 	AtRestEncryption        bool              `json:"atRestEncryption"`
 	AuthToken               bool              `json:"authToken"`
 	AutoMinorVersionUpgrade bool              `json:"autoMinorVersionUpgrade"`

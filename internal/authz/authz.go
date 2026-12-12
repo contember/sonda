@@ -710,8 +710,10 @@ func (s ImageScope) Repositories() []string { return slices.Clone(s.repositories
 // Has reports whether repository is one of the scope's repositories.
 func (s ImageScope) Has(repository string) bool { return slices.Contains(s.repositories, repository) }
 
-// ResourceScope restricts an AWS account to the service's managed resources: RDS clusters and
-// instances, ElastiCache replication groups, ACM certificates, Lambda functions and EKS clusters.
+// ResourceScope restricts an AWS account to the service's managed resources: RDS clusters,
+// instances and parameter groups, ElastiCache replication groups, ACM certificates, Lambda
+// functions, EKS clusters and their access entries, load balancers, secrets (metadata only),
+// security groups, VPCs, ECR repositories, CloudWatch alarms and Auto Scaling groups.
 // Accessors return copies, so callers cannot change the scope.
 type ResourceScope struct {
 	Target
@@ -743,6 +745,52 @@ func (s ResourceScope) HasLambda(name string) bool {
 }
 func (s ResourceScope) HasEKSCluster(name string) bool {
 	return slices.Contains(s.binding.EKSClusters, name)
+}
+
+func (s ResourceScope) LoadBalancers() []string { return slices.Clone(s.binding.LoadBalancers) }
+func (s ResourceScope) RDSClusterParameterGroups() []string {
+	return slices.Clone(s.binding.RDSClusterParameterGroups)
+}
+func (s ResourceScope) RDSParameterGroups() []string {
+	return slices.Clone(s.binding.RDSParameterGroups)
+}
+func (s ResourceScope) EKSAccessEntries() []string  { return slices.Clone(s.binding.EKSAccessEntries) }
+func (s ResourceScope) Secrets() []string           { return slices.Clone(s.binding.Secrets) }
+func (s ResourceScope) SecurityGroups() []string    { return slices.Clone(s.binding.SecurityGroups) }
+func (s ResourceScope) VPCs() []string              { return slices.Clone(s.binding.VPCs) }
+func (s ResourceScope) ECRRepositories() []string   { return slices.Clone(s.binding.ECRRepositories) }
+func (s ResourceScope) Alarms() []string            { return slices.Clone(s.binding.Alarms) }
+func (s ResourceScope) AutoScalingGroups() []string { return slices.Clone(s.binding.AutoScalingGroups) }
+
+func (s ResourceScope) HasLoadBalancer(arn string) bool {
+	return slices.Contains(s.binding.LoadBalancers, arn)
+}
+func (s ResourceScope) HasRDSClusterParameterGroup(name string) bool {
+	return slices.Contains(s.binding.RDSClusterParameterGroups, name)
+}
+func (s ResourceScope) HasRDSParameterGroup(name string) bool {
+	return slices.Contains(s.binding.RDSParameterGroups, name)
+}
+func (s ResourceScope) HasEKSAccessEntries(cluster string) bool {
+	return slices.Contains(s.binding.EKSAccessEntries, cluster)
+}
+func (s ResourceScope) HasSecret(name string) bool {
+	return slices.Contains(s.binding.Secrets, name)
+}
+func (s ResourceScope) HasSecurityGroup(id string) bool {
+	return slices.Contains(s.binding.SecurityGroups, id)
+}
+func (s ResourceScope) HasVPC(id string) bool {
+	return slices.Contains(s.binding.VPCs, id)
+}
+func (s ResourceScope) HasECRRepository(name string) bool {
+	return slices.Contains(s.binding.ECRRepositories, name)
+}
+func (s ResourceScope) HasAlarm(name string) bool {
+	return slices.Contains(s.binding.Alarms, name)
+}
+func (s ResourceScope) HasAutoScalingGroup(name string) bool {
+	return slices.Contains(s.binding.AutoScalingGroups, name)
 }
 
 // LogGroupScope restricts an AWS account to the service's CloudWatch log groups.

@@ -398,7 +398,7 @@ type ImageBinding struct {
 }
 
 // ResourceBinding scopes an AWS account to the managed resources of one service, in the
-// source's region. Lists hold exact identifiers; Certificates holds ACM certificate ARNs.
+// source's region. Lists hold exact identifiers; Certificates and LoadBalancers hold ARNs.
 type ResourceBinding struct {
 	Source       *Source
 	RDSClusters  []string
@@ -407,6 +407,20 @@ type ResourceBinding struct {
 	Certificates []string
 	Lambdas      []string
 	EKSClusters  []string
+	// LoadBalancers are ARNs of Application or Network Load Balancers.
+	LoadBalancers []string
+	// RDSClusterParameterGroups and RDSParameterGroups name parameter groups whose values are read.
+	RDSClusterParameterGroups []string
+	RDSParameterGroups        []string
+	// EKSAccessEntries names EKS clusters whose access entries are read.
+	EKSAccessEntries []string
+	// Secrets names Secrets Manager secrets whose metadata (never the value) is read.
+	Secrets           []string
+	SecurityGroups    []string
+	VPCs              []string
+	ECRRepositories   []string
+	Alarms            []string
+	AutoScalingGroups []string
 }
 
 // DataBinding scopes a Contember source to one project stage. Entities is an optional allow

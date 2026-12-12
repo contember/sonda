@@ -208,6 +208,10 @@ func bindings(env *config.Environment) []bindingView {
 		}{
 			{"RDS clusters", b.RDSClusters}, {"RDS instances", b.RDSInstances}, {"ElastiCache replication groups", b.ElastiCache},
 			{"certificates", b.Certificates}, {"Lambda functions", b.Lambdas}, {"EKS clusters", b.EKSClusters},
+			{"load balancers", b.LoadBalancers}, {"RDS cluster parameter groups", b.RDSClusterParameterGroups},
+			{"RDS parameter groups", b.RDSParameterGroups}, {"EKS access entries of", b.EKSAccessEntries},
+			{"secrets (metadata)", b.Secrets}, {"security groups", b.SecurityGroups}, {"VPCs", b.VPCs},
+			{"ECR repositories", b.ECRRepositories}, {"alarms", b.Alarms}, {"Auto Scaling groups", b.AutoScalingGroups},
 		} {
 			if len(kind.items) > 0 {
 				parts = append(parts, kind.name+" "+strings.Join(kind.items, ", "))

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/contember/sonda/api"
 )
@@ -134,13 +135,18 @@ func imagesRequest(r *http.Request) (api.ImagesRequest, error) {
 	return api.ImagesRequest{Environment: params.Get("env"), Repository: params.Get("repository"), Limit: limit}, nil
 }
 
-// resources reads the current configuration state; the range selects only the events.
+// resources reads the current configuration state; the range selects only the events, alarm
+// history and scaling activities, and kinds (comma-separated binding lists) the resources read.
 func (s *Server) resources(r *http.Request) (any, error) {
 	w, err := windowFromQuery(r)
 	if err != nil {
 		return nil, err
 	}
-	return s.query.Resources(r.Context(), identityFrom(r.Context()), r.PathValue("service"), w)
+	var kinds []string
+	if param := r.URL.Query().Get("kinds"); param != "" {
+		kinds = strings.Split(param, ",")
+	}
+	return s.query.Resources(r.Context(), identityFrom(r.Context()), r.PathValue("service"), w, kinds)
 }
 
 // alerts takes only env: alerts are current state.
