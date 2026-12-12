@@ -450,6 +450,26 @@ func TestParseALBLogsBinding(t *testing.T) {
 	}
 }
 
+func TestParseAggregateFields(t *testing.T) {
+	text := strings.Replace(backendsConfig, "log_groups: [/aws/rds/cluster/engine/postgresql] }",
+		"log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: [action, '@requestId', labels.*.name] }", 1)
+	cfg, err := Parse([]byte(text), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := cfg.Services["db"].Environments["production"].Logs
+	if !slices.Equal(logs.AggregateFields, []string{"action", "@requestId", "labels.*.name"}) || logs.Dialect() != api.DialectLogsInsights {
+		t.Errorf("aggregate fields = %q, dialect %s", logs.AggregateFields, logs.Dialect())
+	}
+	cfg, err = Parse([]byte(backendsConfig), env(backendsEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fields := cfg.Services["db"].Environments["production"].Logs.AggregateFields; fields != nil {
+		t.Errorf("aggregate fields without the setting = %q", fields)
+	}
+}
+
 func TestParseCustomNamespaceWithoutDimensions(t *testing.T) {
 	text := strings.Replace(backendsConfig, "namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine }", "namespace: shop/prod", 1)
 	cfg, err := Parse([]byte(text), env(backendsEnv()))
@@ -559,6 +579,20 @@ func TestParseBackendErrors(t *testing.T) {
 		{"cloudflare logs without script", [2]string{"logs: { source: cf, script: edge-worker }", "logs: { source: cf }"}, "logs.script is required"},
 		{"cloudflare logs with selector", [2]string{"logs: { source: cf, script: edge-worker }", `logs: { source: cf, script: w, selector: '{app="w"}' }`}, "logs.selector is not allowed for cloudflare sources"},
 		{"logs on tempo", [2]string{"logs: { source: cf,", "logs: { source: tempo,"}, `source "tempo" has type tempo, expected loki, cloudflare, aws or vercel`},
+		{"empty aggregate fields", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: [] }"}, "logs.aggregate_fields must have 1 to 100 entries"},
+		{"aggregate field message", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: [action, '@message'] }"}, `logs.aggregate_fields: "@message" holds the raw event`},
+		{"aggregate field log stream", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['@logStream'] }"}, `"@logStream" holds the raw event`},
+		{"aggregate field log", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['@log'] }"}, `"@log" holds the raw event`},
+		{"aggregate field ptr", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['@PTR'] }"}, `"@PTR" holds the raw event`},
+		{"aggregate field keyword", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: [action, BY] }"}, `"BY" is a Logs Insights keyword`},
+		{"aggregate field expression", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['count(*)'] }"}, `"count(*)" must be a field name`},
+		{"aggregate field quoted", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['`a b`'] }"}, "must be a field name"},
+		{"aggregate field leading wildcard", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['*.name'] }"}, "must be a field name"},
+		{"aggregate field empty segment", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['labels..name'] }"}, "must be a field name"},
+		{"aggregate field partial wildcard", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: ['labels.1*.name'] }"}, "must be a field name"},
+		{"duplicate aggregate field", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql], aggregate_fields: [action, action] }"}, `duplicate field "action"`},
+		{"aggregate fields on alb logs", [2]string{"logs: { source: aws, log_groups: [/aws/rds/cluster/engine/postgresql] }", "logs: { source: aws, bucket: logs, load_balancer: arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188, aggregate_fields: [action] }"}, "logs.aggregate_fields is not allowed for aws sources"},
+		{"aggregate fields on cloudflare logs", [2]string{"logs: { source: cf, script: edge-worker }", "logs: { source: cf, script: edge-worker, aggregate_fields: [action] }"}, "logs.aggregate_fields is not allowed for cloudflare sources"},
 		{"no log groups", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[]"}, "log_groups must have 1 to 50 entries"},
 		{"too many log groups", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[" + strings.Join(manyGroups, ", ") + "]"}, "log_groups must have 1 to 50 entries"},
 		{"log group pattern", [2]string{"[/aws/rds/cluster/engine/postgresql]", "[/aws/rds/*]"}, "must be an exact name"},

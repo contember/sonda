@@ -77,6 +77,12 @@ func TestFormatCapability(t *testing.T) {
 			t.Errorf("formatCapability(%s) = %q, want %q", tt.capability, got, tt.want)
 		}
 	}
+	aggregate := map[api.Capability]api.BackendInfo{
+		api.CapabilityLogs: {Source: "aws", Dialect: api.DialectLogsInsights, AggregateFields: []string{"action", "labels.*.name"}},
+	}
+	if got, want := formatCapability(api.CapabilityLogs, aggregate), "logs(aws: logs-insights, aggregate-only over action,labels.*.name)"; got != want {
+		t.Errorf("aggregate-only logs = %q, want %q", got, want)
+	}
 }
 
 // trimLines drops the trailing padding that tabwriter leaves before an empty last column.

@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -246,7 +246,7 @@ projects:
         environments:
           production:
             errors: { source: sentry, project: db, environment: production }
-            logs: { source: aws, log_groups: [/aws/rds/db] }
+            logs: { source: aws, log_groups: [/aws/rds/db], aggregate_fields: [country, labels.*.name] }
             metrics: { source: aws, namespace: AWS/RDS, dimensions: { DBClusterIdentifier: db } }
             traces: { source: tempo, service: db }
             data: { source: content, project: db, entities: [Order], deny_fields: ["*.email", Order.note] }
@@ -449,11 +449,11 @@ func TestEnvironmentBackends(t *testing.T) {
 	}
 	want := map[api.Capability]api.BackendInfo{
 		api.CapabilityErrors:  {Source: "sentry"},
-		api.CapabilityLogs:    {Source: "aws", Dialect: api.DialectLogsInsights},
+		api.CapabilityLogs:    {Source: "aws", Dialect: api.DialectLogsInsights, AggregateFields: []string{"country", "labels.*.name"}},
 		api.CapabilityMetrics: {Source: "aws", Dialect: api.DialectCloudWatchMetric},
 		api.CapabilityTraces:  {Source: "tempo", Dialect: api.DialectTraceQL},
 	}
-	if !maps.Equal(envs[0].Backends, want) {
+	if !reflect.DeepEqual(envs[0].Backends, want) {
 		t.Errorf("backends = %+v", envs[0].Backends)
 	}
 }
@@ -522,7 +522,7 @@ func TestDataScope(t *testing.T) {
 		t.Error("Entities is not a copy")
 	}
 	backends := a.Environments(identity, a.cfg.Services["db"])[0].Backends
-	if backends[api.CapabilityData] != (api.BackendInfo{Source: "contember", Dialect: api.DialectContemberGraphQL}) {
+	if !reflect.DeepEqual(backends[api.CapabilityData], api.BackendInfo{Source: "contember", Dialect: api.DialectContemberGraphQL}) {
 		t.Errorf("data backend = %+v", backends[api.CapabilityData])
 	}
 }

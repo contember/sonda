@@ -197,6 +197,18 @@ projects:
       #   signals:
       #     cpu: { metric: CPUUtilization, stat: Average }
 
+      # Web firewall logs hold end users' IP addresses and request headers. aggregate_fields
+      # makes the binding aggregate-only: a query must aggregate with stats and may reference
+      # only these fields and @timestamp, filters included; logs search is refused. A "*"
+      # segment stands for one array index.
+      # edge-firewall:
+      #   environments:
+      #     production:
+      #       logs:
+      #         source: aws-prod
+      #         log_groups: [aws-waf-logs-example]
+      #         aggregate_fields: [action, terminatingRuleId, httpRequest.country, labels.*.name]
+
       # A Vercel project. Logs are restricted to the project ID (prj_..., not the name) and
       # one Vercel environment.
       # engine-web:

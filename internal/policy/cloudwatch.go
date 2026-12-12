@@ -48,8 +48,13 @@ var insightsCommands = []string{
 // function.
 var insightsBannedWords = []string{"source", "unmask", "lookup", "cidrlookup", "join", "appendcols"}
 
+// aggregateCommands are the commands of an aggregate-only binding: they filter, aggregate and
+// order rows, but cannot return, extract or reshape raw events.
+var aggregateCommands = []string{"filter", "stats", "sort", "limit", "display"}
+
 // ScopeInsights accepts a query whose stages use only allowed commands. The log groups come
-// only from the scope, which the connector passes to StartQuery.
+// only from the scope, which the connector passes to StartQuery. An aggregate-only scope also
+// needs a stats stage and limits the fields the query references.
 func ScopeInsights(scope authz.LogGroupScope, text string) (InsightsQuery, error) {
 	if utf8.RuneCountInString(text) > maxInsightsQueryLength {
 		return InsightsQuery{}, apierr.InvalidQuery("query is longer than %d characters", maxInsightsQueryLength)
@@ -74,7 +79,82 @@ func ScopeInsights(scope authz.LogGroupScope, text string) (InsightsQuery, error
 			return InsightsQuery{}, apierr.InvalidQuery("%s is not allowed anywhere in the query; quote a field of that name in backticks", word)
 		}
 	}
+	if allowed := scope.AggregateFields(); allowed != nil {
+		if err := checkAggregate(parsed, allowed); err != nil {
+			return InsightsQuery{}, err
+		}
+	}
 	return InsightsQuery{text: text, aggregate: slices.Contains(parsed.Commands(), "stats")}, nil
+}
+
+// checkAggregate lets a query of an aggregate-only scope reference only allowed fields,
+// @timestamp, and the aliases of an earlier stats stage. Filters are covered too, because a
+// filter on any other field answers whether some event holds a value. Subqueries are refused.
+func checkAggregate(parsed insights.Query, allowed []string) error {
+	if len(parsed.NestedCommands()) > 0 {
+		return apierr.InvalidQuery("this log binding is aggregate-only: subqueries are not allowed")
+	}
+	aliases := map[string]bool{}
+	hasStats := false
+	for _, stage := range parsed.Stages() {
+		if !slices.Contains(aggregateCommands, stage.Command) {
+			return apierr.InvalidQuery("this log binding is aggregate-only: command %s is not allowed; allowed commands: %s", stage.Command, strings.Join(aggregateCommands, ", "))
+		}
+		if stage.Subquery {
+			return apierr.InvalidQuery("this log binding is aggregate-only: subqueries are not allowed")
+		}
+		for _, field := range stage.Fields {
+			if !aliases[field] && !aggregateFieldAllowed(allowed, field) {
+				return apierr.InvalidQuery("this log binding is aggregate-only: field %s is not allowed; allowed fields: %s, @timestamp and aliases (as) of an earlier stats stage", field, strings.Join(allowed, ", "))
+			}
+		}
+		if stage.Command != "stats" {
+			continue
+		}
+		hasStats = true
+		for _, alias := range stage.Aliases {
+			if strings.HasPrefix(alias, "@") {
+				return apierr.InvalidQuery("this log binding is aggregate-only: alias %s must not start with @", alias)
+			}
+			aliases[alias] = true
+		}
+	}
+	if !hasStats {
+		return apierr.InvalidQuery("this log binding is aggregate-only: the query needs a stats stage, e.g. stats count(*) by %s; allowed fields: %s", allowed[0], strings.Join(allowed, ", "))
+	}
+	return nil
+}
+
+// InsightsFieldAllowed reports whether a query of the scope may reference the field: any field
+// in a scope that returns events, else @timestamp and the allowlist.
+func InsightsFieldAllowed(scope authz.LogGroupScope, name string) bool {
+	allowed := scope.AggregateFields()
+	return allowed == nil || aggregateFieldAllowed(allowed, name)
+}
+
+// aggregateFieldAllowed matches a field name exactly, case included, against the allowlist; a
+// "*" segment matches one array index.
+func aggregateFieldAllowed(allowed []string, name string) bool {
+	if name == "@timestamp" {
+		return true
+	}
+	parts := strings.Split(name, ".")
+	return slices.ContainsFunc(allowed, func(pattern string) bool {
+		patternParts := strings.Split(pattern, ".")
+		if len(patternParts) != len(parts) {
+			return false
+		}
+		for i, part := range patternParts {
+			if part != parts[i] && (part != "*" || !isArrayIndex(parts[i])) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func isArrayIndex(segment string) bool {
+	return segment != "" && strings.Trim(segment, "0123456789") == ""
 }
 
 var errSourceNotAllowed = apierr.InvalidQuery("SOURCE is not allowed; the service's log groups are selected by Sonda (quote a field named source in backticks)")
@@ -83,6 +163,9 @@ var errSourceNotAllowed = apierr.InvalidQuery("SOURCE is not allowed; the servic
 func InsightsSearch(scope authz.LogGroupScope, f LogFilter, limit int) (InsightsQuery, error) {
 	if strings.TrimSpace(f.Pipeline) != "" {
 		return InsightsQuery{}, apierr.InvalidRequest("pipeline is supported only for Loki sources")
+	}
+	if allowed := scope.AggregateFields(); allowed != nil {
+		return InsightsQuery{}, apierr.InvalidRequest("logs search returns raw events, and this log binding is aggregate-only; use logs query with a stats stage, e.g. stats count(*) by %s; allowed fields: %s", allowed[0], strings.Join(allowed, ", "))
 	}
 	stages := []string{"fields @timestamp, @message, @logStream"}
 	for _, text := range f.Contains {

@@ -56,7 +56,7 @@ func renderService(w io.Writer, resp api.Response[api.ServiceDetail]) {
 }
 
 // formatCapability renders "logs(cloudflare: cloudflare-query)", or the bare name when the server
-// reports no backend for it.
+// reports no backend for it. An aggregate-only binding adds its allowed fields.
 func formatCapability(c api.Capability, backends map[api.Capability]api.BackendInfo) string {
 	b, ok := backends[c]
 	switch {
@@ -64,6 +64,8 @@ func formatCapability(c api.Capability, backends map[api.Capability]api.BackendI
 		return string(c)
 	case b.Dialect == "":
 		return fmt.Sprintf("%s(%s)", c, b.Source)
+	case len(b.AggregateFields) > 0:
+		return fmt.Sprintf("%s(%s: %s, aggregate-only over %s)", c, b.Source, b.Dialect, strings.Join(b.AggregateFields, ","))
 	default:
 		return fmt.Sprintf("%s(%s: %s)", c, b.Source, b.Dialect)
 	}
