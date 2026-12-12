@@ -50,6 +50,8 @@ var resourcesUntrusted = []string{
 	"data.parameterGroups[].parameters[].value",
 	"data.securityGroups[].description",
 	"data.alarms[].stateReason",
+	"data.alarms[].rule",
+	"data.alarms[].dimensions",
 	"data.alarms[].history[].summary",
 	"data.autoScalingGroups[].activities[].description",
 	"data.autoScalingGroups[].activities[].cause",
@@ -120,7 +122,7 @@ func (s *Service) Resources(ctx context.Context, identity *authz.Identity, servi
 		return api.Response[api.Resources]{}, err
 	}
 	meta := metaFor(scope.Target, r)
-	meta.Sources = []api.SourceRef{resourcesSourceRef(scope, query)}
+	meta.Sources = []api.SourceRef{resourcesSourceRef(scope, kinds, query)}
 	meta.Untrusted = resourcesUntrusted
 	meta.Truncated = truncated
 	return api.Response[api.Resources]{Data: data, Meta: meta}, nil
@@ -233,6 +235,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	for i, vpc := range vpcs {
 		g.Go(func() (err error) {
 			data.Networks[i], err = b.reader.Network(ctx, b.scope, vpc)
+			b.markTruncated(data.Networks[i].TruncatedLists)
 			for j := range data.Networks[i].NATGateways {
 				gateway := &data.Networks[i].NATGateways[j]
 				gateway.Failure = b.redactor.Redact(gateway.Failure)
@@ -247,6 +250,10 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 		g.Go(func() error {
 			alarm, cut, err := b.reader.Alarm(ctx, b.scope, name, b.r.From, b.r.To)
 			alarm.StateReason = b.redactor.Redact(alarm.StateReason)
+			alarm.Rule = b.redactor.Redact(alarm.Rule)
+			for key, value := range alarm.Dimensions {
+				alarm.Dimensions[key] = b.redactor.Redact(value)
+			}
 			for j := range alarm.History {
 				alarm.History[j].Summary = b.redactor.Redact(alarm.History[j].Summary)
 			}
@@ -869,45 +876,48 @@ func resourcesQuery(scope authz.ResourceScope, kinds []string) string {
 }
 
 // resourcesSourceRef links to the console page of the first database, or else of the first
-// bound resource.
-func resourcesSourceRef(scope authz.ResourceScope, query string) api.SourceRef {
+// bound resource, among the selected kinds.
+func resourcesSourceRef(scope authz.ResourceScope, kinds []string, query string) api.SourceRef {
 	region := scope.Source().AWS.Region
 	console := fmt.Sprintf("https://%s.console.aws.amazon.com", region)
 	q := "?region=" + url.QueryEscape(region)
 	ref := api.SourceRef{Kind: "aws", Query: query}
+	on := func(kind string, items []string) bool {
+		return len(items) > 0 && (len(kinds) == 0 || slices.Contains(kinds, kind))
+	}
 	switch {
-	case len(scope.RDSClusters()) > 0:
+	case on("rds_clusters", scope.RDSClusters()):
 		ref.URL = console + "/rds/home" + q + "#database:id=" + url.QueryEscape(scope.RDSClusters()[0]) + ";is-cluster=true"
-	case len(scope.RDSInstances()) > 0:
+	case on("rds_instances", scope.RDSInstances()):
 		ref.URL = console + "/rds/home" + q + "#database:id=" + url.QueryEscape(scope.RDSInstances()[0]) + ";is-cluster=false"
-	case len(scope.ElastiCache()) > 0:
+	case on("elasticache", scope.ElastiCache()):
 		ref.URL = console + "/elasticache/home" + q + "#/redis/" + url.PathEscape(scope.ElastiCache()[0])
-	case len(scope.Certificates()) > 0:
+	case on("certificates", scope.Certificates()):
 		arn := scope.Certificates()[0]
 		ref.URL = console + "/acm/home" + q + "#/certificates/" + url.PathEscape(arn[strings.LastIndex(arn, "/")+1:])
-	case len(scope.Lambdas()) > 0:
+	case on("lambdas", scope.Lambdas()):
 		ref.URL = console + "/lambda/home" + q + "#/functions/" + url.PathEscape(scope.Lambdas()[0])
-	case len(scope.EKSClusters()) > 0:
+	case on("eks_clusters", scope.EKSClusters()):
 		ref.URL = console + "/eks/home" + q + "#/clusters/" + url.PathEscape(scope.EKSClusters()[0])
-	case len(scope.EKSAccessEntries()) > 0:
+	case on("eks_access_entries", scope.EKSAccessEntries()):
 		ref.URL = console + "/eks/home" + q + "#/clusters/" + url.PathEscape(scope.EKSAccessEntries()[0]) + "?selectedTab=cluster-access-tab"
-	case len(scope.LoadBalancers()) > 0:
+	case on("load_balancers", scope.LoadBalancers()):
 		ref.URL = console + "/ec2/home" + q + "#LoadBalancer:loadBalancerArn=" + url.QueryEscape(scope.LoadBalancers()[0])
-	case len(scope.RDSClusterParameterGroups()) > 0:
+	case on("rds_cluster_parameter_groups", scope.RDSClusterParameterGroups()):
 		ref.URL = console + "/rds/home" + q + "#parameter-groups-detail:ids=" + url.QueryEscape(scope.RDSClusterParameterGroups()[0]) + ";type=DbClusterParameterGroup"
-	case len(scope.RDSParameterGroups()) > 0:
+	case on("rds_parameter_groups", scope.RDSParameterGroups()):
 		ref.URL = console + "/rds/home" + q + "#parameter-groups-detail:ids=" + url.QueryEscape(scope.RDSParameterGroups()[0]) + ";type=DbParameterGroup"
-	case len(scope.Secrets()) > 0:
+	case on("secrets", scope.Secrets()):
 		ref.URL = console + "/secretsmanager/secret" + q + "&name=" + url.QueryEscape(scope.Secrets()[0])
-	case len(scope.SecurityGroups()) > 0:
+	case on("security_groups", scope.SecurityGroups()):
 		ref.URL = console + "/ec2/home" + q + "#SecurityGroup:groupId=" + url.QueryEscape(scope.SecurityGroups()[0])
-	case len(scope.VPCs()) > 0:
+	case on("vpcs", scope.VPCs()):
 		ref.URL = console + "/vpcconsole/home" + q + "#VpcDetails:VpcId=" + url.QueryEscape(scope.VPCs()[0])
-	case len(scope.ECRRepositories()) > 0:
+	case on("ecr_repositories", scope.ECRRepositories()):
 		ref.URL = console + "/ecr/repositories/private/" + q + "&name=" + url.QueryEscape(scope.ECRRepositories()[0])
-	case len(scope.Alarms()) > 0:
+	case on("alarms", scope.Alarms()):
 		ref.URL = console + "/cloudwatch/home" + q + "#alarmsV2:alarm/" + url.PathEscape(scope.Alarms()[0])
-	case len(scope.AutoScalingGroups()) > 0:
+	case on("autoscaling_groups", scope.AutoScalingGroups()):
 		ref.URL = console + "/ec2/home" + q + "#AutoScalingGroupDetails:id=" + url.QueryEscape(scope.AutoScalingGroups()[0])
 	}
 	return ref

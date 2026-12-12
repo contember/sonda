@@ -38,7 +38,7 @@ var costDimensions = map[string]cetypes.Dimension{
 // limits its read to the account of the scope's source.
 type costReader interface {
 	CostAndUsage(ctx context.Context, scope authz.AccountScope, start, end string, granularity cetypes.Granularity, groupBy []cetypes.Dimension) (string, []cetypes.ResultByTime, bool, error)
-	Budgets(ctx context.Context, scope authz.AccountScope) ([]budgettypes.Budget, error)
+	Budgets(ctx context.Context, scope authz.AccountScope) (aws.BudgetList, error)
 }
 
 // Costs returns the account's costs in the range (default: the current month to date), per
@@ -58,7 +58,7 @@ func (s *Service) Costs(ctx context.Context, identity *authz.Identity, service s
 	}
 	query := "cost_and_usage " + plan.start + ".." + plan.end + " " + strings.ToLower(string(plan.granularity)) + " by " + strings.Join(plan.groupBy, ",")
 	recordQuery(ctx, scope.Target, query)
-	data, err := readCosts(ctx, client, scope, plan)
+	data, truncated, err := readCosts(ctx, client, scope, plan)
 	if err != nil {
 		return api.Response[api.Costs]{}, err
 	}
@@ -66,6 +66,7 @@ func (s *Service) Costs(ctx context.Context, identity *authz.Identity, service s
 		Service:     service,
 		Environment: scope.Environment(),
 		Sources:     []api.SourceRef{{Kind: "aws", Query: query, URL: "https://us-east-1.console.aws.amazon.com/costmanagement/home#/cost-explorer"}},
+		Truncated:   truncated,
 	}
 	return api.Response[api.Costs]{Data: data, Meta: meta}, nil
 }
@@ -120,14 +121,15 @@ func planCosts(req api.CostsRequest, now time.Time) (costPlan, error) {
 	return plan, nil
 }
 
-func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope, plan costPlan) (api.Costs, error) {
+// readCosts also reports whether the budgets were cut at the connector's limit.
+func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope, plan costPlan) (api.Costs, bool, error) {
 	account, results, cached, err := reader.CostAndUsage(ctx, scope, plan.start, plan.end, plan.granularity, plan.dimensions)
 	if err != nil {
-		return api.Costs{}, err
+		return api.Costs{}, false, err
 	}
 	list, err := reader.Budgets(ctx, scope)
 	if err != nil {
-		return api.Costs{}, err
+		return api.Costs{}, false, err
 	}
 	costs := api.Costs{
 		Account:     account,
@@ -139,6 +141,8 @@ func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope,
 		Periods:     []api.CostPeriod{},
 		Budgets:     []api.Budget{},
 		Cached:      cached,
+
+		BudgetsWithheld: list.Withheld,
 	}
 	totals := map[string]float64{}
 	keysOf := map[string][]string{}
@@ -152,7 +156,7 @@ func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope,
 			metric := g.Metrics[aws.CostMetric]
 			amount, err := parseAmount(metric.Amount)
 			if err != nil {
-				return api.Costs{}, err
+				return api.Costs{}, false, err
 			}
 			if costs.Currency == "" {
 				costs.Currency = sdkaws.ToString(metric.Unit)
@@ -174,7 +178,7 @@ func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope,
 	}
 	costs.Top = topGroups(overall, topCostTotals)
 	costs.Total = cents(costs.Total)
-	for _, b := range list {
+	for _, b := range list.Budgets {
 		budget := api.Budget{Name: sdkaws.ToString(b.BudgetName), Type: string(b.BudgetType), TimeUnit: string(b.TimeUnit)}
 		if b.BudgetLimit != nil {
 			budget.Unit = sdkaws.ToString(b.BudgetLimit.Unit)
@@ -188,7 +192,7 @@ func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope,
 			}
 			amount, err := parseAmount(field.spend.Amount)
 			if err != nil {
-				return api.Costs{}, err
+				return api.Costs{}, false, err
 			}
 			amount = cents(amount)
 			*field.target = &amount
@@ -196,7 +200,7 @@ func readCosts(ctx context.Context, reader costReader, scope authz.AccountScope,
 		costs.Budgets = append(costs.Budgets, budget)
 	}
 	slices.SortFunc(costs.Budgets, func(a, b api.Budget) int { return strings.Compare(a.Name, b.Name) })
-	return costs, nil
+	return costs, list.Truncated, nil
 }
 
 // topGroups keeps the n most costly groups, sums the rest as "other" and drops amounts that

@@ -83,6 +83,9 @@ func renderCosts(w io.Writer, resp api.Response[api.Costs]) {
 	for _, b := range d.Budgets {
 		fmt.Fprintf(w, "\nbudget %s  %s %s  limit %s  actual %s  forecast %s %s\n", b.Name, b.Type, b.TimeUnit, amount(b.Limit), amount(b.Actual), amount(b.Forecast), b.Unit)
 	}
+	if d.BudgetsWithheld > 0 {
+		fmt.Fprintf(w, "\n%d budget(s) withheld: they may track other accounts of the organization\n", d.BudgetsWithheld)
+	}
 }
 
 func amount(v *float64) string {

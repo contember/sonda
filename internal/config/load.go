@@ -1228,8 +1228,8 @@ var (
 	vpcID         = regexp.MustCompile(`^vpc-[0-9a-f]{8,17}$`)
 	// alarmName is a CloudWatch alarm name: any printable text, matched exactly.
 	alarmName = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,255}$`)
-	// autoScalingGroup is an Auto Scaling group name: printable ASCII without spaces, not an ARN.
-	autoScalingGroup = regexp.MustCompile(`^[\x21-\x7e]{1,255}$`)
+	// autoScalingGroup is an Auto Scaling group name: any printable text, spaces included.
+	autoScalingGroup = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,255}$`)
 )
 
 // resourceBinding requires at least one resource, each list unique and at most 20 entries long

@@ -1798,6 +1798,9 @@ type Costs struct {
 	Top         []CostGroup  `json:"top"`
 	Periods     []CostPeriod `json:"periods"`
 	Budgets     []Budget     `json:"budgets"`
+	// BudgetsWithheld counts budgets left out because they may track other accounts' spend: in
+	// an organization's management account, every budget not filtered to this account alone.
+	BudgetsWithheld int `json:"budgetsWithheld,omitempty"`
 	// Cached is true when the costs come from Sonda's cache instead of a new billed request.
 	Cached bool `json:"cached,omitempty"`
 }

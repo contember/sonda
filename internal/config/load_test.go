@@ -1212,7 +1212,7 @@ projects:
               vpcs: [vpc-0123456789abcdef0]
               ecr_repositories: [shop/api]
               alarms: ['shop-prod order sync lag']
-              autoscaling_groups: [shop-ci-runners]
+              autoscaling_groups: [shop-ci-runners, "shop ci spot"]
 `
 
 func TestParseResources(t *testing.T) {
@@ -1234,7 +1234,7 @@ func TestParseResources(t *testing.T) {
 		!slices.Equal(b.RDSParameterGroups, []string{"default.postgres16"}) || !slices.Equal(b.EKSAccessEntries, []string{"shop-prod"}) ||
 		!slices.Equal(b.Secrets, []string{"shop/db-password"}) || !slices.Equal(b.SecurityGroups, []string{"sg-0123456789abcdef0"}) ||
 		!slices.Equal(b.VPCs, []string{"vpc-0123456789abcdef0"}) || !slices.Equal(b.ECRRepositories, []string{"shop/api"}) ||
-		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners"}) {
+		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners", "shop ci spot"}) {
 		t.Errorf("binding = %+v", b)
 	}
 }
@@ -1265,7 +1265,7 @@ func TestParseResourcesErrors(t *testing.T) {
 		{"ecr URI", [2]string{"[shop/api]", "[123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop/api]"}, "must be an ECR repository name"},
 		{"alarm ARN", [2]string{"['shop-prod order sync lag']", "['arn:aws:cloudwatch:eu-central-1:123456789012:alarm:lag']"}, "must be a CloudWatch alarm name"},
 		{"alarm with newline", [2]string{"['shop-prod order sync lag']", "[\"lag\\nother\"]"}, "must be a CloudWatch alarm name"},
-		{"autoscaling group with space", [2]string{"[shop-ci-runners]", "['ci runners']"}, "must be an Auto Scaling group name"},
+		{"autoscaling group with newline", [2]string{"[shop-ci-runners, \"shop ci spot\"]", "[\"ci\\nrunners\"]"}, "must be an Auto Scaling group name"},
 		{"another source type", [2]string{"aws: { type: aws, region: eu-central-1 }", "aws: { type: tempo, url: https://tempo.example }"}, "expected aws"},
 	}
 	for _, tt := range tests {

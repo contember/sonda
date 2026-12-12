@@ -25,6 +25,8 @@ const (
 	maxScalingActivities = 50
 	// scalingActivityPage is the most activities one call returns.
 	scalingActivityPage = 100
+	// maxScalingActivityPages stops paging back through newer activities toward an old range.
+	maxScalingActivityPages = 10
 )
 
 // AutoScalingGroup describes a bound Auto Scaling group and its scaling activities that started
@@ -110,7 +112,10 @@ func launchTemplate(t *astypes.LaunchTemplateSpecification) string {
 // starts before from.
 func (c *Client) scalingActivities(ctx context.Context, name string, from, to time.Time, group *api.AutoScalingGroup) (bool, error) {
 	var next *string
-	for {
+	for page := 0; ; page++ {
+		if page == maxScalingActivityPages {
+			return true, nil
+		}
 		out, err := c.autoscaling.DescribeScalingActivities(ctx, &autoscaling.DescribeScalingActivitiesInput{
 			AutoScalingGroupName: sdkaws.String(name),
 			MaxRecords:           sdkaws.Int32(scalingActivityPage),

@@ -193,17 +193,17 @@ func (c *Client) EKSAccessEntries(ctx context.Context, scope authz.ResourceScope
 			Groups:    e.KubernetesGroups,
 			Created:   e.CreatedAt,
 		}
-		policies, err := c.accessPolicies(ctx, cluster, principal)
+		policies, cut, err := c.accessPolicies(ctx, cluster, principal)
 		if err != nil {
 			return nil, false, err
 		}
-		entry.Policies = policies
+		entry.Policies, truncated = policies, truncated || cut
 		entries = append(entries, entry)
 	}
 	return entries, truncated, nil
 }
 
-func (c *Client) accessPolicies(ctx context.Context, cluster, principal string) ([]api.AccessPolicy, error) {
+func (c *Client) accessPolicies(ctx context.Context, cluster, principal string) ([]api.AccessPolicy, bool, error) {
 	var (
 		policies []api.AccessPolicy
 		next     *string
@@ -211,10 +211,10 @@ func (c *Client) accessPolicies(ctx context.Context, cluster, principal string) 
 	for {
 		out, err := c.eks.ListAssociatedAccessPolicies(ctx, &eks.ListAssociatedAccessPoliciesInput{ClusterName: sdkaws.String(cluster), PrincipalArn: sdkaws.String(principal), NextToken: next})
 		if err != nil {
-			return nil, c.apiError("ListAssociatedAccessPolicies", err)
+			return nil, false, c.apiError("ListAssociatedAccessPolicies", err)
 		}
 		if sdkaws.ToString(out.ClusterName) != cluster || sdkaws.ToString(out.PrincipalArn) != principal {
-			return nil, c.outsideScope()
+			return nil, false, c.outsideScope()
 		}
 		for _, p := range out.AssociatedAccessPolicies {
 			arn := sdkaws.ToString(p.PolicyArn)
@@ -224,8 +224,11 @@ func (c *Client) accessPolicies(ctx context.Context, cluster, principal string) 
 			}
 			policies = append(policies, policy)
 		}
-		if out.NextToken == nil || len(policies) >= maxAccessEntries {
-			return policies, nil
+		if len(policies) >= maxAccessEntries {
+			return policies[:maxAccessEntries], len(policies) > maxAccessEntries || out.NextToken != nil, nil
+		}
+		if out.NextToken == nil {
+			return policies, false, nil
 		}
 		next = out.NextToken
 	}

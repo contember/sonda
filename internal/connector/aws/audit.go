@@ -196,7 +196,8 @@ func (c *Client) auditEvent(e cttypes.Event, account string) (api.AuditEvent, er
 			return api.AuditEvent{}, apierr.Upstream("source %s: CloudTrail returned an event that is not JSON", c.source.Name)
 		}
 	}
-	if record.RecipientAccountID != "" && record.RecipientAccountID != account {
+	// An event that does not name the account cannot be shown to belong to it.
+	if record.RecipientAccountID != account {
 		return api.AuditEvent{}, c.outsideScope()
 	}
 	event := api.AuditEvent{

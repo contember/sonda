@@ -336,9 +336,13 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestResourcesSourceRef(t *testing.T) {
-	ref := resourcesSourceRef(testResourceScope(t, `{ source: aws, lambdas: [shop-resize], rds_instances: [shop-legacy] }`), "q")
+	scope := testResourceScope(t, `{ source: aws, lambdas: [shop-resize], rds_instances: [shop-legacy] }`)
+	ref := resourcesSourceRef(scope, nil, "q")
 	if ref.URL != "https://eu-central-1.console.aws.amazon.com/rds/home?region=eu-central-1#database:id=shop-legacy;is-cluster=false" {
 		t.Errorf("url = %s", ref.URL)
+	}
+	if ref := resourcesSourceRef(scope, []string{"lambdas"}, "q"); ref.URL != "https://eu-central-1.console.aws.amazon.com/lambda/home?region=eu-central-1#/functions/shop-resize" {
+		t.Errorf("selected kind: url = %s", ref.URL)
 	}
 }
 

@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	budgettypes "github.com/aws/aws-sdk-go-v2/service/budgets/types"
 	"github.com/aws/aws-sdk-go-v2/service/costexplorer"
 	cetypes "github.com/aws/aws-sdk-go-v2/service/costexplorer/types"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
+	orgtypes "github.com/aws/aws-sdk-go-v2/service/organizations/types"
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/authz"
@@ -44,17 +47,28 @@ projects:
 }
 
 type fakeCosts struct {
-	inputs    []costexplorer.GetCostAndUsageInput
-	pages     []costexplorer.GetCostAndUsageOutput
-	budgets   []budgettypes.Budget
-	budgetErr error
+	inputs []costexplorer.GetCostAndUsageInput
+	// pages are served in order; a page's NextPageToken is the index of the next one.
+	pages []costexplorer.GetCostAndUsageOutput
+	// endless answers every request with another page.
+	endless     bool
+	budgets     []budgettypes.Budget
+	budgetNext  bool
+	budgetErr   error
+	budgetInput budgets.DescribeBudgetsInput
+	// organization answers DescribeOrganization; nil with no orgErr means no organization.
+	organization *orgtypes.Organization
+	orgErr       error
 }
 
 func (f *fakeCosts) GetCostAndUsage(_ context.Context, in *costexplorer.GetCostAndUsageInput, _ ...func(*costexplorer.Options)) (*costexplorer.GetCostAndUsageOutput, error) {
 	f.inputs = append(f.inputs, *in)
+	if f.endless {
+		return &costexplorer.GetCostAndUsageOutput{NextPageToken: sdkaws.String("more")}, nil
+	}
 	page := 0
 	if in.NextPageToken != nil {
-		page = 1
+		page, _ = strconv.Atoi(*in.NextPageToken)
 	}
 	if page < len(f.pages) {
 		out := f.pages[page]
@@ -67,12 +81,27 @@ func (f *fakeCosts) DescribeBudgets(_ context.Context, in *budgets.DescribeBudge
 	if sdkaws.ToString(in.AccountId) != account {
 		return nil, &budgettypes.AccessDeniedException{}
 	}
-	return &budgets.DescribeBudgetsOutput{Budgets: f.budgets}, f.budgetErr
+	f.budgetInput = *in
+	out := &budgets.DescribeBudgetsOutput{Budgets: f.budgets}
+	if f.budgetNext {
+		out.NextToken = sdkaws.String("next")
+	}
+	return out, f.budgetErr
+}
+
+func (f *fakeCosts) DescribeOrganization(context.Context, *organizations.DescribeOrganizationInput, ...func(*organizations.Options)) (*organizations.DescribeOrganizationOutput, error) {
+	if f.orgErr != nil {
+		return nil, f.orgErr
+	}
+	if f.organization == nil {
+		return nil, &orgtypes.AWSOrganizationsNotInUseException{}
+	}
+	return &organizations.DescribeOrganizationOutput{Organization: f.organization}, nil
 }
 
 func costClient(cfg *config.Config, fake *fakeCosts, now func() time.Time) *Client {
 	c := newClient(cfg.Sources["aws"], nil, nil, &fakeIdentity{})
-	c.costExplorer, c.budgets = fake, fake
+	c.costExplorer, c.budgets, c.organization = fake, fake, fake
 	c.costCache = newCostCache(now)
 	return c
 }
@@ -89,7 +118,7 @@ func TestCostAndUsageForcesTheAccountAndCaches(t *testing.T) {
 	cfg, scope := costScope(t)
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	fake := &fakeCosts{pages: []costexplorer.GetCostAndUsageOutput{
-		{ResultsByTime: []cetypes.ResultByTime{costResult("2026-12-01", costGroup("Amazon RDS", "3.5"))}, NextPageToken: sdkaws.String("p2")},
+		{ResultsByTime: []cetypes.ResultByTime{costResult("2026-12-01", costGroup("Amazon RDS", "3.5"))}, NextPageToken: sdkaws.String("1")},
 		{ResultsByTime: []cetypes.ResultByTime{costResult("2026-12-01", costGroup("Amazon EC2", "1.25")), costResult("2026-12-02")}},
 	}}
 	c := costClient(cfg, fake, func() time.Time { return now })
@@ -135,15 +164,97 @@ func TestCostRequestsCappedPerDay(t *testing.T) {
 	}
 }
 
+func TestCostPagesMergedByPeriod(t *testing.T) {
+	cfg, scope := costScope(t)
+	fake := &fakeCosts{pages: []costexplorer.GetCostAndUsageOutput{
+		{ResultsByTime: []cetypes.ResultByTime{costResult("2026-12-01", costGroup("a", "1")), costResult("2026-12-02", costGroup("a", "1"))}, NextPageToken: sdkaws.String("1")},
+		{ResultsByTime: []cetypes.ResultByTime{costResult("2026-12-02", costGroup("b", "1")), costResult("2026-12-01", costGroup("b", "1"))}},
+	}}
+	_, results, _, err := costClient(cfg, fake, time.Now).CostAndUsage(context.Background(), scope, "2026-12-01", "2026-12-03", cetypes.GranularityDaily, []cetypes.Dimension{cetypes.DimensionService})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || *results[0].TimePeriod.Start != "2026-12-01" || len(results[0].Groups) != 2 || len(results[1].Groups) != 2 {
+		t.Errorf("results = %+v", results)
+	}
+	fake = &fakeCosts{pages: []costexplorer.GetCostAndUsageOutput{{ResultsByTime: []cetypes.ResultByTime{{}}}}}
+	_, _, _, err = costClient(cfg, fake, time.Now).CostAndUsage(context.Background(), scope, "2026-12-01", "2026-12-03", cetypes.GranularityDaily, nil)
+	wantCode(t, "a period without a start", err, api.CodeUpstreamError)
+}
+
+func TestCostQueryOverPageLimitIsNotBilledAgain(t *testing.T) {
+	cfg, scope := costScope(t)
+	fake := &fakeCosts{endless: true}
+	c := costClient(cfg, fake, time.Now)
+	read := func() error {
+		_, _, _, err := c.CostAndUsage(context.Background(), scope, "2026-12-01", "2026-12-03", cetypes.GranularityDaily, nil)
+		return err
+	}
+	wantCode(t, "first read", read(), api.CodeLimitExceeded)
+	wantCode(t, "retry", read(), api.CodeLimitExceeded)
+	if len(fake.inputs) != maxCostPages {
+		t.Errorf("billed requests = %d, want %d", len(fake.inputs), maxCostPages)
+	}
+}
+
 func TestBudgetsOfTheAccount(t *testing.T) {
 	cfg, scope := costScope(t)
 	fake := &fakeCosts{budgets: []budgettypes.Budget{{BudgetName: sdkaws.String("monthly")}}}
 	list, err := costClient(cfg, fake, time.Now).Budgets(context.Background(), scope)
-	if err != nil || len(list) != 1 {
+	if err != nil || len(list.Budgets) != 1 || list.Withheld != 0 || list.Truncated {
 		t.Errorf("budgets = %+v, err = %v", list, err)
 	}
-	fake.budgetErr = &budgettypes.NotFoundException{}
-	if list, err := costClient(cfg, fake, time.Now).Budgets(context.Background(), scope); err != nil || len(list) != 0 {
+	if !sdkaws.ToBool(fake.budgetInput.ShowFilterExpression) {
+		t.Error("filter expressions were not requested")
+	}
+	fake.budgetNext = true
+	if list, err := costClient(cfg, fake, time.Now).Budgets(context.Background(), scope); err != nil || !list.Truncated {
+		t.Errorf("more budgets than read: %+v, err = %v", list, err)
+	}
+	fake.budgetNext, fake.budgetErr = false, &budgettypes.NotFoundException{}
+	if list, err := costClient(cfg, fake, time.Now).Budgets(context.Background(), scope); err != nil || len(list.Budgets) != 0 {
 		t.Errorf("no budgets: %+v, err = %v", list, err)
+	}
+}
+
+func TestBudgetsOfAManagementAccountStayInTheAccount(t *testing.T) {
+	cfg, scope := costScope(t)
+	linked := func(values ...string) *budgettypes.Expression {
+		return &budgettypes.Expression{Dimensions: &budgettypes.ExpressionDimensionValues{Key: budgettypes.DimensionLinkedAccount, Values: values}}
+	}
+	service := budgettypes.Expression{Dimensions: &budgettypes.ExpressionDimensionValues{Key: budgettypes.DimensionService, Values: []string{"Amazon RDS"}}}
+	all := []budgettypes.Budget{
+		{BudgetName: sdkaws.String("organization")},
+		{BudgetName: sdkaws.String("legacy-own"), CostFilters: map[string][]string{"LinkedAccount": {account}}},
+		{BudgetName: sdkaws.String("own"), FilterExpression: linked(account)},
+		{BudgetName: sdkaws.String("own-rds"), FilterExpression: &budgettypes.Expression{And: []budgettypes.Expression{*linked(account), service}}},
+		{BudgetName: sdkaws.String("member"), FilterExpression: linked("999999999999")},
+		{BudgetName: sdkaws.String("both"), FilterExpression: linked(account, "999999999999")},
+		{BudgetName: sdkaws.String("not-own"), FilterExpression: &budgettypes.Expression{Not: linked(account)}},
+		{BudgetName: sdkaws.String("own-or-rds"), FilterExpression: &budgettypes.Expression{Or: []budgettypes.Expression{*linked(account), service}}},
+	}
+	names := func(list BudgetList) []string {
+		var out []string
+		for _, b := range list.Budgets {
+			out = append(out, *b.BudgetName)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name         string
+		organization *orgtypes.Organization
+		orgErr       error
+		kept         int
+	}{
+		{"management account", &orgtypes.Organization{MasterAccountId: sdkaws.String(account)}, nil, 3},
+		{"organizations denied", nil, &orgtypes.AccessDeniedException{}, 3},
+		{"member account", &orgtypes.Organization{MasterAccountId: sdkaws.String("999999999999")}, nil, len(all)},
+		{"no organization", nil, nil, len(all)},
+	} {
+		fake := &fakeCosts{budgets: all, organization: tc.organization, orgErr: tc.orgErr}
+		list, err := costClient(cfg, fake, time.Now).Budgets(context.Background(), scope)
+		if err != nil || len(list.Budgets) != tc.kept || list.Withheld != len(all)-tc.kept {
+			t.Errorf("%s: budgets = %v, withheld = %d, err = %v", tc.name, names(list), list.Withheld, err)
+		}
 	}
 }

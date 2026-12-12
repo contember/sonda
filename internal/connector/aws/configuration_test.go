@@ -481,4 +481,13 @@ func TestAutoScalingActivitiesInRange(t *testing.T) {
 	}
 	_, _, err = configurationClient(cfg, fake, nil).AutoScalingGroup(context.Background(), scope, "other", base, base)
 	wantCode(t, "unbound group", err, api.CodeInternal)
+
+	fake.activityCalls, fake.activityPages = 0, nil
+	for range maxScalingActivityPages + 5 {
+		fake.activityPages = append(fake.activityPages, []astypes.Activity{activity(10, "newer than the range")})
+	}
+	_, truncated, err = configurationClient(cfg, fake, nil).AutoScalingGroup(context.Background(), scope, "shop-runners", base.Add(-2*time.Hour), base)
+	if err != nil || !truncated || fake.activityCalls != maxScalingActivityPages {
+		t.Errorf("an old range: truncated = %t, calls = %d, err = %v", truncated, fake.activityCalls, err)
+	}
 }

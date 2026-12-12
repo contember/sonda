@@ -180,9 +180,18 @@ func TestAuditEventsFilters(t *testing.T) {
 		t.Errorf("attributes = %+v", attrs)
 	}
 
-	fake = &fakeAudit{pages: [][]cttypes.Event{{trailEvent("DeleteUser", "alice", false, "210987654321")}}}
-	_, _, err = auditClient(cfg, fake).AuditEvents(context.Background(), scope, api.AuditEventsRequest{}, from, to)
-	wantCode(t, "event of another account", err, api.CodeInternal)
+	unverifiable := trailEvent("DeleteUser", "alice", false, account)
+	unverifiable.CloudTrailEvent = nil
+	for name, event := range map[string]cttypes.Event{
+		"event of another account": trailEvent("DeleteUser", "alice", false, "210987654321"),
+		"event naming no account":  trailEvent("DeleteUser", "alice", false, ""),
+		"event without a record":   unverifiable,
+		"event with a null record": {EventName: sdkaws.String("DeleteUser"), CloudTrailEvent: sdkaws.String("null")},
+	} {
+		fake = &fakeAudit{pages: [][]cttypes.Event{{event}}}
+		_, _, err = auditClient(cfg, fake).AuditEvents(context.Background(), scope, api.AuditEventsRequest{}, from, to)
+		wantCode(t, name, err, api.CodeInternal)
+	}
 }
 
 func TestTrailStatusOfOwnTrailsOnly(t *testing.T) {

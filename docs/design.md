@@ -903,11 +903,18 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   account never returns its members' costs. A daily range is at most 92 days, a monthly one
   366; a query of more than 5 pages fails with `limit_exceeded`.
 - Each request is billed (0.01 USD). Sonda keeps a result for an hour (`cached` in the
-  response) and allows each aws source 100 requests per UTC day and process; past that a
-  request fails with `rate_limited`. Replicas count separately.
+  response), also the `limit_exceeded` of a query over 5 pages, and an identical query that
+  arrives while one is read waits for it. Each aws source may make 100 requests per UTC day
+  and process; past that a request fails with `rate_limited`. Replicas count separately.
 - Amounts are rounded to cents; an amount that is not a number fails the request with
   `upstream_error`. Budgets come from `DescribeBudgets` of the account; an account without
-  budgets has none.
+  budgets has none. In an organization's management account a budget without a filter tracks
+  every member account, so there Sonda returns only budgets whose filter requires
+  LINKED_ACCOUNT = this account alone and counts the rest in `budgetsWithheld`.
+  `DescribeOrganization` tells a management account apart; when it is denied, Sonda treats the
+  account as one. At most 100 budgets are read (`truncated`).
+- Rollback: an older Sonda does not know the `audit` and `costs` capabilities and fails to load
+  an identity that holds such a grant. Delete those grants before rolling back past them.
 
 ### Alerts specifics
 
@@ -1988,7 +1995,9 @@ Rules:
   capability does not open `audit`; grant it by name to the identities that investigate.
 - **Costs.** For `costs`: `ce:GetCostAndUsage` (no resource-level permissions; it reads the
   whole account, or every linked account of a management account, which is why Sonda forces
-  the LINKED_ACCOUNT filter) and `budgets:ViewBudget` on `arn:aws:budgets::<account>:budget/*`.
+  the LINKED_ACCOUNT filter), `budgets:ViewBudget` on `arn:aws:budgets::<account>:budget/*`
+  and `organizations:DescribeOrganization` (no resource-level permissions), which keeps the
+  budgets of a management account to those of the account itself.
   Cost data is account-wide and IAM cannot narrow it, so it is its own grant on the role and its
   own capability for identities.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,

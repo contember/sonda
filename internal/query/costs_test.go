@@ -40,14 +40,14 @@ func TestPlanCostsDefaultsToTheMonthToDate(t *testing.T) {
 
 type fakeCostReader struct {
 	results []cetypes.ResultByTime
-	budgets []budgettypes.Budget
+	budgets aws.BudgetList
 }
 
 func (f fakeCostReader) CostAndUsage(context.Context, authz.AccountScope, string, string, cetypes.Granularity, []cetypes.Dimension) (string, []cetypes.ResultByTime, bool, error) {
 	return "123456789012", f.results, true, nil
 }
 
-func (f fakeCostReader) Budgets(context.Context, authz.AccountScope) ([]budgettypes.Budget, error) {
+func (f fakeCostReader) Budgets(context.Context, authz.AccountScope) (aws.BudgetList, error) {
 	return f.budgets, nil
 }
 
@@ -63,16 +63,19 @@ func TestReadCostsTopGroupsAndBudgets(t *testing.T) {
 	groups = append(groups, group("big", "10"), group("zero", "0.0001"))
 	reader := fakeCostReader{
 		results: []cetypes.ResultByTime{{TimePeriod: &cetypes.DateInterval{Start: sdkaws.String("2026-12-01")}, Groups: groups, Estimated: true}},
-		budgets: []budgettypes.Budget{{BudgetName: sdkaws.String("monthly"), BudgetLimit: &budgettypes.Spend{Amount: sdkaws.String("100.0"), Unit: sdkaws.String("USD")},
-			CalculatedSpend: &budgettypes.CalculatedSpend{ActualSpend: &budgettypes.Spend{Amount: sdkaws.String("42.123")}}}},
+		budgets: aws.BudgetList{Budgets: []budgettypes.Budget{{BudgetName: sdkaws.String("monthly"), BudgetLimit: &budgettypes.Spend{Amount: sdkaws.String("100.0"), Unit: sdkaws.String("USD")},
+			CalculatedSpend: &budgettypes.CalculatedSpend{ActualSpend: &budgettypes.Spend{Amount: sdkaws.String("42.123")}}}}, Withheld: 2, Truncated: true},
 	}
 	plan, err := planCosts(api.CostsRequest{}, time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}
-	costs, err := readCosts(context.Background(), reader, authz.AccountScope{}, plan)
+	costs, truncated, err := readCosts(context.Background(), reader, authz.AccountScope{}, plan)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if costs.BudgetsWithheld != 2 || !truncated {
+		t.Errorf("withheld = %d, truncated = %t", costs.BudgetsWithheld, truncated)
 	}
 	period := costs.Periods[0]
 	if costs.Total != 22.05 || period.Total != 22.05 || !period.Estimated || costs.Currency != "USD" || !costs.Cached {
@@ -85,7 +88,7 @@ func TestReadCostsTopGroupsAndBudgets(t *testing.T) {
 		t.Errorf("budget = %+v", b)
 	}
 	reader.results[0].Groups = []cetypes.Group{group("x", "NaN")}
-	_, err = readCosts(context.Background(), reader, authz.AccountScope{}, plan)
+	_, _, err = readCosts(context.Background(), reader, authz.AccountScope{}, plan)
 	if e, ok := apierr.As(err); !ok || e.Code != api.CodeUpstreamError {
 		t.Errorf("a bad amount: %v", err)
 	}

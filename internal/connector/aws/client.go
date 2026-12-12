@@ -30,6 +30,7 @@ import (
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/guardduty"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
+	"github.com/aws/aws-sdk-go-v2/service/organizations"
 	"github.com/aws/aws-sdk-go-v2/service/pi"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/route53resolver"
@@ -87,6 +88,7 @@ type Client struct {
 	cloudTrail   cloudTrailAPI
 	costExplorer costExplorerAPI
 	budgets      budgetsAPI
+	organization organizationsAPI
 	// costCache keeps Cost Explorer results and counts the billed requests.
 	costCache *costCache
 	// scans keeps the scan summaries of listed images.
@@ -122,6 +124,7 @@ func New(src *config.Source, cfg sdkaws.Config) *Client {
 	c.cloudTrail = cloudtrail.NewFromConfig(cfg)
 	c.costExplorer = costexplorer.NewFromConfig(cfg, func(o *costexplorer.Options) { o.Region = billingRegion })
 	c.budgets = budgets.NewFromConfig(cfg, func(o *budgets.Options) { o.Region = billingRegion })
+	c.organization = organizations.NewFromConfig(cfg, func(o *organizations.Options) { o.Region = billingRegion })
 	return c
 }
 

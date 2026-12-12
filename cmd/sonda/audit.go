@@ -39,8 +39,8 @@ func (a *app) findingsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			setPositive(params, "min_severity", minSeverity)
-			setPositive(params, "limit", limit)
+			setChanged(cmd, params, "min-severity", "min_severity", minSeverity)
+			setChanged(cmd, params, "limit", "limit", limit)
 			return fetch(a, cmd, "/v1/services/"+url.PathEscape(args[0])+"/audit/findings", params, renderFindings)
 		},
 	}
@@ -76,7 +76,7 @@ func (a *app) auditEventsCmd() *cobra.Command {
 			if readOnly {
 				params.Set("read_only", "true")
 			}
-			setPositive(params, "limit", limit)
+			setChanged(cmd, params, "limit", "limit", limit)
 			return fetch(a, cmd, "/v1/services/"+url.PathEscape(args[0])+"/audit/events", params, renderAuditEvents)
 		},
 	}
@@ -107,8 +107,9 @@ func (a *app) trailsCmd() *cobra.Command {
 	return cmd
 }
 
-func setPositive(params url.Values, name string, value int) {
-	if value > 0 {
+// setChanged passes an integer flag the user set, so the server validates it, also when negative.
+func setChanged(cmd *cobra.Command, params url.Values, flag, name string, value int) {
+	if cmd.Flags().Changed(flag) {
 		params.Set(name, strconv.Itoa(value))
 	}
 }
