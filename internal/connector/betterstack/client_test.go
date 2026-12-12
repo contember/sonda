@@ -173,6 +173,19 @@ func TestListErrorsRejectedParameter(t *testing.T) {
 	if _, err := client.ListErrors(context.Background(), scope, testRange, "", 25); !hasCode(err, api.CodeUpstreamError) {
 		t.Errorf("malformed answer: error = %v", err)
 	}
+
+	// Only the list carries the agent's text; elsewhere a refused parameter is Sonda's, not a query error.
+	rejected := &fake{status: http.StatusUnprocessableEntity, responses: []string{`{"errors":"invalid"}`}}
+	client, scope = setup(t, rejected, rejected)
+	if _, err := client.GetError(context.Background(), scope, "aa01"); !hasCode(err, api.CodeUpstreamError) {
+		t.Errorf("get: error = %v", err)
+	}
+	if _, err := client.Releases(context.Background(), scope, testRange, 10); !hasCode(err, api.CodeUpstreamError) {
+		t.Errorf("releases: error = %v", err)
+	}
+	if _, _, err := client.LatestEvent(context.Background(), scope, testError()); !hasCode(err, api.CodeUpstreamError) {
+		t.Errorf("events: error = %v", err)
+	}
 }
 
 func TestGetErrorOutsideTheScopeIsNotFound(t *testing.T) {
@@ -296,31 +309,72 @@ func TestLatestEventKeepsTheEnvironmentAndSkipsMalformedRows(t *testing.T) {
 	}
 }
 
-func TestLatestEventMatchesTheCallSite(t *testing.T) {
-	telemetryAPI := &fake{responses: []string{queryAnswer(
-		objectRow("2026-03-02T09:30:00Z", eventJSON("e1", "production", "TypeError", "Cannot read properties of null")),
-	)}}
-	client, scope := setup(t, &fake{}, telemetryAPI)
-	event, found, err := client.LatestEvent(context.Background(), scope, testError())
-	if err != nil || !found || event.ID != "e1" {
-		t.Errorf("event %+v, found %v, error %v", event, found, err)
-	}
-
-	other := testError()
-	other.CallSiteFunction, other.CallSiteFile = "checkout", "src/checkout.ts"
-	if _, found, err := client.LatestEvent(context.Background(), scope, other); err != nil || found {
-		t.Errorf("event of another call site: found %v, error %v", found, err)
-	}
+// framedEvent is a production event with one TypeError whose frames are given, oldest first.
+func framedEvent(id, value, frames string) string {
+	return fmt.Sprintf(`{"event_id":%q,"environment":"production","tags":{"region":"eu"},
+		"exception":{"values":[{"type":"TypeError","value":%q,"stacktrace":{"frames":[%s]}}]}}`, id, value, frames)
 }
 
-func TestLatestEventMessageOnly(t *testing.T) {
-	telemetryAPI := &fake{responses: []string{queryAnswer(
-		objectRow("2026-03-02T09:30:00Z", `{"event_id":"e1","environment":"production","message":{"formatted":"cache miss storm"},"tags":{"region":"eu"}}`),
-	)}}
-	client, scope := setup(t, &fake{}, telemetryAPI)
-	event, found, err := client.LatestEvent(context.Background(), scope, Error{Message: "cache miss storm", LastSeen: lastSeen})
-	if err != nil || !found || event.Message != "cache miss storm" || event.Tags["region"] != "eu" {
-		t.Errorf("event %+v, found %v, error %v", event, found, err)
+const (
+	cartFrame     = `{"function":"loadCart","filename":"src/cart.ts","lineno":42,"in_app":true}`
+	checkoutFrame = `{"function":"checkout","filename":"src/checkout.ts","lineno":7,"in_app":true}`
+	libraryFrame  = `{"function":"emit","filename":"node_modules/events/index.js","in_app":false}`
+	groupMessage  = "Cannot read properties of undefined"
+)
+
+func TestLatestEventMatchesStrictly(t *testing.T) {
+	group := func(function, file string) Error {
+		e := testError()
+		e.CallSiteFunction, e.CallSiteFile = function, file
+		return e
+	}
+	tests := []struct {
+		name  string
+		rows  []string
+		group Error
+		want  string // event ID, empty for none
+	}{
+		{"same type and message, other raise frame", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, cartFrame+","+checkoutFrame)),
+			stringRow("2026-03-02 09:29:00.000", framedEvent("e2", groupMessage, checkoutFrame+","+cartFrame)),
+		}, group("loadCart", "src/cart.ts"), "e2"},
+		{"the other group of the same type and message", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, cartFrame+","+checkoutFrame)),
+			stringRow("2026-03-02 09:29:00.000", framedEvent("e2", groupMessage, checkoutFrame+","+cartFrame)),
+		}, group("checkout", "src/checkout.ts"), "e1"},
+		{"newer row with only the call site", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", "Cannot read properties of null", cartFrame)),
+			stringRow("2026-03-02 09:29:00.000", framedEvent("e2", groupMessage, cartFrame)),
+		}, group("loadCart", "src/cart.ts"), "e2"},
+		{"call site deeper in the stack", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, cartFrame+","+checkoutFrame+","+libraryFrame)),
+		}, group("loadCart", "src/cart.ts"), ""},
+		{"raise frame without in-app frames is the newest", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, `{"function":"loadCart","filename":"src/cart.ts"}`+","+libraryFrame)),
+			stringRow("2026-03-02 09:29:00.000", framedEvent("e2", groupMessage, libraryFrame+","+`{"function":"loadCart","filename":"src/cart.ts"}`)),
+		}, group("loadCart", "src/cart.ts"), "e2"},
+		{"only the fields the group has", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, `{"function":"loadCart","filename":"src/other.ts","in_app":true}`)),
+		}, group("loadCart", ""), "e1"},
+		{"no call site: type and message", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", "Cannot read properties of null", cartFrame)),
+			stringRow("2026-03-02 09:29:00.000", framedEvent("e2", groupMessage, "")),
+		}, group("", ""), "e2"},
+		{"call site but no frames", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, "")),
+		}, group("loadCart", "src/cart.ts"), ""},
+		{"message without an exception", []string{
+			stringRow("2026-03-02 09:30:00.000", `{"event_id":"e1","environment":"production","message":"Cannot read properties of undefined"}`),
+		}, group("", ""), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, scope := setup(t, &fake{}, &fake{responses: []string{queryAnswer(tt.rows...)}})
+			event, found, err := client.LatestEvent(context.Background(), scope, tt.group)
+			if err != nil || found != (tt.want != "") || event.ID != tt.want {
+				t.Errorf("event %q, found %v, error %v; want %q", event.ID, found, err, tt.want)
+			}
+		})
 	}
 }
 

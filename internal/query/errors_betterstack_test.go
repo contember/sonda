@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,11 +39,20 @@ const betterStackEventJSON = `{"event_id":"e1","level":"error","environment":"pr
 
 // betterStackService serves service shop-web, bound to application 2001 in production, from a
 // fake that plays both Better Stack hosts.
-func betterStackService(t *testing.T) (*Service, *authz.Identity, *[]string) {
+func betterStackService(t *testing.T) (*Service, *authz.Identity, func() []string) {
 	t.Helper()
+	// Overview loads errors and releases concurrently.
+	var mu sync.Mutex
 	var paths []string
+	recorded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(paths)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		paths = append(paths, r.URL.Path)
+		mu.Unlock()
 		switch r.URL.Path {
 		case "/api/v6/applications/2001/errors":
 			_, _ = io.WriteString(w, `{"data":[`+betterStackError+`],"pagination":{"next":null}}`)
@@ -85,7 +95,7 @@ projects:
 		now:        func() time.Time { return betterStackNow },
 	}
 	identity := &authz.Identity{Name: "agent", Limits: cfg.Limits, Grants: []identities.Grant{{Project: "shop", Environment: "production", Capability: api.CapabilityErrors}}}
-	return s, identity, &paths
+	return s, identity, recorded
 }
 
 func TestBetterStackListErrorsRedactsAndMarksUntrusted(t *testing.T) {
@@ -117,8 +127,8 @@ func TestBetterStackGetErrorRendersTheLatestEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(*paths, []string{"/api/v6/applications/2001/errors/aa01", "/api/v3/query"}) {
-		t.Errorf("paths = %v", *paths)
+	if got := paths(); !slices.Equal(got, []string{"/api/v6/applications/2001/errors/aa01", "/api/v3/query"}) {
+		t.Errorf("paths = %v", got)
 	}
 	if resp.Data.Issue.Title != "AuthError: login failed password=[REDACTED]" || resp.Data.Issue.New {
 		t.Errorf("issue = %+v", resp.Data.Issue)

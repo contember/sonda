@@ -196,8 +196,8 @@ func (c *Client) ListErrors(ctx context.Context, scope authz.BetterStackErrorSco
 	for page := 1; page <= maxPages && len(errs) < limit; page++ {
 		params.Set("page", strconv.Itoa(page))
 		var resp errorList
-		if err := c.get(ctx, c.errorsPath(scope, ""), params, &resp); err != nil {
-			return nil, err
+		if err := c.fetch(ctx, c.errorsPath(scope, ""), params, &resp); err != nil {
+			return nil, c.listError(err)
 		}
 		for _, res := range resp.Data {
 			e := res.parse()
@@ -268,8 +268,8 @@ func (c *Client) Releases(ctx context.Context, scope authz.BetterStackErrorScope
 	for page := 1; page <= maxPages && len(releases) < limit; page++ {
 		params.Set("page", strconv.Itoa(page))
 		var resp releaseList
-		if err := c.get(ctx, "/api/v2/releases", params, &resp); err != nil {
-			return nil, err
+		if err := c.fetch(ctx, "/api/v2/releases", params, &resp); err != nil {
+			return nil, upstream.Wrap(c.source.Name, err)
 		}
 		for _, res := range resp.Data {
 			a := res.Attributes
@@ -352,43 +352,59 @@ func inScope(scope authz.BetterStackErrorScope, e Error) bool {
 	return e.ApplicationID == scope.Application() && slices.Contains(e.Environments, scope.BetterStackEnvironment())
 }
 
-// matches reports whether the event belongs to the error: the outermost exception has the
-// error's type, and its message or a frame at the error's call site.
+// matches reports whether the event belongs to the error. Events carry no group ID, so the
+// match is strict, and no event is better than one of another error: the outermost exception
+// has the error's type and message, and, when the error has a call site, its raise frame has
+// the call site's function and file.
 func matches(e Error, event Event) bool {
 	if len(event.Exceptions) == 0 {
-		return e.Message != "" && event.Message == e.Message
+		return false
 	}
 	outer := event.Exceptions[len(event.Exceptions)-1]
-	if outer.Type != e.Type {
+	if outer.Type != e.Type || outer.Value != e.Message {
 		return false
-	}
-	if e.Message != "" && outer.Value == e.Message {
-		return true
 	}
 	if e.CallSiteFunction == "" && e.CallSiteFile == "" {
+		return true
+	}
+	frame, ok := raiseFrame(outer.Frames)
+	if !ok {
 		return false
 	}
-	return slices.ContainsFunc(outer.Frames, func(f Frame) bool {
-		return (e.CallSiteFunction == "" || f.Function == e.CallSiteFunction) &&
-			(e.CallSiteFile == "" || f.Filename == e.CallSiteFile || f.AbsPath == e.CallSiteFile)
-	})
+	file := frame.Filename
+	if file == "" {
+		file = frame.AbsPath
+	}
+	return (e.CallSiteFunction == "" || frame.Function == e.CallSiteFunction) &&
+		(e.CallSiteFile == "" || file == e.CallSiteFile)
+}
+
+// raiseFrame is the frame that raised the exception: the newest in-app frame, else the newest.
+// Frames are oldest first.
+func raiseFrame(frames []Frame) (Frame, bool) {
+	for i := len(frames) - 1; i >= 0; i-- {
+		if frames[i].InApp {
+			return frames[i], true
+		}
+	}
+	if len(frames) == 0 {
+		return Frame{}, false
+	}
+	return frames[len(frames)-1], true
 }
 
 func (c *Client) errorsPath(scope authz.BetterStackErrorScope, suffix string) string {
 	return "/api/v6/applications/" + url.PathEscape(scope.Application()) + "/errors" + suffix
 }
 
-// get reports HTTP 422, Better Stack's answer to a parameter it cannot read, as a query error.
-func (c *Client) get(ctx context.Context, path string, params url.Values, out any) error {
-	err := c.fetch(ctx, path, params, out)
+// listError reports HTTP 400 and 422 of the list, where the agent's search text goes, as a
+// query error; Better Stack answers 422 to a parameter it cannot read.
+func (c *Client) listError(err error) error {
 	var se *upstream.StatusError
 	if errors.As(err, &se) && (se.Status == http.StatusUnprocessableEntity || se.Status == http.StatusBadRequest) {
 		return apierr.InvalidQuery("source %s rejected the query: %s", c.source.Name, se.Body)
 	}
-	if err != nil {
-		return upstream.Wrap(c.source.Name, err)
-	}
-	return nil
+	return upstream.Wrap(c.source.Name, err)
 }
 
 // fetch returns 404 as an upstream.StatusError, so callers can turn it into not_found.

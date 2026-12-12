@@ -37,7 +37,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Sentry traces | The spans dataset of the organization events endpoint, with the project and environment as parameters and a post-check of every span | Project-scoped endpoints | Sentry has no project-scoped span search. The parameters are ANDed with the query text, and the post-check catches a filter that Sentry did not apply. |
 | Better Stack errors | Own connector over its Errors and Telemetry APIs | Sentry connector pointed at Better Stack | No Sentry-compatible read API: Better Stack ingests events from Sentry SDKs, but `/api/0/...` answers 404. |
 | Better Stack scope | `application` + `environment`, no `query` | Better Stack's `query` as a binding filter, like Sentry's | It matches a substring of the type or message, which cannot isolate a service. Services that share an application see the same errors. |
-| Better Stack events | A fixed Telemetry SQL reads the 100 newest exceptions of the application since 24 hours before the error's last occurrence; Sonda keeps those of the binding's environment and matches them to the error | Filtering by error group or environment in the SQL | No request text enters the SQL. The columns for the group and the environment are not documented; the event JSON has the environment. A wrong match shows another error of the same application and environment, never data outside the scope. |
+| Better Stack events | A fixed Telemetry SQL reads the 100 newest exceptions of the application since 24 hours before the error's last occurrence; Sonda keeps those of the binding's environment and matches them strictly to the error, or returns none | Filtering by error group or environment in the SQL; a loose match on type and message or any frame | No request text enters the SQL. The columns for the group and the environment are not documented; the event JSON has the environment. Events carry no group ID, so a loose match could show another error's stack; no event is better than a wrong one. |
 | Trace visibility | Spans of services without a `traces` grant become stubs | Reject traces that cross services; return them in full | A trace is useful only as a whole. Stubs show where time went without revealing names, attributes or events. |
 | Configuration | Sources, services and limits in one YAML file, loaded at startup | Everything in a database | Reviewable in git. These change rarely and define the security boundary (bindings). |
 | Identities | In the identity store, managed at runtime in the admin UI | In the YAML file | Tokens are created, rotated and revoked often; a restart for each change is impractical. |
@@ -486,11 +486,14 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   `end_time`, as in a request verified against the API, so `{{end_time}}` is now. `dt` is
   `YYYY-MM-DD HH:MM:SS.mmm` in UTC, `raw` the Sentry protocol event as JSON text (an object is
   read too). Sonda skips rows it cannot read,
-  keeps events whose `environment` equals the binding's, and returns the newest whose outermost
-  exception has the error's type and either its message or a frame at its call site (an event
-  without exceptions: the message). Without a match the error comes without an event. The 100
-  rows are the newest of the whole application, so when other errors or environments occurred
-  often since, the event can be outside them.
+  keeps events whose `environment` equals the binding's, and returns the newest that matches
+  the error strictly, because events carry no group ID: the outermost exception has the error's
+  type and exactly its message, and, when the error has a call site, the raise frame (the newest
+  in-app frame, else the newest frame) has the call site's function and file, comparing only
+  those the error has. An event without an exception never matches. So the latest event can be
+  missing: when no row matches, or when other errors or environments occurred often enough
+  since that the error's events are not among the 100 newest rows of the application.
+  A failing Telemetry query fails `sonda error` as a whole, like a failing Errors API call.
 - Mapping: the title is `type: message`, the culprit `file in function`; there is no short ID
   or level. The API returns counts for lists only, so `count` and `users` of a single error are
   0. Event tags get the event's `environment`, `level` and `server_name`, as Sentry shows them,
@@ -1785,8 +1788,8 @@ Rules:
 6. Better Stack: does the Telemetry query take an `end_time` in the body? With it, the event
    lookup could end at the error's last occurrence, so newer events of other errors would not
    use up the rows. Do releases need `team_id` for a token that sees several teams? The release
-   and query calls have not run against a live API from Sonda; a wrong guess fails the latest
-   event or the releases, not the scope.
+   and query calls have not run against a live API from Sonda; a wrong guess fails `sonda error`
+   (it runs the event query) or the releases, not the scope.
 
 Resolved: native queries use the same capability as the structured tools (section 1).
 The Workers Observability query API accepts a token with "Workers Observability Read"
