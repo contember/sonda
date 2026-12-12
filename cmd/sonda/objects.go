@@ -21,7 +21,7 @@ func (a *app) objectsCmd() *cobra.Command {
 		Short: "Show the configuration of the objects that run the service",
 		Long: "Show the configuration of the objects that run the service. On Kubernetes: its Deployments,\n" +
 			"StatefulSets, DaemonSets, Jobs and CronJobs, and the Services, Ingress rules, Traefik IngressRoutes\n" +
-			"(routes by index; match rules are not returned, as they can carry header or query values) and\n" +
+			"(routes by their 0-based index in spec.routes; match rules are not returned, as they can carry header or query values) and\n" +
 			"Middlewares (types only), network policies, disruption budgets, autoscalers, ConfigMap keys and\n" +
 			"Argo CD Applications that relate to them.\n" +
 			"On ECS: the service and the task definitions of its deployments.\n" +
