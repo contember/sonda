@@ -151,6 +151,61 @@ func TestRelateObjectsKeepsTheServiceOnly(t *testing.T) {
 	}
 }
 
+func TestRelateObjectsKeepsTraefikRoutesAndMiddlewares(t *testing.T) {
+	o := namespaceObjects(t)
+	o.ingresses = decode[kubernetes.Ingress](t, `[
+		{"metadata":{"name":"public","annotations":{"traefik.ingress.kubernetes.io/router.middlewares":
+		 "engine-allow-office@kubernetescrd, engine-compress@file, other-strip@kubernetescrd"}},
+		 "spec":{"rules":[{"host":"api.example.com","http":{"paths":[{"path":"/","backend":{"service":{"name":"engine-api","port":{"name":"http"}}}}]}}]}},
+		{"metadata":{"name":"admin-only","annotations":{"traefik.ingress.kubernetes.io/router.middlewares":"engine-admin-auth@kubernetescrd"}},
+		 "spec":{"rules":[{"host":"admin.example.com","http":{"paths":[{"path":"/","backend":{"service":{"name":"admin","port":{"number":80}}}}]}}]}}
+	]`)
+	o.routes = decode[kubernetes.IngressRoute](t, `[
+		{"metadata":{"name":"engine-web"},"spec":{"entryPoints":["websecure"],"tls":{"secretName":"engine-tls","certResolver":"acme"},"routes":[
+			{"match":"Host(`+"`api.example.com`"+`) && PathPrefix(`+"`/v1`"+`)","priority":20,
+			 "services":[{"name":"engine-api","port":"http"},{"name":"admin","port":80}],
+			 "middlewares":[{"name":"security-headers"},{"name":"rate-limit","namespace":"shared"},{"name":"cors","namespace":"engine"},
+			  {"name":"engine-retry@kubernetescrd","namespace":"shared"},{"name":"other-cors@kubernetescrd"},{"name":"buffering@file"}]},
+			{"match":"Host(`+"`admin.example.com`"+`)","services":[{"name":"admin","port":80}],"middlewares":[{"name":"admin-auth"}]},
+			{"match":"Header(`+"`X-Token`"+`, `+"`token=abc`"+`)","services":[{"name":"engine-api","namespace":"engine","kind":"Service","port":8080}]}]}},
+		{"metadata":{"name":"admin-web"},"spec":{"routes":[{"match":"Host(`+"`admin.example.com`"+`)","services":[{"name":"admin"}],"middlewares":[{"name":"admin-auth"}]}]}},
+		{"metadata":{"name":"cross-namespace"},"spec":{"routes":[{"match":"PathPrefix(`+"`/`"+`)","services":[{"name":"engine-api","namespace":"other"}]}]}},
+		{"metadata":{"name":"weighted"},"spec":{"routes":[{"match":"PathPrefix(`+"`/`"+`)","services":[{"name":"engine-api","kind":"TraefikService"}]}]}}
+	]`)
+	o.middlewares = decode[kubernetes.Middleware](t, `[
+		{"metadata":{"name":"security-headers"},"spec":{"headers":{"customRequestHeaders":{"X-Api-Key":"header-s3cr3t"}},"compress":{}}},
+		{"metadata":{"name":"allow-office"},"spec":{"ipAllowList":{"sourceRange":["192.0.2.0/24"]}}},
+		{"metadata":{"name":"admin-auth"},"spec":{"basicAuth":{"secret":"admin-users"}}},
+		{"metadata":{"name":"strip"},"spec":{"stripPrefix":{"prefixes":["/x"]}}},
+		{"metadata":{"name":"rate-limit"},"spec":{"rateLimit":{"average":10}}},
+		{"metadata":{"name":"cors"},"spec":{"headers":{"accessControlAllowOriginList":["https://app.example.com"]}}},
+		{"metadata":{"name":"retry"},"spec":{"retry":{"attempts":3}}},
+		{"metadata":{"name":"buffering"},"spec":{"buffering":{"maxRequestBodyBytes":1}}}
+	]`)
+	data := testService(t).relateObjects("engine", map[string]string{"app": "engine-api"}, o).data
+
+	got, err := json.Marshal(map[string]any{"ingressRoutes": data.IngressRoutes, "middlewares": data.Middlewares})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"ingressRoutes":[{"name":"engine-web","entryPoints":["websecure"],"routes":[` +
+		`{"index":0,"priority":20,` +
+		`"services":[{"name":"engine-api","port":"http"}],"middlewares":[{"name":"security-headers"},{"name":"rate-limit","namespace":"shared"},` +
+		`{"name":"cors","namespace":"engine"},{"name":"engine-retry@kubernetescrd","namespace":"shared"},{"name":"other-cors@kubernetescrd"},{"name":"buffering@file"}]},` +
+		`{"index":2,"services":[{"name":"engine-api","port":"8080"}]}],` +
+		`"tls":{"secretName":"engine-tls","certResolver":"acme"}}],` +
+		`"middlewares":[{"name":"security-headers","types":["compress","headers"]},{"name":"allow-office","types":["ipAllowList"]},` +
+		`{"name":"cors","types":["headers"]},{"name":"retry","types":["retry"]}]}`
+	if string(got) != want {
+		t.Errorf("traefik objects:\n got %s\nwant %s", got, want)
+	}
+	for _, leak := range []string{"s3cr3t", "192.0.2", "admin", "strip", "abc", "api.example.com", "X-Token", "app.example.com", `"buffering"`} {
+		if strings.Contains(string(got), leak) {
+			t.Errorf("response contains %q: %s", leak, got)
+		}
+	}
+}
+
 func TestRelateObjectsKeepsNewestJobs(t *testing.T) {
 	var jobs []string
 	for i := range maxJobs + 5 {
