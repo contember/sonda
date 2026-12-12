@@ -96,7 +96,8 @@ func renderObjects(w io.Writer, resp api.Response[api.WorkloadObjects]) {
 						middlewares = append(middlewares, m.Name)
 					}
 				}
-				line := r.Match + " → " + strings.Join(services, ", ")
+				// A rule can span lines in the manifest.
+				line := strings.Join(strings.Fields(r.Match), " ") + " → " + strings.Join(services, ", ")
 				if r.Priority != 0 {
 					line += fmt.Sprintf("  priority=%d", r.Priority)
 				}

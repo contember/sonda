@@ -211,7 +211,7 @@ func TestRenderObjects(t *testing.T) {
 			Containers: []api.ContainerSpec{{Name: "app", Image: "engine:2", Env: []string{"PORT"}, SecretEnv: []string{"DB_PASSWORD"}}}}},
 		ConfigMaps: []api.ConfigMap{{Name: "engine-env", Missing: true}},
 		IngressRoutes: []api.IngressRoute{{Name: "engine-web", EntryPoints: []string{"websecure"}, TLS: &api.IngressTLS{CertResolver: "acme"},
-			Routes: []api.Route{{Match: "Host(`api.example.com`)", Priority: 20, Services: []api.RouteService{{Name: "engine-api", Port: "http"}},
+			Routes: []api.Route{{Match: "Host(`api.example.com`)\n  ", Priority: 20, Services: []api.RouteService{{Name: "engine-api", Port: "http"}},
 				Middlewares: []api.MiddlewareRef{{Name: "security-headers"}, {Name: "rate-limit", Namespace: "shared"}}}}}},
 		Middlewares: []api.Middleware{{Name: "security-headers", Types: []string{"headers"}}},
 		Applications: []api.Application{{Name: "engine", Sync: "Synced", Health: "Healthy",

@@ -479,15 +479,21 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     hosts of those rules;
   - when the cluster has Traefik's CRDs (`traefik.io/v1alpha1`), of each IngressRoute only the
     routes with a backend of kind `Service` (or no kind) in the namespace that is one of those
-    Services, and of each route only those backends: its match rule (redacted, as `Header`
-    matchers can carry values), priority, middleware references, the IngressRoute's entry
-    points and the names of its TLS secret and certificate resolver. The Middlewares of the
-    namespace that those routes, or the kept Ingresses through the
-    `traefik.ingress.kubernetes.io/router.middlewares` annotation
-    (`<namespace>-<name>@kubernetescrd`), reference are listed with their types only (the keys
-    of `spec`, e.g. `headers`, `ipAllowList`); their settings, which can hold header values,
-    IP ranges and Secret references, are not decoded. A 404, 403 or 503 on either list leaves
-    both empty instead of failing the request;
+    Services, and of each route only those backends: its match rule, priority, middleware
+    references, the IngressRoute's entry points and the names of its TLS secret and
+    certificate resolver. In the match rule the values of the header and query matchers
+    (`Header`, `HeaderRegexp`, `Query`, `QueryRegexp`, v2 `Headers`, `HeadersRegexp`) are
+    replaced by `[REDACTED]`, as they can be shared secrets, and other literals are redacted.
+    The Middlewares of the namespace that those routes, or the kept Ingresses through the
+    `traefik.ingress.kubernetes.io/router.middlewares` annotation, reference are listed with
+    their types only (the keys of `spec`, e.g. `headers`, `ipAllowList`); their settings and
+    annotations, which can hold header values, IP ranges and Secret references, are not
+    decoded. References resolve as in Traefik: `<namespace>-<name>@kubernetescrd` names a CRD
+    Middleware and is matched by the bound namespace's prefix (a hyphenated namespace makes it
+    ambiguous, as in Traefik), other providers are left out, and a route's unqualified
+    reference is in its `namespace` or the route's. A `chain` Middleware is listed, the Middlewares it chains are not followed. Each
+    of the two lists is optional on its own: a 404, 403 or 503 leaves it empty instead of
+    failing the request;
   - NetworkPolicies and PodDisruptionBudgets whose selector matches those pods (an empty pod
     selector matches all pods, so a namespace-wide policy is shown);
   - autoscalers whose target is one of the controllers;
