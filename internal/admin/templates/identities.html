@@ -21,6 +21,7 @@
           {{end}}
           {{range .Data}}<li><span class="pill pill-accent">data</span> in {{.Environment}} of service {{.Service}}</li>{{end}}
           {{if .Handshake}}<li><span class="pill pill-accent">handshake</span> of public hosts</li>{{end}}
+          {{if .Dashboards}}<li><span class="pill pill-accent">dashboards</span> of Grafana</li>{{end}}
           </ul>
         </details>
         {{else}}<span class="subtle">none</span>{{end}}

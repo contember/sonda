@@ -227,3 +227,8 @@ func (s *Server) handshakeSSH(r *http.Request) (any, error) {
 func (s *Server) jwks(r *http.Request) (any, error) {
 	return s.query.JWKS(r.Context(), identityFrom(r.Context()), r.URL.Query().Get("url"))
 }
+
+// dashboard takes the grafana source by name and no range: it reads the dashboard as saved now.
+func (s *Server) dashboard(r *http.Request) (any, error) {
+	return s.query.Dashboard(r.Context(), identityFrom(r.Context()), r.PathValue("uid"), r.URL.Query().Get("source"))
+}

@@ -65,7 +65,7 @@ func ParseCapability(s string) (api.Capability, error) {
 // ServerWide reports whether the capability belongs to no project or service. Only a grant that
 // names it opens it: no wildcard does, so no existing grant gains it when it is added.
 func ServerWide(capability api.Capability) bool {
-	return capability == api.CapabilityHandshake
+	return capability == api.CapabilityHandshake || capability == api.CapabilityDashboards
 }
 
 // PerService reports whether the capability is granted per service instead of per project.

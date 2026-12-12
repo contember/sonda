@@ -142,12 +142,47 @@ func (a *Authorizer) environments(identity *Identity, svc *config.Service) map[s
 // Handshake allows reading the TLS or SSH handshake of a public host. Only a grant naming the
 // capability opens it; without one the answer is the same as for an unknown service.
 func (a *Authorizer) Handshake(identity *Identity) error {
+	return serverWide(identity, api.CapabilityHandshake)
+}
+
+// serverWide allows a server-wide capability only to an identity with a grant naming it, and
+// answers others as for an unknown service.
+func serverWide(identity *Identity, capability api.Capability) error {
 	if slices.ContainsFunc(identity.Grants, func(g identities.Grant) bool {
-		return g.Covers("", "", "", api.CapabilityHandshake)
+		return g.Covers("", "", "", capability)
 	}) {
 		return nil
 	}
 	return apierr.NotFound("not found")
+}
+
+// DashboardScope allows reading the dashboards of a grafana source. name may be empty when
+// exactly one grafana source is configured. Only a grant naming dashboards opens it.
+func (a *Authorizer) DashboardScope(identity *Identity, name string) (DashboardScope, error) {
+	if err := serverWide(identity, api.CapabilityDashboards); err != nil {
+		return DashboardScope{}, err
+	}
+	var names []string
+	for _, src := range a.cfg.Sources {
+		if src.Type == config.SourceGrafana {
+			names = append(names, src.Name)
+		}
+	}
+	sort.Strings(names)
+	if name == "" {
+		switch len(names) {
+		case 0:
+			return DashboardScope{}, apierr.NotFound("no grafana source is configured")
+		case 1:
+			name = names[0]
+		default:
+			return DashboardScope{}, apierr.InvalidRequest("source is required, one of: %s", strings.Join(names, ", "))
+		}
+	}
+	if !slices.Contains(names, name) {
+		return DashboardScope{}, apierr.NotFound("grafana source %q not found", name)
+	}
+	return DashboardScope{source: a.cfg.Sources[name]}, nil
 }
 
 // granted reports whether a grant of the identity covers the service's project, or the service
@@ -298,6 +333,14 @@ func (a *Authorizer) TraceVisibility(identity *Identity, scope TraceScope) func(
 	}
 	return func(service string) bool { return visible[service] }
 }
+
+// DashboardScope is a grafana source whose dashboards an identity may read: their panels and
+// query text, never their data.
+type DashboardScope struct {
+	source *config.Source
+}
+
+func (s DashboardScope) Source() *config.Source { return s.source }
 
 type Target struct {
 	service     string

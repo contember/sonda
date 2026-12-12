@@ -197,6 +197,26 @@
   </form>
 </section>
 
+{{if .Dashboards}}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Grafana dashboards</h2>
+    <span class="field-hint">Granted on its own: no project grant or <code>*</code> covers it.</span>
+  </div>
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/grants">
+    <p><code>dashboards</code>: read the panels, template variables and query text of every dashboard the Grafana token sees, never their data. The queries name metrics, logs and labels of every project in Grafana.</p>
+    {{if .Grants.Dashboards}}
+    <p><span class="pill pill-success">granted</span></p>
+    <input type="hidden" name="remove" value="{{.Dashboards}}">
+    <div class="actions"><button type="submit" class="button button-secondary">Remove dashboards</button></div>
+    {{else}}
+    <input type="hidden" name="grant" value="{{.Dashboards}}">
+    <div class="actions"><button type="submit" class="button button-secondary">Grant dashboards</button></div>
+    {{end}}
+  </form>
+</section>
+{{end}}
+
 <section class="card">
   <div class="card-header">
     <h2 class="card-title">Limits</h2>

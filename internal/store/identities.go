@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/identities"
 )
 
@@ -104,7 +105,8 @@ func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []ide
 			`SELECT (SELECT COUNT(*) FROM identity_grants WHERE identity = $1)
 				+ (SELECT COUNT(*) FROM identity_service_grants WHERE identity = $1)
 				+ (SELECT COUNT(*) FROM identity_wildcard_grants WHERE identity = $1)
-				+ (SELECT COUNT(*) FROM identity_server_grants WHERE identity = $1)`, name).Scan(&left)
+				+ (SELECT COUNT(*) FROM identity_server_grants WHERE identity = $1)
+				+ (SELECT COUNT(*) FROM identity_dashboard_grants WHERE identity = $1)`, name).Scan(&left)
 		if err != nil {
 			return err
 		}
@@ -151,6 +153,8 @@ func (s *Store) grants(ctx context.Context, where string, args ...any) (map[stri
 		 SELECT identity, project, '' AS service, environment, capability FROM identity_wildcard_grants `+where+`
 		 UNION ALL
 		 SELECT identity, '' AS project, '' AS service, '' AS environment, capability FROM identity_server_grants `+where+`
+		 UNION ALL
+		 SELECT identity, '' AS project, '' AS service, '' AS environment, capability FROM identity_dashboard_grants `+where+`
 		 ORDER BY project, service, environment, capability`, args...)
 	if err != nil {
 		return nil, err
@@ -187,7 +191,10 @@ func deleteGrant(ctx context.Context, tx *sql.Tx, name string, g identities.Gran
 		}
 		args = append(args, g.Project)
 	default:
-		queries = []string{`DELETE FROM identity_server_grants WHERE identity = $1 AND capability = $2`}
+		queries = []string{
+			`DELETE FROM identity_server_grants WHERE identity = $1 AND capability = $2`,
+			`DELETE FROM identity_dashboard_grants WHERE identity = $1 AND capability = $2`,
+		}
 		args = []any{name, string(g.Capability)}
 	}
 	for _, query := range queries {
@@ -224,6 +231,8 @@ func insertGrants(ctx context.Context, tx *sql.Tx, name string, grants []identit
 // own, which an older Sonda does not read.
 func grantTable(g identities.Grant) (table, target string) {
 	switch {
+	case g.Capability == api.CapabilityDashboards:
+		return "identity_dashboard_grants", ""
 	case identities.ServerWide(g.Capability):
 		return "identity_server_grants", ""
 	case identities.PerService(g.Capability):

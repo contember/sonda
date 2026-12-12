@@ -150,6 +150,12 @@ func (u *upstreams) handler() http.Handler {
 			{"metadata":{"namespace":"apps"},"involvedObject":{"kind":"Pod","name":"api-1a2b-x7k2p"},"type":"Warning","reason":"BackOff","count":3,"lastTimestamp":%[1]q},
 			{"metadata":{"namespace":"apps"},"involvedObject":{"kind":"Pod","name":"billing-9z8y-abcde"},"type":"Warning","reason":"BackOff","count":1,"lastTimestamp":%[1]q}]}`, last)
 	})
+	mux.HandleFunc("/api/dashboards/uid/shop-api", func(w http.ResponseWriter, r *http.Request) {
+		u.record(r.URL.Path)
+		fmt.Fprint(w, `{"meta":{"folderTitle":"Shop"},"dashboard":{"uid":"shop-api","title":"Shop API","version":2,"panels":[
+			{"id":1,"type":"timeseries","title":"RPS","datasource":{"type":"prometheus","uid":"prom-1"},
+			 "targets":[{"refId":"A","expr":"sum(rate(http_requests_total[5m]))"}]}]}}`)
+	})
 	mux.HandleFunc("/api/prometheus/grafana/api/v1/alerts", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"success","data":{"alerts":[
 			{"labels":{"alertname":"HighLatency","service":"api"},"annotations":{"summary":"p99 above 2s, password=hunter2","__dashboardUid__":"abc"},"state":"Pending","activeAt":"2026-10-26T09:00:00Z","value":"2.4"},
@@ -256,6 +262,11 @@ projects:
 			Name:        "prober",
 			TokenSHA256: sha256.Sum256([]byte("prober-token")),
 			Grants:      []identities.Grant{{Capability: api.CapabilityHandshake}},
+		},
+		{
+			Name:        "viewer",
+			TokenSHA256: sha256.Sum256([]byte("viewer-token")),
+			Grants:      []identities.Grant{{Capability: api.CapabilityDashboards}},
 		},
 		{
 			Name:        "everything",
@@ -836,6 +847,71 @@ func TestHandshakeNeedsItsOwnGrant(t *testing.T) {
 		"prober /v1/handshake/ssh 503 upstream_error ssh missing.example.com:22 reason=dns_failed",
 		`prober /v1/jwks 503 upstream_error jwks "https://www.example.com/jwks" address=93.184.215.14 reason=connect_failed`,
 		`prober /v1/jwks 400 invalid_request jwks url="http://www.example.com/jwks"`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("audit log:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestDashboardsNeedTheirOwnGrant(t *testing.T) {
+	env := newTestEnv(t)
+	path := "/v1/dashboards/shop-api"
+	// Project grants, a wildcard over everything and the other server-wide grant do not open
+	// dashboards; the answer is the one for an unknown service.
+	for _, token := range []string{"agent-token", "everything-token", "prober-token"} {
+		var errResp api.ErrorResponse
+		if status := env.call(t, token, "GET", path, nil, &errResp); status != http.StatusNotFound || errResp.Error.Code != api.CodeNotFound {
+			t.Errorf("%s: %d %+v", token, status, errResp)
+		}
+	}
+	// The grant opens no service.
+	var services api.Response[[]api.ServiceSummary]
+	if status := env.call(t, "viewer-token", "GET", "/v1/services", nil, &services); status != http.StatusOK || len(services.Data) != 0 {
+		t.Errorf("services of the dashboards identity: %d %+v", status, services.Data)
+	}
+
+	var resp api.Response[api.Dashboard]
+	if status := env.call(t, "viewer-token", "GET", path, nil, &resp); status != http.StatusOK {
+		t.Fatalf("granted: %d", status)
+	}
+	if resp.Data.Title != "Shop API" || len(resp.Data.Panels) != 1 || resp.Data.Panels[0].Targets[0].Query != "sum(rate(http_requests_total[5m]))" ||
+		resp.Data.Panels[0].Datasource.UID != "prom-1" || resp.Data.Panels[0].Datasource.Name != "" {
+		t.Errorf("dashboard %+v", resp.Data)
+	}
+	var errResp api.ErrorResponse
+	if status := env.call(t, "viewer-token", "GET", "/v1/dashboards/shop%20api", nil, &errResp); status != http.StatusBadRequest || errResp.Error.Code != api.CodeInvalidRequest {
+		t.Errorf("invalid UID: %d %+v", status, errResp)
+	}
+	if status := env.call(t, "viewer-token", "GET", path+"?source=prom", nil, &errResp); status != http.StatusNotFound {
+		t.Errorf("a source of another type: %d %+v", status, errResp)
+	}
+
+	db, err := sql.Open("sqlite", env.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT identity, path, status, service, queries FROM audit_log WHERE path LIKE '/v1/dashboards/%' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var identity, path, service, queries string
+		var status int
+		if err := rows.Scan(&identity, &path, &status, &service, &queries); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %s %d %q %s", identity, path, status, service, strings.ReplaceAll(queries, "\n", " | ")))
+	}
+	want := []string{
+		`agent /v1/dashboards/shop-api 404 "" `,
+		`everything /v1/dashboards/shop-api 404 "" `,
+		`prober /v1/dashboards/shop-api 404 "" `,
+		`viewer /v1/dashboards/shop-api 200 "" grafana grafana GET /api/dashboards/uid/shop-api | grafana grafana GET /api/datasources/uid/prom-1`,
+		`viewer /v1/dashboards/shop api 400 "" `,
+		`viewer /v1/dashboards/shop-api 404 "" `,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("audit log:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
