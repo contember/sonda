@@ -308,12 +308,12 @@ func scanIdentity(row rowScanner) (identities.Identity, error) {
 	identity.CreatedAt = time.UnixMilli(createdAt)
 	identity.Limits = identities.LimitOverrides{
 		MaxRange:          duration(maxRange),
-		MaxLogLines:       nullable(maxLogLines),
-		MaxResponseBytes:  nullable(maxResponseBytes),
+		MaxLogLines:       positive(maxLogLines),
+		MaxResponseBytes:  positive(maxResponseBytes),
 		QueryTimeout:      duration(queryTimeout),
-		ConcurrentQueries: nullable(concurrentQueries),
-		RequestsPerMinute: nullable(requestsPerMinute),
-		MaxMetricPoints:   nullable(maxMetricPoints),
+		ConcurrentQueries: positive(concurrentQueries),
+		RequestsPerMinute: positive(requestsPerMinute),
+		MaxMetricPoints:   positive(maxMetricPoints),
 	}
 	return identity, nil
 }
@@ -326,16 +326,18 @@ func millis(d *time.Duration) *int64 {
 	return &ms
 }
 
+// duration and positive read an override; a value <= 0, which the admin UI never writes, is
+// no override, so the server default applies instead of a limit of zero.
 func duration(ms sql.NullInt64) *time.Duration {
-	if !ms.Valid {
+	if !ms.Valid || ms.Int64 <= 0 {
 		return nil
 	}
 	d := time.Duration(ms.Int64) * time.Millisecond
 	return &d
 }
 
-func nullable[T any](v sql.Null[T]) *T {
-	if !v.Valid {
+func positive(v sql.Null[int]) *int {
+	if !v.Valid || v.V <= 0 {
 		return nil
 	}
 	return &v.V

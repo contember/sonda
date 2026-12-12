@@ -1310,11 +1310,15 @@ Every response uses one envelope:
   instructions.
 - Log lines are cut to 1000 characters. Line lists stop at 3/4 of `max_response_bytes`; the
   rest stays behind a result handle and the response is marked `truncated`. Series are capped at
-  30. Without a step, a metric or LogQL range query gets about 60 points per series; a step
-  that gives more than the identity's `max_metric_points` (default 60, at most 11,000) is
-  refused with `limit_exceeded` and the finest step allowed. Steps are at least 1 s. Load
-  balancer access logs have their own bound of 360 points (minutes over 6 hours). A response still above `max_response_bytes` fails with
-  `limit_exceeded`.
+  30. A range r at step s gives floor(r/s)+1 points per series, as Prometheus and Loki count
+  them. Without a step, a metric or LogQL range query gets the first round step (15 s, 30 s,
+  1 m, 2 m, 5 m, …) that gives at most 60 points, or the identity's limit if lower: 2 m over an
+  hour. A step that gives more than the identity's `max_metric_points` (default 60, at most
+  11,000) is refused with `limit_exceeded` and the finest whole-second step that passes, e.g.
+  `24m1s` for a day at 60 points. Steps are at least 1 s. The minutes view of load balancer
+  access logs has a fixed bound of 360 points for an explicit step; without one it takes
+  minutes, and the range is checked against its 6 hours first. A response still above
+  `max_response_bytes` fails with `limit_exceeded`.
 
 ### Log search
 

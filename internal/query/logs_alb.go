@@ -26,9 +26,8 @@ const (
 	// maxALBConnections bounds the connections the connections view keeps, each a few hundred
 	// bytes.
 	maxALBConnections = 100_000
-	// maxALBPoints allows minute steps over the longest access log range.
-	maxALBPoints   = 360
-	defaultALBStep = "1m"
+	// maxALBPoints bounds the points of an explicit step, as max_metric_points does elsewhere.
+	maxALBPoints = 360
 )
 
 type albLogs struct {
@@ -64,10 +63,7 @@ func (b *albLogs) query(ctx context.Context, r api.TimeRange, text string, limit
 	result := logQuery{query: q.String(), source: b.sourceRef(q, r)}
 	switch q.View() {
 	case policy.ALBMinutes:
-		if step == "" {
-			step = defaultALBStep
-		}
-		parsedStep, err := policy.ParseStep(step, r, maxALBPoints)
+		parsedStep, err := albStep(r, step)
 		if err != nil {
 			return logQuery{}, err
 		}
@@ -116,6 +112,19 @@ func (b *albLogs) requests(ctx context.Context, r api.TimeRange, q policy.ALBQue
 		return nil
 	})
 	return newest.heap, total, err
+}
+
+// albStep checks the range first, so a long range is refused for its length rather than for
+// the points of its step. Without a step, minutes, or coarser buckets over a range that would
+// give more than maxALBPoints of them.
+func albStep(r api.TimeRange, step string) (time.Duration, error) {
+	if r.To.Sub(r.From) > aws.MaxALBRange {
+		return 0, apierr.New(api.CodeLimitExceeded, "access logs are read for at most %s at once; narrow the range", aws.MaxALBRange)
+	}
+	if step == "" {
+		return max(time.Minute, r.To.Sub(r.From)/maxALBPoints), nil
+	}
+	return policy.ParseStep(step, r, maxALBPoints)
 }
 
 // minutes returns per step the p50, p90 and p99 of the measure in milliseconds, the number of

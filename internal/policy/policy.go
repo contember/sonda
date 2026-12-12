@@ -218,13 +218,14 @@ func Range(w api.Window, now time.Time, maxRange, defaultSince time.Duration) (a
 // finer step must be asked for.
 const DefaultPoints = 60
 
-// ParseStep parses a step, or picks one that yields at most DefaultPoints points. A step that
-// yields more than maxPoints points per series is refused rather than raised, so the agent
-// knows the resolution it gets.
+// ParseStep parses a step, or picks the first round step that yields at most DefaultPoints
+// points. A range r at step s yields floor(r/s)+1 points, as Prometheus and Loki count them. A
+// step that yields more than maxPoints is refused rather than raised, so the agent knows the
+// resolution it gets.
 func ParseStep(raw string, r api.TimeRange, maxPoints int) (time.Duration, error) {
 	span := r.To.Sub(r.From)
 	if raw == "" {
-		return roundStep(max(span/time.Duration(min(DefaultPoints, maxPoints)), time.Second)), nil
+		return roundStep(MinStep(r, min(DefaultPoints, maxPoints))), nil
 	}
 	parsed, err := model.ParseDuration(raw)
 	if err != nil || parsed <= 0 {
@@ -234,11 +235,26 @@ func ParseStep(raw string, r api.TimeRange, maxPoints int) (time.Duration, error
 	if step < time.Second {
 		return 0, apierr.InvalidRequest("step %s is below the minimum of 1s", raw)
 	}
-	if points := span / step; points > time.Duration(maxPoints) {
+	if points := Points(span, step); points > int64(maxPoints) {
 		return 0, apierr.New(api.CodeLimitExceeded, "step %s over %s gives %d points per series, more than the limit of %d; use a step of at least %s or a shorter range",
-			raw, model.Duration(span), points, maxPoints, model.Duration(roundStep(span/time.Duration(maxPoints))))
+			raw, model.Duration(span), points, maxPoints, model.Duration(MinStep(r, maxPoints)))
 	}
 	return step, nil
+}
+
+// Points is the number of samples a range query of span at step returns per series.
+func Points(span, step time.Duration) int64 {
+	return int64(span/step) + 1
+}
+
+// MinStep is the finest whole-second step, at least 1s, that yields at most maxPoints points
+// over r: floor(span/s)+1 <= maxPoints holds exactly when s > span/maxPoints.
+func MinStep(r api.TimeRange, maxPoints int) time.Duration {
+	span := r.To.Sub(r.From)
+	if maxPoints <= 1 {
+		return max(span.Truncate(time.Second)+time.Second, time.Second)
+	}
+	return max((span/time.Duration(maxPoints)).Truncate(time.Second)+time.Second, time.Second)
 }
 
 func roundStep(d time.Duration) time.Duration {

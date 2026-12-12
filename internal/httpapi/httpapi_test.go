@@ -266,7 +266,7 @@ projects:
 	}
 	t.Cleanup(func() { st.Close() })
 	requestsPerMinute := 6
-	metricPoints := 1440
+	metricPoints := 1441
 	for _, identity := range []identities.Identity{
 		{
 			Name:        "agent",
@@ -427,7 +427,7 @@ func TestStepIsLimitedPerIdentity(t *testing.T) {
 	for _, req := range requests {
 		var errResp api.ErrorResponse
 		status := env.call(t, "agent-token", "POST", req.path, req.body, &errResp)
-		want := "step 1m over 1d gives 1440 points per series, more than the limit of 60; use a step of at least 30m"
+		want := "step 1m over 1d gives 1441 points per series, more than the limit of 60; use a step of at least 24m1s"
 		if status != http.StatusUnprocessableEntity || errResp.Error.Code != api.CodeLimitExceeded || !strings.Contains(errResp.Error.Message, want) {
 			t.Errorf("%s with the default limit: %d %+v", req.path, status, errResp.Error)
 		}

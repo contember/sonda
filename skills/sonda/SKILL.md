@@ -268,10 +268,11 @@ The `contember-graphql` dialect is the Contember Content API, read-only:
 - Ranges longer than the server limit fail with `limit_exceeded`; narrow the range. A
   CloudWatch query that scans too much data also fails with `limit_exceeded`; narrow the range
   or filter more.
-- Without `--step`, metric and LogQL metric queries return about 60 points per series. A finer
-  `--step` is allowed up to your identity's points limit (60 by default; an administrator can
-  raise it). A step over it fails with `limit_exceeded`, naming the limit and the finest step
-  allowed for the range: use that step or a shorter range.
+- Without `--step`, metric and LogQL metric queries return at most 60 points per series. A
+  finer `--step` is allowed up to your identity's points limit (60 by default; an
+  administrator can raise it); a range r at step s gives r/s + 1 points. A step over it fails
+  with `limit_exceeded`, naming the limit and the finest step allowed for the range: use that
+  step or a shorter range.
 - `logs search` groups only a sample (`meta.sampled: true`, `sampleRange`); group counts are
   estimates. With long lines it returns fewer groups than it found to stay within the response
   size (`meta.truncated: true`); `sonda result <resultId> --group N` still reads any group.

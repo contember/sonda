@@ -17,6 +17,31 @@ func TestIdentityLifecycle(t *testing.T) {
 	forEachDatabase(t, testIdentityLifecycle)
 }
 
+// A stored override <= 0, which the admin UI never writes, reads as no override, so the
+// server default applies instead of a limit of zero (a step check would divide by it).
+func TestNonPositiveOverridesAreAbsent(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		agent := identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{{Capability: api.CapabilityHandshake}}, CreatedAt: time.Now()}
+		if err := st.Create(ctx, agent); err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []int{0, -5} {
+			if _, err := st.db.ExecContext(ctx, `UPDATE identities SET max_range_ms = $1, max_log_lines = $1, max_response_bytes = $1,
+				query_timeout_ms = $1, concurrent_queries = $1, requests_per_minute = $1 WHERE name = 'agent'`, value); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.db.ExecContext(ctx, `UPDATE identity_limit_overrides SET max_metric_points = $1 WHERE identity = 'agent'`, value); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.Get(ctx, "agent")
+			if err != nil || got.Limits != (identities.LimitOverrides{}) {
+				t.Errorf("stored %d: limits %+v, %v", value, got.Limits, err)
+			}
+		}
+	})
+}
+
 func TestRefusesGrantsOfTheWrongKind(t *testing.T) {
 	forEachDatabase(t, func(t *testing.T, st *Store) {
 		for _, g := range []identities.Grant{
