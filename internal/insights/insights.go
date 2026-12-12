@@ -32,10 +32,9 @@ type Stage struct {
 	// Fields are the field names the stage reads, as written: every bare word that is not a
 	// keyword in its position, a function name, a number or a duration, and every
 	// backtick-quoted name (@`name` as @name). A word starting with a digit that is not a plain
-	// number or duration is a field too, so a caller with an allowlist refuses it.
+	// number or duration is a field too, so a caller with an allowlist refuses it. A "*" outside
+	// count(*) and multiplication is among them as "*", as it may stand for every field.
 	Fields []string
-	// A "*" outside count(*) and multiplication is among them as "*", as it may stand for every
-	// field.
 	// Functions are the lower-cased names of the functions the stage calls: plain identifiers
 	// directly before '('.
 	Functions []string
@@ -108,6 +107,9 @@ type token struct {
 	// field is set for a word recorded as a field reference, which a following '(' turns into a
 	// function name.
 	field bool
+	// alias is set for a word that "as" declares, function for a word that a '(' follows.
+	alias    bool
+	function bool
 	// keyword is the keyword a word stands for in its position, empty for none.
 	keyword string
 }
@@ -322,6 +324,7 @@ func (l *lexer) classifyWord(text string) token {
 	switch {
 	case l.back(1).keyword == "as":
 		l.declareAlias(text)
+		t.alias = true
 	case l.isKeyword(lower):
 		t.operand = false
 		t.keyword = lower
@@ -362,7 +365,7 @@ func (l *lexer) topLevelCommand() string {
 }
 
 // openParenthesis runs before a '(' is pushed. It turns a preceding plain identifier from a
-// field reference into a function name, and marks "in (" as a subquery.
+// field reference or an alias into a function name, and marks "in (" as a subquery.
 func (l *lexer) openParenthesis() {
 	stage := l.stage()
 	if stage == nil {
@@ -372,10 +375,15 @@ func (l *lexer) openParenthesis() {
 	switch {
 	case prev.keyword == "in":
 		stage.Subquery = true
-	case prev.kind == tokenWord && prev.field && functionName.MatchString(prev.text):
-		stage.Fields = stage.Fields[:len(stage.Fields)-1]
+	case prev.kind == tokenWord && (prev.field || prev.alias) && functionName.MatchString(prev.text):
+		if prev.field {
+			stage.Fields = stage.Fields[:len(stage.Fields)-1]
+		} else {
+			stage.Aliases = stage.Aliases[:len(stage.Aliases)-1]
+		}
 		stage.Functions = append(stage.Functions, prev.text)
-		l.history[len(l.history)-1].field = false
+		last := &l.history[len(l.history)-1]
+		last.field, last.alias, last.function = false, false, true
 	}
 }
 
@@ -387,7 +395,7 @@ func (l *lexer) starAllowed(operator string) bool {
 	}
 	next := l.peek()
 	open, function := l.back(1), l.back(2)
-	if open.kind == tokenOpen && open.text == "(" && function.kind == tokenWord && function.text == "count" && !function.field {
+	if open.kind == tokenOpen && open.text == "(" && function.function && function.text == "count" {
 		return next == ')'
 	}
 	return l.back(1).operand && (isWordByte(next) || strings.IndexByte("`\"'(", next) >= 0)

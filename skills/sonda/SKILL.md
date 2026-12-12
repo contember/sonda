@@ -162,8 +162,8 @@ write the service name, selector, script, log group or namespace yourself.
   reference only the listed fields (`*` is an array index: `labels.*.name` allows
   `labels.0.name`), `@timestamp` and aliases of an earlier `stats` (`stats count(*) as hits by
   action | sort hits desc`). Names match exactly, case included. Only the stats, string,
-  number, date and IP functions are allowed, and `*` only in `count(*)` or a multiplication. `logs search` is refused;
-  `logs fields` lists only the allowed fields.
+  number, date and IP functions are allowed, and `*` only in `count(*)` or a multiplication.
+  `logs search` is refused; `logs fields` lists only the allowed fields.
 - `vercel-kql` is Vercel's subset of KQL over runtime logs: `field:value`, `field:(a OR b)`,
   `field:*text*`, `field:*`, `NOT`, `AND`, `OR`, parentheses. A bare word matches a whole word
   of the message, case-insensitive; a quoted phrase is not supported, escape spaces instead

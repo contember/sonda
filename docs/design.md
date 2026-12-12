@@ -910,8 +910,8 @@ drop the scope. Matchers combine with AND, so:
   references: bare words that are not keywords in their position, function names (a plain
   identifier before `(`), numbers or durations, and backtick-quoted names. Functions must be
   documented ones that read only their arguments (stats, string, number, date and IP
-  functions); `*` only `count(*)` or a multiplication, as elsewhere it may mean every field. `and`, `or`,
-  `like`, `in` are keywords only after an operand, `by`/`as` only at the top level of
+  functions); `*` only `count(*)` or a multiplication, as elsewhere it may mean every
+  field. `and`, `or`, `like`, `in` are keywords only after an operand, `by`/`as` only at the top level of
   `stats`, `asc`/`desc` only at the top level of `sort`; elsewhere they count as fields and
   are refused. `logs search` is refused, `logs fields` lists only allowed fields, and
   `describe` reports the allowlist as `aggregateFields`. Header projections are not supported.

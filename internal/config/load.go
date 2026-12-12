@@ -1334,6 +1334,9 @@ func hasKey(node yaml.Node) bool { return node.Kind != 0 }
 // empty fails, so a blank allowlist never turns into a binding that returns events.
 func (v *validator) aggregateFields(path string, node yaml.Node) []string {
 	var raw []string
+	if node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = *node.Alias
+	}
 	if node.Kind != yaml.SequenceNode || node.Decode(&raw) != nil {
 		v.fail("%s.aggregate_fields must be a list of 1 to %d field names", path, maxAggregateFields)
 		return nil

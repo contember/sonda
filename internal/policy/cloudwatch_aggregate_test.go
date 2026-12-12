@@ -131,6 +131,7 @@ func TestScopeInsightsAggregateRefuses(t *testing.T) {
 		{`stats count(*) by clientIp (1)`, "function clientip"},
 		{`stats count(*) by action, clientIp(action)`, "function clientip"},
 		{`stats count(*) by jsonParse(action)`, "function jsonparse"},
+		{`stats sum(action) as jsonParse(action) by action`, "function jsonparse"},
 		// A "*" segment matches only an array index.
 		{"stats count(*) by `labels.*.name`", "field labels.*.name"},
 		// Subqueries.

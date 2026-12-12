@@ -317,6 +317,14 @@ func TestParseStages(t *testing.T) {
 				{Command: "filter", Fields: []string{"a", "*"}},
 			},
 		},
+		// A word that "as" would declare becomes a function name before '('.
+		{
+			`stats sum(a) as jsonParse(b) | stats sum(n) as count(*)`,
+			[]Stage{
+				{Command: "stats", Fields: []string{"a", "b"}, Functions: []string{"sum", "jsonparse"}},
+				{Command: "stats", Fields: []string{"n"}, Functions: []string{"sum", "count"}},
+			},
+		},
 		{
 			`filter requestId in (fields requestId | filter x = 1)`,
 			[]Stage{{Command: "filter", Fields: []string{"requestId", "fields", "requestId", "x"}, Subquery: true}},
