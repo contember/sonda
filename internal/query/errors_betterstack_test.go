@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,7 +51,8 @@ func betterStackService(t *testing.T) (*Service, *authz.Identity, *[]string) {
 		case "/api/v2/releases":
 			_, _ = io.WriteString(w, `{"data":[{"id":"1","type":"release","attributes":{"version":"shop-web@2.0.0","application_id":2001,"environments":["production"],"first_seen_at":"2026-03-02T07:00:00Z"}}],"pagination":{"next":null}}`)
 		case "/api/v3/query":
-			_, _ = fmt.Fprintf(w, `{"data":{"attributes":{"rows":[{"dt":"2026-03-02T09:30:00Z","raw":%s}]}}}`, betterStackEventJSON)
+			raw, _ := json.Marshal(betterStackEventJSON)
+			_, _ = fmt.Fprintf(w, `{"data":{"attributes":{"query":"SELECT 1","rows":[{"dt":"2026-03-02 09:30:00.000","raw":%s}],"notes":[]}}}`, raw)
 		default:
 			http.NotFound(w, r)
 		}

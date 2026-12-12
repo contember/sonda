@@ -225,11 +225,11 @@ func TestGetErrorOutsideTheScopeIsNotFound(t *testing.T) {
 
 // eventJSON is a Sentry protocol event with a chained exception; the outermost is the last.
 func eventJSON(id, environment, outerType, outerValue string) string {
-	return fmt.Sprintf(`{"event_id":%q,"level":"error","environment":%q,"release":"shop-web@1.4.2","server_name":"web-1",
+	return fmt.Sprintf(`{"event_id":%q,"timestamp":1772443800.25,"platform":"node","level":"error","environment":%q,"release":"shop-web@1.4.2","server_name":"web-1",
 		"tags":[["browser","Firefox"],["route","/cart"]],"contexts":{"trace":{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}},
 		"fingerprint":["{{ default }}"],
 		"exception":{"values":[
-			{"type":"FetchError","value":"request failed","stacktrace":{"frames":[{"function":"fetch","filename":"node_modules/lib/fetch.js","lineno":10,"in_app":false}]}},
+			{"type":"FetchError","value":"request failed","stacktrace":{"frames":[{"function":"fetch","filename":"node_modules/lib/fetch.js","in_app":false}]}},
 			{"type":%q,"value":%q,"stacktrace":{"frames":[
 				{"function":"render","filename":"node_modules/react/index.js","lineno":5,"in_app":false},
 				{"function":"loadCart","filename":"src/cart.ts","abs_path":"/app/src/cart.ts","lineno":42,"colno":7,"in_app":true}]}}]}}`,
@@ -247,7 +247,7 @@ func objectRow(dt, event string) string {
 }
 
 func queryAnswer(rows ...string) string {
-	return `{"data":{"attributes":{"rows":[` + strings.Join(rows, ",") + `],"notes":[]}}}`
+	return `{"data":{"attributes":{"query":"SELECT 1","rows":[` + strings.Join(rows, ",") + `],"notes":["synthetic note"]}}}`
 }
 
 func testError() Error {
@@ -290,8 +290,8 @@ func TestLatestEventKeepsTheEnvironmentAndSkipsMalformedRows(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.body), &body); err != nil {
 		t.Fatal(err)
 	}
-	want := queryRequest{SourceID: "2001", SourceType: "exceptions", Query: eventsSQL, StartTime: "2026-03-01T09:30:00Z", EndTime: "2026-03-02T09:30:01Z", Limit: eventRows}
-	if r.method != http.MethodPost || r.path != "/api/v3/query" || r.query.Get("team_id") != "t123" || r.auth != "Bearer secret" || body != want {
+	want := queryRequest{SourceID: "2001", SourceType: "exceptions", Query: eventsSQL, StartTime: "2026-03-01T09:30:00Z", Limit: eventRows}
+	if r.method != http.MethodPost || r.path != "/api/v3/query" || r.query.Get("team_id") != "t123" || r.auth != "Bearer secret" || body != want || strings.Contains(r.body, `"end_time"`) {
 		t.Errorf("request %s %s %s auth %q body %+v", r.method, r.path, r.query.Encode(), r.auth, body)
 	}
 }

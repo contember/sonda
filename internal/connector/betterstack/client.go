@@ -39,6 +39,7 @@ const (
 
 // eventsSQL is the only Telemetry query Sonda runs. No request text enters it: the range is
 // passed through Better Stack's placeholders, and the application is the request's source_id.
+// Only start_time is sent, as in a request verified against the API; {{end_time}} is then now.
 const eventsSQL = "SELECT dt, raw FROM {{source}} WHERE dt >= {{start_time}} AND dt < {{end_time}} ORDER BY dt DESC"
 
 var errorID = regexp.MustCompile(`^[0-9A-Za-z]{1,64}$`)
@@ -288,7 +289,6 @@ type queryRequest struct {
 	SourceType string `json:"source_type"`
 	Query      string `json:"query"`
 	StartTime  string `json:"start_time"`
-	EndTime    string `json:"end_time"`
 	Limit      int    `json:"limit"`
 }
 
@@ -302,18 +302,17 @@ type queryResponse struct {
 
 // EventsQuery describes the Telemetry query of LatestEvent for the audit log.
 func EventsQuery(scope authz.BetterStackErrorScope, e Error) string {
-	r := eventRange(e)
-	return eventsSQL + " [source " + scope.Application() + " exceptions, " + timestamp(r.From) + " to " + timestamp(r.To) + ", limit " + strconv.Itoa(eventRows) + "]"
+	return eventsSQL + " [source " + scope.Application() + " exceptions, from " + timestamp(eventStart(e)) + ", limit " + strconv.Itoa(eventRows) + "]"
 }
 
 // LatestEvent returns the newest event of the error in the scope's environment. The Telemetry
-// API cannot filter by error group, so it reads the newest exceptions of the application up to
-// the error's last occurrence and matches them to the error here. false means none matched.
+// API cannot filter by error group, so it reads the newest exceptions of the application since
+// shortly before the error's last occurrence and matches them to the error here. false means
+// none matched.
 func (c *Client) LatestEvent(ctx context.Context, scope authz.BetterStackErrorScope, e Error) (Event, bool, error) {
 	if e.LastSeen.IsZero() {
 		return Event{}, false, nil
 	}
-	r := eventRange(e)
 	target := strings.TrimRight(c.source.BetterStackTelemetryURL, "/") + "/api/v3/query"
 	if scope.TeamID() != "" {
 		target += "?" + url.Values{"team_id": {scope.TeamID()}}.Encode()
@@ -322,8 +321,7 @@ func (c *Client) LatestEvent(ctx context.Context, scope authz.BetterStackErrorSc
 		SourceID:   scope.Application(),
 		SourceType: "exceptions",
 		Query:      eventsSQL,
-		StartTime:  timestamp(r.From),
-		EndTime:    timestamp(r.To),
+		StartTime:  timestamp(eventStart(e)),
 		Limit:      eventRows,
 	}
 	status, data, err := upstream.PostJSON(ctx, c.http, c.source.Name, target, body, 0)
@@ -346,10 +344,8 @@ func (c *Client) LatestEvent(ctx context.Context, scope authz.BetterStackErrorSc
 	return Event{}, false, nil
 }
 
-// eventRange ends just after the error's last occurrence, so newer events of other errors do
-// not use up the rows.
-func eventRange(e Error) api.TimeRange {
-	return api.TimeRange{From: e.LastSeen.Add(-eventWindow), To: e.LastSeen.Add(time.Second)}
+func eventStart(e Error) time.Time {
+	return e.LastSeen.Add(-eventWindow)
 }
 
 func inScope(scope authz.BetterStackErrorScope, e Error) bool {
