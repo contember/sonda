@@ -90,6 +90,8 @@ type Source struct {
 	GrafanaDatasourceUID string
 	// CloudflareAccountID is set for Cloudflare sources only.
 	CloudflareAccountID string
+	// R2 is set for Cloudflare sources that read R2 objects.
+	R2 *R2Credentials
 	// VercelTeamID is set for Vercel sources only.
 	VercelTeamID string
 	// BetterStackTeamID is the optional team of a Better Stack source, e.g. t123; a token that
@@ -116,6 +118,14 @@ func (s *Source) Origins() []string {
 		}
 	}
 	return origins
+}
+
+// R2Credentials are the S3 credentials of an R2 API token, used for the account's R2 endpoint.
+type R2Credentials struct {
+	AccessKeyID     string
+	SecretAccessKey string
+	// Endpoint is https://<account_id>.r2.cloudflarestorage.com, derived from the account ID.
+	Endpoint string
 }
 
 type AWSSource struct {
@@ -210,7 +220,14 @@ type Environment struct {
 	Images    *ImageBinding
 	Resources *ResourceBinding
 	Alerts    *AlertBinding
+	Workflows *WorkflowBinding
 	Data      *DataBinding
+}
+
+// WorkflowBinding scopes a Cloudflare account to the Workflows whose Worker script is Script.
+type WorkflowBinding struct {
+	Source *Source
+	Script string
 }
 
 // AlertBinding scopes the alerts and rules of a Prometheus-compatible ruler (Prometheus, Mimir,
@@ -252,7 +269,8 @@ type Selector struct {
 }
 
 // LogBinding scopes a log source to one service. Exactly one variant is set, by source type:
-// Selector (loki), Script (cloudflare), LogGroups or ALB (aws), Project with Environment (vercel).
+// Selector (loki), Script or R2 (cloudflare), LogGroups or ALB (aws), Project with Environment
+// (vercel).
 type LogBinding struct {
 	Source    *Source
 	Selector  *Selector
@@ -263,6 +281,7 @@ type LogBinding struct {
 	// index, as in labels.*.name. Empty for a binding that returns events.
 	AggregateFields []string
 	ALB             *ALBLogs
+	R2              *R2Logs
 	Project         string
 	Environment     string
 }
@@ -280,11 +299,21 @@ type ALBLogs struct {
 	FileID string
 }
 
+// R2Logs locates the objects under one key prefix of an R2 bucket, one log per object.
+type R2Logs struct {
+	Bucket string
+	// Prefix is not empty, has no leading slash and ends with a slash.
+	Prefix string
+}
+
 func (b *LogBinding) Dialect() api.Dialect {
 	switch b.Source.Type {
 	case SourceLoki:
 		return api.DialectLogQL
 	case SourceCloudflare:
+		if b.R2 != nil {
+			return api.DialectR2Object
+		}
 		return api.DialectCloudflareQuery
 	case SourceAWS:
 		if b.ALB != nil {
@@ -417,6 +446,9 @@ func (e *Environment) Capabilities() []api.Capability {
 	}
 	if e.Alerts != nil {
 		caps = append(caps, api.CapabilityAlerts)
+	}
+	if e.Workflows != nil {
+		caps = append(caps, api.CapabilityWorkflows)
 	}
 	if e.Data != nil {
 		caps = append(caps, api.CapabilityData)
