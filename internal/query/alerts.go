@@ -32,36 +32,55 @@ var alertStates = map[string]string{
 // alertOrder puts the alerts that need attention first.
 var alertOrder = map[string]int{"firing": 0, "error": 1, "nodata": 2, "pending": 3, "recovering": 4}
 
-// Alerts returns the service's active alerts. Alerts have no history in this API, so they
-// show the current state regardless of a range.
+// Alerts returns the service's active alerts from every ruler of its binding. Alerts have no
+// history in this API, so they show the current state regardless of a range. A ruler that
+// fails fails the request: the alerts of the others alone could pass for all of them.
 func (s *Service) Alerts(ctx context.Context, identity *authz.Identity, service, env string) (api.Response[[]api.Alert], error) {
 	scope, err := s.authz.AlertScope(identity, service, env)
 	if err != nil {
 		return api.Response[[]api.Alert]{}, err
 	}
 	recordQuery(ctx, scope.Target, scope.Selector())
-	alerts, err := s.connectors.Alerting[scope.Source().Name].Alerts(ctx)
-	if err != nil {
-		return api.Response[[]api.Alert]{}, err
+	var alerts []alerting.Alert
+	for _, ruler := range scope.Rulers() {
+		found, err := s.connectors.Alerting[ruler.Name].Alerts(ctx)
+		if err != nil {
+			return api.Response[[]api.Alert]{}, err
+		}
+		alerts = append(alerts, found...)
 	}
-	result := s.scopeAlerts(scope, alerts)
+	result := s.scopeAlerts(scope.Matchers(), alerts)
 	meta := api.Meta{
 		Service:     service,
 		Environment: scope.Environment(),
-		Sources:     []api.SourceRef{{Kind: string(scope.Source().Type), Query: scope.Selector()}},
+		Sources:     rulerSources(scope),
 		Untrusted:   alertsUntrusted,
 		Truncated:   len(result) > maxAlerts,
 	}
 	return api.Response[[]api.Alert]{Data: result[:min(len(result), maxAlerts)], Meta: meta}, nil
 }
 
-// scopeAlerts keeps the active alerts whose labels match every matcher of the scope. The
-// ruler returns the alerts of all services, so this filter is the scope itself.
-func (s *Service) scopeAlerts(scope authz.SelectorScope, alerts []alerting.Alert) []api.Alert {
-	matchers := scope.Matchers()
+func rulerSources(scope authz.AlertScope) []api.SourceRef {
+	rulers := scope.Rulers()
+	sources := make([]api.SourceRef, len(rulers))
+	for i, ruler := range rulers {
+		sources[i] = api.SourceRef{Kind: string(ruler.Type), Query: scope.Selector()}
+	}
+	return sources
+}
+
+// matchesAll reports whether the labels match every matcher of the scope; a missing label
+// matches as the empty value. The rulers return the alerts and rules of all services, so this
+// filter is the scope itself.
+func matchesAll(matchers []*labels.Matcher, set map[string]string) bool {
+	return !slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return !m.Matches(set[m.Name]) })
+}
+
+// scopeAlerts keeps the active alerts whose labels match every matcher of the scope.
+func (s *Service) scopeAlerts(matchers []*labels.Matcher, alerts []alerting.Alert) []api.Alert {
 	result := []api.Alert{}
 	for _, a := range alerts {
-		if !slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return !m.Matches(a.Labels[m.Name]) }) {
+		if matchesAll(matchers, a.Labels) {
 			if alert, ok := s.shapeAlert(a); ok {
 				result = append(result, alert)
 			}
@@ -80,32 +99,46 @@ func (s *Service) scopeAlerts(scope authz.SelectorScope, alerts []alerting.Alert
 	return result
 }
 
+// activeState returns the reported state of an alert instance and Grafana's reason, and false
+// when the instance is not active.
+func activeState(raw string) (state, reason string, ok bool) {
+	state, reason, _ = strings.Cut(raw, " ")
+	state, ok = alertStates[strings.ToLower(state)]
+	return state, strings.Trim(reason, "()"), ok
+}
+
 func (s *Service) shapeAlert(a alerting.Alert) (api.Alert, bool) {
-	state, reason, _ := strings.Cut(a.State, " ")
-	state, ok := alertStates[strings.ToLower(state)]
+	state, reason, ok := activeState(a.State)
 	if !ok {
 		return api.Alert{}, false
 	}
 	alert := api.Alert{
 		Name:        a.Labels["alertname"],
 		State:       state,
-		StateReason: strings.Trim(reason, "()"),
+		StateReason: reason,
 		ActiveAt:    a.ActiveAt,
 		Value:       a.Value,
 		Labels:      maps.Clone(a.Labels),
+		Annotations: s.annotations(a.Annotations),
 	}
 	if alert.Labels == nil {
 		alert.Labels = map[string]string{}
 	}
-	// Grafana keeps internal values such as __dashboardUid__ in __-prefixed annotations.
-	for name, value := range a.Annotations {
+	return alert, true
+}
+
+// annotations redacts the values and drops the names Grafana keeps internal values in, such
+// as __dashboardUid__. It returns nil when none are left.
+func (s *Service) annotations(raw map[string]string) map[string]string {
+	var result map[string]string
+	for name, value := range raw {
 		if strings.HasPrefix(name, "__") {
 			continue
 		}
-		if alert.Annotations == nil {
-			alert.Annotations = map[string]string{}
+		if result == nil {
+			result = map[string]string{}
 		}
-		alert.Annotations[name] = s.redactor.Redact(value)
+		result[name] = s.redactor.Redact(value)
 	}
-	return alert, true
+	return result
 }

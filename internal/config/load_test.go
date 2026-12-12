@@ -1383,6 +1383,9 @@ sources:
   prom:
     type: prometheus
     url: http://prometheus:9090
+  loki:
+    type: loki
+    url: http://loki:3100
 projects:
   api:
     services:
@@ -1391,7 +1394,7 @@ projects:
           production:
             alerts: { source: grafana, selector: '{service="api"}' }
           staging:
-            alerts: { source: prom, selector: '{job=~"api-.+"}' }
+            alerts: { source: prom, selector: '{job=~"api-.+"}', loki_source: loki }
 `
 
 func TestParseAlerts(t *testing.T) {
@@ -1403,7 +1406,10 @@ func TestParseAlerts(t *testing.T) {
 	if b := envs["production"].Alerts; b.Source.Type != SourceGrafana || b.Selector.Text != `{service="api"}` {
 		t.Errorf("grafana alerts = %+v", b)
 	}
-	if b := envs["staging"].Alerts; b.Source.Type != SourcePrometheus || len(b.Selector.Matchers) != 1 {
+	if b := envs["production"].Alerts; b.LokiRuler != nil {
+		t.Errorf("grafana alerts with a Loki ruler: %+v", b.LokiRuler)
+	}
+	if b := envs["staging"].Alerts; b.Source.Type != SourcePrometheus || len(b.Selector.Matchers) != 1 || b.LokiRuler != cfg.Sources["loki"] {
 		t.Errorf("prometheus alerts = %+v", b)
 	}
 	if caps := envs["production"].Capabilities(); len(caps) != 1 || caps[0] != api.CapabilityAlerts {
@@ -1422,8 +1428,11 @@ func TestParseAlertErrors(t *testing.T) {
 		{"missing selector", [2]string{`alerts: { source: grafana, selector: '{service="api"}' }`, `alerts: { source: grafana }`}, "production.alerts.selector"},
 		{"metric name matcher", [2]string{`'{job=~"api-.+"}'`, `'{job=~"api-.+", __name__="ALERTS"}'`}, "alerts.selector: must not match the metric name"},
 		{"extra field", [2]string{`alerts: { source: grafana, selector: '{service="api"}' }`, `alerts: { source: grafana, selector: '{service="api"}', script: w }`}, "alerts.script is not allowed for grafana sources"},
-		{"grafana as metrics source", [2]string{`alerts: { source: prom, selector: '{job=~"api-.+"}' }`, `metrics: { source: grafana, selector: '{job="api"}' }`}, "expected prometheus, cloudflare or aws"},
+		{"grafana as metrics source", [2]string{`alerts: { source: prom, selector: '{job=~"api-.+"}', loki_source: loki }`, `metrics: { source: grafana, selector: '{job="api"}' }`}, "expected prometheus, cloudflare or aws"},
 		{"grafana without url", [2]string{"    url: https://grafana.example\n", ""}, "sources.grafana.url"},
+		{"loki_source of another type", [2]string{"loki_source: loki", "loki_source: prom"}, `staging.alerts.loki_source: source "prom" has type prometheus, expected loki`},
+		{"unknown loki_source", [2]string{"loki_source: loki", "loki_source: logs"}, `staging.alerts.loki_source: unknown source "logs"`},
+		{"loki_source on logs", [2]string{`alerts: { source: grafana, selector: '{service="api"}' }`, `logs: { source: loki, selector: '{app="api"}', loki_source: loki }`}, "logs.loki_source is not allowed for loki sources"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

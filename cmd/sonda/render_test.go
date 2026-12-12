@@ -151,6 +151,36 @@ func TestRenderAlerts(t *testing.T) {
 	}
 }
 
+func TestRenderRules(t *testing.T) {
+	resp := api.Response[[]api.RuleGroup]{
+		Meta: api.Meta{Service: "engine", Environment: "production"},
+		Data: []api.RuleGroup{
+			{Source: "prometheus", Name: "engine", File: "engine.yaml", Interval: "1m", Rules: []api.Rule{
+				{Type: "alerting", Name: "ErrorRate", Query: "sum(rate(errors[5m]))\n  > 1", For: "5m", Health: "ok", State: "firing", ActiveAlerts: 2},
+				{Type: "recording", Name: "job:errors:rate5m", Query: "sum(rate(errors[5m]))", Health: "err", LastError: "query timed out"},
+			}},
+			{Source: "loki", Name: "engine-logs", Rules: []api.Rule{
+				{Type: "alerting", Name: "Panics", Query: `count_over_time({app="engine"} |= "panic"[5m]) > 0`, State: "inactive"},
+			}},
+		},
+	}
+	want := []string{
+		"# engine/production now",
+		"",
+		"prometheus engine (engine.yaml) every 1m",
+		"  alerting   ErrorRate          firing 2  for=5m  ok                    sum(rate(errors[5m])) > 1",
+		"  recording  job:errors:rate5m  -         for=-   err: query timed out  sum(rate(errors[5m]))",
+		"",
+		"loki engine-logs",
+		`  alerting  Panics  inactive 0  for=-  -  count_over_time({app="engine"} |= "panic"[5m]) > 0`,
+	}
+	var out bytes.Buffer
+	renderRules(&out, resp)
+	if got := trimLines(out.String()); !slices.Equal(got, want) {
+		t.Errorf("output:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestRenderResources(t *testing.T) {
 	at := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
 	days := 20

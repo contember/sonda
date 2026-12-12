@@ -1096,6 +1096,39 @@ type Alert struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
+// RuleGroup is a group of the service's alerting and recording rules, from one ruler.
+type RuleGroup struct {
+	// Source is the type of the source whose ruler evaluates the group: prometheus, grafana or
+	// loki.
+	Source   string `json:"source"`
+	Name     string `json:"name"`
+	File     string `json:"file,omitempty"`
+	Interval string `json:"interval,omitempty"` // e.g. 1m
+	// EvaluationTime is how long the last evaluation of the group took.
+	EvaluationTime string     `json:"evaluationTime,omitempty"`
+	LastEvaluation *time.Time `json:"lastEvaluation,omitempty"`
+	Rules          []Rule     `json:"rules"`
+}
+
+// Rule is an alerting or recording rule of the service.
+type Rule struct {
+	Type string `json:"type"` // alerting or recording
+	Name string `json:"name"`
+	// Query is the rule's expression: PromQL or LogQL, or Grafana's description of its queries.
+	Query         string            `json:"query"`
+	For           string            `json:"for,omitempty"`
+	KeepFiringFor string            `json:"keepFiringFor,omitempty"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+	Health        string            `json:"health,omitempty"`
+	LastError     string            `json:"lastError,omitempty"`
+	// State of an alerting rule for this service: the most urgent state of its alert instances
+	// that match the service (firing, error, nodata, pending, recovering), or inactive.
+	State string `json:"state,omitempty"`
+	// ActiveAlerts counts the active alert instances of an alerting rule that match the service.
+	ActiveAlerts int `json:"activeAlerts,omitempty"`
+}
+
 // DataQueryRequest runs a read-only GraphQL query. Variables is a JSON object; Sonda inlines
 // the variables into the query before it runs.
 type DataQueryRequest struct {

@@ -11,8 +11,8 @@ an agent may see, and returns compact responses with links back to the source.
 |---|---|
 | **Sentry** | errors, releases, traces |
 | **Better Stack** error tracking | errors, releases |
-| **Loki** | logs |
-| **Prometheus** (and Mimir, Thanos, VictoriaMetrics, Grafana Cloud) | metrics, alerts |
+| **Loki** | logs, alerts and rules of its ruler |
+| **Prometheus** (and Mimir, Thanos, VictoriaMetrics, Grafana Cloud) | metrics, alerts and rules |
 | **Cloudflare** Workers Observability and GraphQL Analytics | logs, metrics, traces |
 | **AWS CloudWatch** Logs Insights and metrics | logs, metrics |
 | **AWS Application Load Balancer** access logs in S3 | logs |
@@ -21,7 +21,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry | resources |
 | **Grafana Tempo** | traces |
 | **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
-| **Grafana** managed alerting; dashboard panels and queries, never their data | alerts; dashboards (server-wide grant) |
+| **Grafana** managed alerting; dashboard panels and queries, never their data | alerts and rules; dashboards (server-wide grant) |
 | **Vercel** runtime logs | logs |
 | **Contember** Content API | data (read-only GraphQL) |
 
@@ -102,7 +102,8 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings |
 | `sonda resources <svc>` | Databases, caches, certificates, Lambda functions and EKS clusters: versions, upgrades, support dates, maintenance, backups, expiry |
-| `sonda alerts <svc>` | Active alerts of Prometheus or Grafana alerting rules |
+| `sonda alerts <svc>` | Active alerts of Prometheus, Grafana or Loki alerting rules |
+| `sonda rules <svc>` | The alerting and recording rules behind them: query, `for`, labels, health, last error, state |
 | `sonda data schema/query <svc>` | Application data (read-only GraphQL) |
 | `sonda handshake tls/ssh <host> [-p port]` | Certificate chain and key exchange group of a public TLS server, or the host keys of a public SSH server; needs the `handshake` grant |
 | `sonda dashboard <uid> [--source S]` | Panels, template variables and query text of a Grafana dashboard, never its data; needs the `dashboards` grant |
@@ -166,6 +167,9 @@ parts that matter for security:
     environment, e.g. `production` or `preview`.
   - Alerts `selector`: a Prometheus selector over the alert labels, with the same rule as above.
     The alerts API returns the alerts of every service, so this filter in Sonda is the scope.
+    Optional `loki_source` names a loki source whose ruler is read too, for a service whose log
+    alerts run in Loki. Rules (`sonda rules`) belong to the service when their own labels match
+    the selector, or, for an alerting rule, when one of its active alerts does.
   - Contember `project` and `stage`, with an optional `entities` allow list and
     `deny_fields`. The API key's role is the main boundary (see below).
 - **Grants** give an identity capabilities (`errors`, `logs`, `metrics`, `traces`, `workloads`, `images`,
@@ -229,7 +233,7 @@ sources:
     ca_file: /etc/sonda/k8s-prod-ca.crt
     argocd_namespace: argocd           # optional: read Argo CD Applications there
   grafana:
-    type: grafana                      # Grafana-managed alerts and dashboards; a prometheus source serves its own rules' alerts
+    type: grafana                      # Grafana-managed alerts, rules and dashboards; a prometheus or loki source serves its own ruler's
     url: https://grafana.example.com
     auth: { type: bearer, token: "${GRAFANA_TOKEN}" }  # a Viewer service account token
   vercel:
@@ -279,6 +283,7 @@ projects:
             traces: { source: tempo-prod, service: engine-api }  # resource.service.name
             workloads: { source: k8s-prod, namespace: engine, labels: { app.kubernetes.io/name: engine-api } }
             alerts: { source: grafana, selector: '{service="engine-api"}' }
+            # alerts: { source: prom-prod, selector: '{service="engine-api"}', loki_source: loki-prod }
   site:
     services:
       site-frontend:
@@ -327,12 +332,13 @@ sources:
   `get` is enough for Prometheus too: its client retries a refused `POST` query as `GET`.
 - The proxy forwards every path, and Loki also answers `GET` on `/flush` and
   `/ingester/shutdown`. To keep the role read-only, put a reverse proxy in front that passes
-  `GET` on `/loki/api/v1/query_range`, `query`, `series` and `detected_fields` only, and grant
-  `services/proxy` on that one instead. For Prometheus, grant only `get`: with
-  `--web.enable-lifecycle` (the Prometheus Operator sets it) it stops on `POST` or `PUT`
-  `/-/quit`, which `create` and `update` would let through. A reverse proxy for it passes `GET`
-  on the read endpoints `/api/v1/query_range`, `query`, `label/__name__/values`, `metadata` and
-  `alerts`.
+  `GET` on `/loki/api/v1/query_range`, `query`, `series` and `detected_fields` only (and on
+  `/prometheus/api/v1/alerts` and `/prometheus/api/v1/rules` when an alerts binding names the
+  source in `loki_source`), and grant `services/proxy` on that one instead. For Prometheus,
+  grant only `get`: with `--web.enable-lifecycle` (the Prometheus Operator sets it) it stops on
+  `POST` or `PUT` `/-/quit`, which `create` and `update` would let through. A reverse proxy for
+  it passes `GET` on the read endpoints `/api/v1/query_range`, `query`, `label/__name__/values`,
+  `metadata`, `alerts` and `rules`.
 - On EKS the control plane reaches a pod only on the ports the node security group opens to
   it. The recommended node security group rules of the `terraform-aws-eks` module open 443,
   10250 and the webhook ports 4443, 6443, 8443, 9443 and 10251. A proxy call to a backend on

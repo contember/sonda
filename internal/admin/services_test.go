@@ -19,7 +19,7 @@ func TestBindingsCoverEveryVariant(t *testing.T) {
 		Metrics:   &config.MetricBinding{Source: cf, Script: "edge", CloudflareResources: map[telemetry.CloudflareResource]map[string]string{telemetry.CloudflareD1Databases: {"main": "uuid-1"}}},
 		Traces:    &config.TraceBinding{Source: sentry, Project: "api", Environment: "production"},
 		Workloads: &config.WorkloadBinding{Source: src("k8s", config.SourceKubernetes), Namespace: "api", Labels: map[string]string{"app": "api"}},
-		Alerts:    &config.AlertBinding{Source: src("prom", config.SourcePrometheus), Selector: &config.Selector{Text: `{service="api"}`}},
+		Alerts:    &config.AlertBinding{Source: src("prom", config.SourcePrometheus), Selector: &config.Selector{Text: `{service="api"}`}, LokiRuler: src("loki", config.SourceLoki)},
 		Data:      &config.DataBinding{Source: src("content", config.SourceContember), Project: "shop", Stage: "live", Entities: []string{"Order"}, DenyFields: []string{"*.email"}},
 	}
 	var got []string
@@ -32,7 +32,7 @@ func TestBindingsCoverEveryVariant(t *testing.T) {
 		"metrics: script edge, d1_databases main",
 		"traces: project api, environment production",
 		"workloads: namespace api, app=api",
-		`alerts: {service="api"}`,
+		`alerts: {service="api"}, also the ruler of loki`,
 		"data: project shop, stage live, entities Order, denied *.email",
 	}
 	if !slices.Equal(got, want) {

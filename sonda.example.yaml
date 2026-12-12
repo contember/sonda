@@ -98,8 +98,8 @@ sources:
   #   ca_file: /etc/sonda/k8s-prod-ca.crt
   #   auth: { type: eks, cluster: prod, aws_source: aws-prod }
 
-  # Grafana serves the alerts of Grafana-managed alerting rules (the alerts capability). A
-  # prometheus source serves the alerts of its own rules. It also serves the panels and queries
+  # Grafana serves the alerts and rules of Grafana-managed alerting (the alerts capability). A
+  # prometheus or loki source serves those of its own ruler. It also serves the panels and queries
   # of dashboards, never their data, to identities with the server-wide dashboards grant, which
   # opens every grafana source. Use a Viewer service account token.
   # grafana:
@@ -156,8 +156,10 @@ projects:
             # Exact labels of the service's pods and ReplicaSets, in one namespace.
             # workloads: { source: k8s-prod, namespace: engine, labels: { app.kubernetes.io/name: engine-api } }
             # A service that stands for a cluster's nodes binds { source: k8s-prod, nodes: true }.
-            # The alerts whose labels match the selector, from a prometheus or grafana source.
-            # alerts: { source: grafana, selector: '{service="engine-api"}' }
+            # The alerts and rules whose labels match the selector, from a prometheus or grafana
+            # source; loki_source also reads the ruler of a loki source (log alerts). A rule
+            # without the labels belongs to the service when one of its active alerts matches.
+            # alerts: { source: grafana, selector: '{service="engine-api"}', loki_source: loki-prod }
         # Named PromQL expressions without service matchers; Sonda adds the selector.
         signals:
           rps: sum(rate(http_requests_total[5m]))

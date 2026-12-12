@@ -171,6 +171,7 @@ type rawBinding struct {
 	Service         string                     `yaml:"service"`
 	Project         string                     `yaml:"project"`
 	Environment     string                     `yaml:"environment"`
+	LokiSource      string                     `yaml:"loki_source"`
 
 	DurableObjectNamespaces map[string]string `yaml:"durable_object_namespaces"`
 	D1Databases             map[string]string `yaml:"d1_databases"`
@@ -988,13 +989,19 @@ func (v *validator) metricDimensions(path, namespace string, raw map[string]dime
 }
 
 // alertBinding takes a Prometheus selector; alerts carry the labels of the series their rule
-// evaluated, plus the rule's own labels.
+// evaluated, plus the rule's own labels. loki_source adds the ruler of a loki source.
 func (v *validator) alertBinding(path string, raw rawBinding, sources map[string]*Source) *AlertBinding {
-	src := v.sourceRef(path+".source", raw.Source, sources, SourcePrometheus, SourceGrafana)
-	if src != nil {
-		v.bindingFields(path, raw, src, "selector")
+	binding := &AlertBinding{
+		Source:   v.sourceRef(path+".source", raw.Source, sources, SourcePrometheus, SourceGrafana),
+		Selector: v.selector(path, raw.Selector, parseMetricSelector),
 	}
-	return &AlertBinding{Source: src, Selector: v.selector(path, raw.Selector, parseMetricSelector)}
+	if binding.Source != nil {
+		v.bindingFields(path, raw, binding.Source, "selector", "loki_source")
+	}
+	if raw.LokiSource != "" {
+		binding.LokiRuler = v.sourceRef(path+".loki_source", raw.LokiSource, sources, SourceLoki)
+	}
+	return binding
 }
 
 func (v *validator) traceBinding(path string, raw rawBinding, sources map[string]*Source) *TraceBinding {
@@ -1242,6 +1249,7 @@ func (v *validator) bindingFields(path string, raw rawBinding, src *Source, allo
 		{"service", raw.Service != ""},
 		{"project", raw.Project != ""},
 		{"environment", raw.Environment != ""},
+		{"loki_source", raw.LokiSource != ""},
 		{"durable_object_namespaces", raw.DurableObjectNamespaces != nil},
 		{"d1_databases", raw.D1Databases != nil},
 		{"queues", raw.Queues != nil},

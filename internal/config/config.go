@@ -213,11 +213,13 @@ type Environment struct {
 	Data      *DataBinding
 }
 
-// AlertBinding scopes the alerts of a Prometheus-compatible ruler (Prometheus, Mimir, or
-// Grafana-managed alerting) to the alerts whose labels match Selector.
+// AlertBinding scopes the alerts and rules of a Prometheus-compatible ruler (Prometheus, Mimir,
+// or Grafana-managed alerting), and of LokiRuler when set, to those whose labels match Selector.
 type AlertBinding struct {
 	Source   *Source
 	Selector *Selector
+	// LokiRuler is a loki source whose ruler evaluates the service's log alerts; nil without one.
+	LokiRuler *Source
 }
 
 // ErrorBinding scopes an error source to one service: Project (sentry) or Application

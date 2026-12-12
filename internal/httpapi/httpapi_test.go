@@ -178,6 +178,16 @@ func (u *upstreams) handler() http.Handler {
 			{"labels":{"alertname":"ErrorRate","service":"billing"},"state":"Alerting","activeAt":"2026-10-26T08:00:00Z"},
 			{"labels":{"alertname":"Heartbeat"},"state":"Alerting","activeAt":"2026-10-26T08:00:00Z"}]}}`)
 	})
+	mux.HandleFunc("/api/prometheus/grafana/api/v1/rules", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"success","data":{"groups":[
+			{"name":"latency","file":"Services","interval":60,"rules":[
+				{"type":"alerting","name":"HighLatency","query":"[{\"refId\":\"A\"}]","duration":300,"labels":{"team":"web"},
+				 "annotations":{"summary":"p99 above 2s","__dashboardUid__":"abc"},"health":"ok","state":"pending",
+				 "alerts":[{"labels":{"alertname":"HighLatency","service":"api"},"state":"Pending","activeAt":"2026-10-26T09:00:00Z"},
+					{"labels":{"alertname":"HighLatency","service":"billing"},"state":"Alerting","activeAt":"2026-10-26T09:00:00Z"}]},
+				{"type":"alerting","name":"Saturation","query":"[]","labels":{"team":"web"},"health":"ok","state":"inactive",
+				 "alerts":[{"labels":{"alertname":"Saturation","service":"api"},"state":"Normal"}]}]}]}}`)
+	})
 	return mux
 }
 
@@ -623,6 +633,27 @@ func TestAlertsAreScoped(t *testing.T) {
 
 	var errResp api.ErrorResponse
 	if status := env.call(t, "other-token", "GET", "/v1/services/api/alerts", nil, &errResp); status != http.StatusNotFound || errResp.Error.Code != api.CodeNotFound {
+		t.Errorf("ungranted alerts capability: %d %+v", status, errResp)
+	}
+}
+
+func TestRulesAreScoped(t *testing.T) {
+	env := newTestEnv(t)
+	var resp api.Response[[]api.RuleGroup]
+	if status := env.call(t, "agent-token", "GET", "/v1/services/api/rules?env=production", nil, &resp); status != http.StatusOK {
+		t.Fatalf("status %d", status)
+	}
+	// Saturation has only a Normal instance of the service, so it is not the service's rule.
+	if len(resp.Data) != 1 || resp.Data[0].Source != "grafana" || len(resp.Data[0].Rules) != 1 {
+		t.Fatalf("rules = %+v", resp.Data)
+	}
+	rule := resp.Data[0].Rules[0]
+	if rule.Name != "HighLatency" || rule.State != "pending" || rule.ActiveAlerts != 1 || rule.For != "5m" || !reflect.DeepEqual(rule.Annotations, map[string]string{"summary": "p99 above 2s"}) {
+		t.Errorf("rule = %+v", rule)
+	}
+
+	var errResp api.ErrorResponse
+	if status := env.call(t, "other-token", "GET", "/v1/services/api/rules", nil, &errResp); status != http.StatusNotFound || errResp.Error.Code != api.CodeNotFound {
 		t.Errorf("ungranted alerts capability: %d %+v", status, errResp)
 	}
 }

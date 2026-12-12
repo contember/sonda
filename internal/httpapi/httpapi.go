@@ -53,6 +53,7 @@ func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, log *s
 	mux.Handle("GET /v1/services/{service}/images/{digest}", s.handle(s.image))
 	mux.Handle("GET /v1/services/{service}/resources", s.handle(s.resources))
 	mux.Handle("GET /v1/services/{service}/alerts", s.handle(s.alerts))
+	mux.Handle("GET /v1/services/{service}/rules", s.handle(s.rules))
 	mux.Handle("GET /v1/services/{service}/data/schema", s.handle(s.dataSchema))
 	mux.Handle("POST /v1/services/{service}/data/query", s.handle(s.queryData))
 	mux.Handle("GET /v1/results/{id}", s.handle(s.result))

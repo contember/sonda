@@ -45,6 +45,85 @@ func TestAlertsPathBySourceType(t *testing.T) {
 	}
 }
 
+func TestRulesPathBySourceType(t *testing.T) {
+	tests := []struct {
+		typ  config.SourceType
+		path string
+	}{
+		{config.SourcePrometheus, "/prom/api/v1/rules"},
+		{config.SourceGrafana, "/prom/api/prometheus/grafana/api/v1/rules"},
+		{config.SourceLoki, "/prom/prometheus/api/v1/rules"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.typ), func(t *testing.T) {
+			var path string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.URL.Path
+				_, _ = io.WriteString(w, `{"status":"success","data":{"groups":[{"name":"api","file":"api.yaml","interval":60,"rules":[
+					{"type":"alerting","name":"Down","query":"up == 0","duration":300,"labels":{"severity":"page"},"health":"ok","state":"firing",
+					 "alerts":[{"labels":{"alertname":"Down"},"state":"firing","activeAt":"2026-10-26T10:00:00Z","value":"0"}]},
+					{"type":"recording","name":"job:up:sum","query":"sum(up)","health":"ok"}]}]}}`)
+			}))
+			defer server.Close()
+			src := &config.Source{Name: "rules", Type: tt.typ, URL: server.URL + "/prom/"}
+			groups, err := New(src, upstream.HTTPClient(src, nil)).Rules(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path != tt.path {
+				t.Errorf("request path %q", path)
+			}
+			if len(groups) != 1 || len(groups[0].Rules) != 2 || groups[0].Interval != 60 {
+				t.Fatalf("groups = %+v", groups)
+			}
+			if rule := groups[0].Rules[0]; rule.Type != RuleAlerting || rule.Duration != 300 || len(rule.Alerts) != 1 || rule.Alerts[0].ActiveAt == nil {
+				t.Errorf("alerting rule = %+v", rule)
+			}
+		})
+	}
+}
+
+func TestLokiAlertsPath(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = io.WriteString(w, `{"status":"success","data":{"alerts":[]}}`)
+	}))
+	defer server.Close()
+	src := &config.Source{Name: "logs", Type: config.SourceLoki, URL: server.URL}
+	if _, err := New(src, upstream.HTTPClient(src, nil)).Alerts(context.Background()); err != nil || path != "/prometheus/api/v1/alerts" {
+		t.Errorf("path %q, error %v", path, err)
+	}
+}
+
+func TestRulesMalformed(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"unknown rule type", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"type":"silence","name":"x"}]}]}}`, `unknown type "silence"`},
+		{"missing rule type", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"name":"x"}]}]}}`, `unknown type ""`},
+		{"groups not a list", `{"status":"success","data":{"groups":{"name":"g"}}}`, "invalid JSON"},
+		{"labels not strings", `{"status":"success","data":{"groups":[{"name":"g","rules":[{"type":"recording","labels":{"a":1}}]}]}}`, "invalid JSON"},
+		{"error status", `{"status":"error","error":"ruler unavailable"}`, "ruler unavailable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			src := &config.Source{Name: "rules", Type: config.SourcePrometheus, URL: server.URL}
+			_, err := New(src, upstream.HTTPClient(src, nil)).Rules(context.Background())
+			e, ok := apierr.As(err)
+			if !ok || e.Code != api.CodeUpstreamError || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v", err)
+			}
+		})
+	}
+}
+
 func TestAlertsErrors(t *testing.T) {
 	tests := []struct {
 		name   string
