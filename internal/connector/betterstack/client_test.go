@@ -360,6 +360,9 @@ func TestLatestEventMatchesStrictly(t *testing.T) {
 			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", "Cannot read properties of null", cartFrame)),
 			stringRow("2026-03-02 09:29:00.000", framedEvent("e2", groupMessage, "")),
 		}, group("", ""), "e2"},
+		{"call site names the absolute path", []string{
+			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, `{"function":"loadCart","filename":"src/cart.ts","abs_path":"/app/src/cart.ts","in_app":true}`)),
+		}, group("loadCart", "/app/src/cart.ts"), "e1"},
 		{"call site but no frames", []string{
 			stringRow("2026-03-02 09:30:00.000", framedEvent("e1", groupMessage, "")),
 		}, group("loadCart", "src/cart.ts"), ""},

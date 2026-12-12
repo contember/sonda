@@ -371,12 +371,9 @@ func matches(e Error, event Event) bool {
 	if !ok {
 		return false
 	}
-	file := frame.Filename
-	if file == "" {
-		file = frame.AbsPath
-	}
+	// The call site may name the frame's relative or its absolute path.
 	return (e.CallSiteFunction == "" || frame.Function == e.CallSiteFunction) &&
-		(e.CallSiteFile == "" || file == e.CallSiteFile)
+		(e.CallSiteFile == "" || frame.Filename == e.CallSiteFile || frame.AbsPath == e.CallSiteFile)
 }
 
 // raiseFrame is the frame that raised the exception: the newest in-app frame, else the newest.

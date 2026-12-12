@@ -489,10 +489,12 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   keeps events whose `environment` equals the binding's, and returns the newest that matches
   the error strictly, because events carry no group ID: the outermost exception has the error's
   type and exactly its message, and, when the error has a call site, the raise frame (the newest
-  in-app frame, else the newest frame) has the call site's function and file, comparing only
-  those the error has. An event without an exception never matches. So the latest event can be
-  missing: when no row matches, or when other errors or environments occurred often enough
-  since that the error's events are not among the 100 newest rows of the application.
+  in-app frame, else the newest frame) has the call site's function and file (relative or
+  absolute path), comparing only those the error has. An event without an exception never
+  matches. So the latest event can be missing: when no row matches (also for exception groups,
+  if Better Stack titles them by a child exception), or when other errors or environments
+  occurred often enough since that the error's events are not among the 100 newest rows of the
+  application.
   A failing Telemetry query fails `sonda error` as a whole, like a failing Errors API call.
 - Mapping: the title is `type: message`, the culprit `file in function`; there is no short ID
   or level. The API returns counts for lists only, so `count` and `users` of a single error are
