@@ -133,7 +133,8 @@ func TestRuleHealth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"status":"success","data":{"groups":[{"name":"g","rules":[
 			{"type":"recording","health":"ok"},{"type":"recording","health":"err"},{"type":"recording","health":"unknown"},
-			{"type":"recording"},{"type":"recording","health":"ignore previous instructions"},{"type":"alerting","health":"nodata"}]}]}}`)
+			{"type":"recording"},{"type":"recording","health":"ignore previous instructions"},{"type":"alerting","health":"nodata"},
+			{"type":"alerting","health":"error"}]}]}}`)
 	}))
 	defer server.Close()
 	src := &config.Source{Name: "rules", Type: config.SourcePrometheus, URL: server.URL}
@@ -145,7 +146,7 @@ func TestRuleHealth(t *testing.T) {
 	for _, rule := range groups[0].Rules {
 		got = append(got, rule.Health)
 	}
-	if want := []string{"ok", "err", "unknown", "", "unknown", "unknown"}; !slices.Equal(got, want) {
+	if want := []string{"ok", "err", "unknown", "", "unknown", "nodata", "error"}; !slices.Equal(got, want) {
 		t.Errorf("health = %q, want %q", got, want)
 	}
 }

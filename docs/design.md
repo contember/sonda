@@ -798,7 +798,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - A rule has `type` (`alerting` or `recording`; the connector refuses any other with an
   `upstream_error` that names no rule or group, because the rule may be another service's),
   `name`, `query` (PromQL, LogQL, or Grafana's JSON of its queries), `for` and `keepFiringFor` as
-  Prometheus durations, labels, annotations as for alerts, `health` (`ok`, `err`, `unknown`;
+  Prometheus durations, labels, annotations as for alerts, `health` (`ok`, `err`, `unknown`; Grafana: `ok`, `error`, `nodata`;
   any other value reads as `unknown`) and `lastError` (redacted). Health and last error are of
   the whole rule, so only a rule whose own labels match the selector reports them; a rule that
   came in through an instance leaves them empty. An alerting rule also has `state`, the most

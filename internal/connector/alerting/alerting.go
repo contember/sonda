@@ -68,8 +68,9 @@ type Rule struct {
 	State         string            `json:"state"`
 }
 
-// ruleHealth holds the health values Prometheus and Loki report; others are reported as unknown.
-var ruleHealth = []string{"ok", "err", "unknown", ""}
+// ruleHealth holds the health values Prometheus and Loki (ok, err, unknown) and Grafana-managed
+// rules (ok, error, nodata) report; others are reported as unknown.
+var ruleHealth = []string{"ok", "err", "error", "nodata", "unknown", ""}
 
 type response[T any] struct {
 	Status string `json:"status"`
