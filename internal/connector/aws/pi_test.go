@@ -165,6 +165,37 @@ func TestPerformanceInsightsTopSQL(t *testing.T) {
 	}
 }
 
+// The group of database names is "db" with the dimension "db.name" in the Performance Insights
+// API; a request must name them so, or AWS rejects it and IAM's pi:Dimensions cannot match.
+func TestPerformanceInsightsByDatabase(t *testing.T) {
+	cfg, scope := instancesScope(t)
+	fake := &fakePI{pages: map[string][]pi.GetResourceMetricsOutput{
+		"db-RES1": {{MetricList: []pitypes.MetricKeyDataPoints{
+			{Key: &pitypes.ResponseResourceMetricKey{Metric: sdkaws.String("db.load.avg"), Dimensions: map[string]string{"db.name": "app_prod"}}, DataPoints: []pitypes.DataPoint{piPoint(0, 2)}},
+		}}},
+	}}
+	c := testClient(cfg, nil, nil)
+	c.pi = fake
+	c.rds = &fakeResources{instances: []rdstypes.DBInstance{
+		{DBInstanceIdentifier: sdkaws.String("db-1"), DbiResourceId: sdkaws.String("db-RES1"), PerformanceInsightsEnabled: sdkaws.Bool(true)},
+	}}
+	q, err := policy.ScopePerformanceInsights(scope, `{"metric":"db.load.avg","by":"db","dimensions":{"DBInstanceIdentifier":"db-1"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrix, _, err := c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := fake.inputs[0].MetricQueries[0].GroupBy
+	if *group.Group != "db" || !slices.Equal(group.Dimensions, []string{"db.name"}) || *group.Limit != 10 {
+		t.Errorf("group = %+v", group)
+	}
+	if len(matrix) != 1 || matrix[0].Metric["db.name"] != "app_prod" {
+		t.Errorf("matrix = %v", matrix)
+	}
+}
+
 func TestPerformanceInsightsInstancesAndPages(t *testing.T) {
 	cfg, scope := instancesScope(t)
 	load := &pitypes.ResponseResourceMetricKey{Metric: sdkaws.String("db.load.avg")}

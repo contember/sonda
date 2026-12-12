@@ -114,10 +114,11 @@ func IsPerformanceInsightsMetric(name string) bool {
 }
 
 // PerformanceInsightsGroups are the dimension groups db.load can be split by, with the
-// dimensions returned for each: top SQL and waits. db.sql (statements with their literal
-// values), db.host (the clients' addresses) and user, database and application names are left
-// out.
+// dimensions returned for each: top SQL, waits and databases (AWS names that group "db").
+// db.sql (statements with their literal values), db.host (the clients' addresses) and user and
+// application names are left out.
 var PerformanceInsightsGroups = map[string][]string{
+	"db":                 {"db.name"},
 	"db.sql_tokenized":   {"db.sql_tokenized.id", "db.sql_tokenized.statement"},
 	"db.wait_event":      {"db.wait_event.name", "db.wait_event.type"},
 	"db.wait_event_type": {"db.wait_event_type.name"},

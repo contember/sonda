@@ -197,9 +197,9 @@ write the service name, selector, script, log group or namespace yourself.
   one series per instance. `by` reads one instance, so add
   `"dimensions":{"DBInstanceIdentifier":"…"}` when the service binds several:
   `{"metric":"db.load.avg","by":"db.sql_tokenized","limit":10,"dimensions":{…}}` gives the top
-  SQL (normalized, with placeholders for values), `"by":"db.wait_event"` the top wait events
-  and `"by":"db.wait_event_type"` their types. The step is 1 minute, 5 minutes, 1 hour or
-  1 day.
+  SQL (normalized, with placeholders for values), `"by":"db.wait_event"` the top wait events,
+  `"by":"db.wait_event_type"` their types and `"by":"db"` the databases. The step is
+  1 minute, 5 minutes, 1 hour or 1 day.
 - `traceql` needs a `{ … }` filter at the start and after every grouping `(`. Pipeline stages
   such as `| count() > 1`, `| by(…)` and `| select(…)` are fine. `rootName`, `parent` and
   comments are rejected. TraceQL metrics (`| rate()`) are not supported.
