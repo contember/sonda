@@ -3,9 +3,9 @@
 Status: implemented (v1). Deviations found during implementation are folded into this text.
 
 Sonda is a self-hostable, read-only gateway that gives AI agents one credential and one
-service-centric interface to production telemetry in Sentry, Loki, Prometheus, Cloudflare
-Workers Observability, AWS CloudWatch and Grafana Tempo, to what runs in Kubernetes and ECS
-the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
+service-centric interface to production telemetry in Sentry, Better Stack error tracking,
+Loki, Prometheus, Cloudflare Workers Observability, AWS CloudWatch and Grafana Tempo, to what
+runs in Kubernetes and ECS the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
 resources, to application data in Contember projects, to the TLS and SSH handshakes and
 public JSON Web Key Sets of public hosts, and to the panels and queries of Grafana dashboards.
 It stores no telemetry and no data. It queries sources on demand, enforces per-service
@@ -33,8 +33,11 @@ authorization, and returns compact, evidence-carrying responses.
 | Data grant scope | Per service environment, stored in `identity_service_grants` | Per project environment, like the other capabilities | Data is the most sensitive capability; a project can hold services whose data an agent must not read. A separate table needs no migration, and an older Sonda ignores it. |
 | Wildcard grants | `*` as a whole project, environment or capability of a project grant, matched on each request; never for `data`; stored in `identity_wildcard_grants` | Patterns like `eng*`; expanding `*` into exact grants when saved; `*` for data | Granting a whole project or one capability everywhere should not take a click per cell, and it should keep working as projects are added. Whole-position matching keeps each grant's reach readable. Data stays named per service. A separate table needs no migration, and an older Sonda ignores it instead of failing on the `*` capability. |
 | Write protection for data | A read-only Contember role, plus Sonda refusing any key whose schema can write | Trust the configuration | Two independent layers. A key with write rights would make every guard bug a write bug. |
-| Code structure | Small backend interfaces per capability in `query` (`logBackend`, `metricBackend`, `traceBackend`) | Use cases calling concrete clients directly | Each capability has several backends. The use cases stay shared; each backend binds its typed scope and client. |
+| Code structure | Small backend interfaces per capability in `query` (`errorBackend`, `logBackend`, `metricBackend`, `traceBackend`) | Use cases calling concrete clients directly | Each capability has several backends. The use cases stay shared; each backend binds its typed scope and client. |
 | Sentry traces | The spans dataset of the organization events endpoint, with the project and environment as parameters and a post-check of every span | Project-scoped endpoints | Sentry has no project-scoped span search. The parameters are ANDed with the query text, and the post-check catches a filter that Sentry did not apply. |
+| Better Stack errors | Own connector over its Errors and Telemetry APIs | Sentry connector pointed at Better Stack | No Sentry-compatible read API: Better Stack ingests events from Sentry SDKs, but `/api/0/...` answers 404. |
+| Better Stack scope | `application` + `environment`, no `query` | Better Stack's `query` as a binding filter, like Sentry's | It matches a substring of the type or message, which cannot isolate a service. Services that share an application see the same errors. |
+| Better Stack events | A fixed Telemetry SQL reads the 100 newest exceptions of the application up to the error's last occurrence; Sonda keeps those of the binding's environment and matches them to the error | Filtering by error group or environment in the SQL | No request text enters the SQL. The columns for the group and the environment are not documented; the event JSON has the environment. A wrong match shows another error of the same application and environment, never data outside the scope. |
 | Trace visibility | Spans of services without a `traces` grant become stubs | Reject traces that cross services; return them in full | A trace is useful only as a whole. Stubs show where time went without revealing names, attributes or events. |
 | Configuration | Sources, services and limits in one YAML file, loaded at startup | Everything in a database | Reviewable in git. These change rarely and define the security boundary (bindings). |
 | Identities | In the identity store, managed at runtime in the admin UI | In the YAML file | Tokens are created, rotated and revoked often; a restart for each change is impractical. |
@@ -89,6 +92,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `grafana` | Grafana-managed alerting, dashboards | alerts, dashboards (server-wide) | `url`, auth, headers |
   | `vercel` | Vercel Observability events | logs | `team_id` (`team_…`, not the slug), bearer token; `url` defaults to `https://api.vercel.com` |
   | `contember` | Contember Content API | data | `url` (engine base URL), bearer API key, headers |
+  | `betterstack` | Better Stack error tracking (Errors and Telemetry APIs) | errors | bearer token, optional `team_id` (`t123`); `url` defaults to `https://errors.betterstack.com`, `telemetry_url` to `https://telemetry.betterstack.com` |
 
   Auth is `none`, `bearer`, `basic` or `eks` (`cluster` and `aws_source`: an EKS token signed
   with the credentials of that aws source). Extra headers carry e.g. `X-Scope-OrgID` for
@@ -113,7 +117,8 @@ Identity ──< Grant (projects × environments × capabilities)
 
   | Capability | Source type | Binding |
   |---|---|---|
-  | `errors` | `sentry` | `project` + Sentry `environment` |
+  | `errors` | `sentry` | `project` + Sentry `environment`, optional `query` |
+  | `errors` | `betterstack` | `application` (numeric ID) + the `environment` the SDK reports; no `query` |
   | `logs` | `loki` | `selector`, e.g. `{app="engine", namespace="prod"}` |
   | `logs` | `cloudflare` | `script` (Worker script name) |
   | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*`, and optional `aggregate_fields` (section 6, Logs Insights); or the access logs of one Application Load Balancer: `bucket`, optional `prefix` and `load_balancer` (its ARN, in the source's region) |
@@ -133,7 +138,9 @@ Identity ──< Grant (projects × environments × capabilities)
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
   `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `logs-insights`, `alb-access-log`,
-  `cloudwatch-metric`, `sentry-search`, `vercel-kql`, `contember-graphql`. `describe` returns it per capability with the source type.
+  `cloudwatch-metric`, `sentry-search`, `betterstack-search`, `vercel-kql`, `contember-graphql`.
+  `describe` returns it per capability with the source type. For errors it is the syntax of
+  the search query: `sentry-search` or `betterstack-search`.
 - **Signal**: a named metrics query stored without scope, in the native dialect of the
   service's metrics backend. For Prometheus it is a PromQL string, e.g. `error_rate`; Sonda
   injects the environment selector the same way as for native queries. For Cloudflare and
@@ -258,7 +265,9 @@ or longer than 10 dimension map, or without dimensions on a namespace AWS publis
 `ECS/ContainerInsights`, `CWAgent`, …),
 signals whose form does not match the metrics backend, data bindings without a valid project
 slug or with `deny_fields` not in `Entity.field` or `*.field` form, a Contember source without
-a bearer key, and an admin token shorter than 32 characters. Credentials written into the file
+a bearer key, a Better Stack source without a bearer token or with a `team_id` not like `t123`,
+Better Stack errors bindings without a numeric `application` or with `project` or `query`, and
+an admin token shorter than 32 characters. Credentials written into the file
 instead of referenced (tokens, passwords, the admin token, credential headers, URL passwords, a
 password in `server.database`) only warn: `check` prints the warnings and `serve` logs them.
 The full example is `sonda.example.yaml`.
@@ -295,6 +304,7 @@ internal/connector
   alerting/        Prometheus-compatible alerts API client (Prometheus, Mimir, Grafana)
   grafana/         Grafana dashboard client: dashboard, library panel and datasource name, never data
   vercel/          Vercel Observability events client: runtime logs
+  betterstack/     Better Stack Errors and Telemetry API client: errors, releases, events
   contember/       Contember Content API client (introspection and checked queries)
 internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, data, dashboards, results; one backend per source type
 internal/shape     grouping (Drain), redaction, truncation, series summaries, trace trees, source links
@@ -309,7 +319,8 @@ Boundaries:
 
 - `httpapi` parses requests into `api` types and calls `query`. Nothing reaches a connector
   without a scope from `authz`.
-- `authz` is the only way to get a scope: `ErrorScope`, `LogScope`, `MetricScope`,
+- `authz` is the only way to get a scope: `ErrorScope` (`SentryErrorScope`,
+  `BetterStackErrorScope`), `LogScope`, `MetricScope`,
   `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope`), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
   `CloudflareScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `ContemberScope`). Connector methods
   take a scope or a `policy` value, never a service name from the request. A usable scope
@@ -327,6 +338,11 @@ Connectors are concrete clients, one per source type. The use cases in `query` r
 through small backend interfaces, one per capability:
 
 ```go
+type errorBackend interface {
+	issues(ctx, r api.TimeRange, query string, limit int) (issueList, error)
+	issue(ctx, id string) (issueFetch, error)
+	releases(ctx, r api.TimeRange) ([]api.Release, error)
+}
 type logBackend interface {
 	dialect() api.Dialect
 	search(ctx, r api.TimeRange, f policy.LogFilter, limit int) (logSearch, error)
@@ -362,10 +378,10 @@ parsing, redaction, Drain grouping, result handles, truncation and `meta`.
 
 ```go
 // sentry.Client
-ListIssues(ctx, scope authz.ErrorScope, r api.TimeRange, query, sort string, limit int) ([]Issue, error)
-GetIssue(ctx, scope authz.ErrorScope, id string) (Issue, error)
-LatestEvent(ctx, scope authz.ErrorScope, id string) (Event, error)
-Releases(ctx, scope authz.ErrorScope, limit int) ([]Release, error)
+ListIssues(ctx, scope authz.SentryErrorScope, r api.TimeRange, query, sort string, limit int) ([]Issue, error)
+GetIssue(ctx, scope authz.SentryErrorScope, id string) (Issue, error)
+LatestEvent(ctx, scope authz.SentryErrorScope, id string) (Event, error)
+Releases(ctx, scope authz.SentryErrorScope, limit int) ([]Release, error)
 
 // loki.Client
 Lines(ctx, q policy.LogQL, r api.TimeRange, limit int) ([]telemetry.LogStream, error)
@@ -388,6 +404,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 | `vercel` | `POST /v1/observability/events` (event `vercel.log`) | `policy` Vercel query, `VercelScope` |
 | `contember` | `POST /content/{project}/{stage}`: introspection, and queries without variables | `ContemberScope`, `policy.ContemberGraphQL` |
 | `grafana` | `GET /api/dashboards/uid/{uid}`, `/api/library-elements/{uid}`, `/api/datasources/uid/{uid}` | `DashboardScope`, a UID checked against Grafana's charset |
+| `betterstack` | Errors API: `GET /api/v6/applications/{application}/errors`, `…/errors/{id}`, `GET /api/v2/releases`. Telemetry API: `POST /api/v3/query` with a fixed SQL | `BetterStackErrorScope`, the agent's search text as a parameter |
 
 - `policy` values (`policy.LogQL`, `policy.PromQL`, `policy.TraceQL`, the Cloudflare query,
   the Insights query, the CloudWatch metric, the Vercel query, `policy.ContemberGraphQL`) can only be constructed by `policy`. A connector
@@ -401,11 +418,12 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   and dimensions. Cloudflare metric names are a fixed catalog. Vercel log fields are a fixed
   list, because Vercel has no endpoint for the fields seen in a range.
 - Lookups by ID are fetched unscoped and checked before anything is returned: a Sentry issue
-  must be of the scope's project, a trace must contain a span of the service (section 8).
+  must be of the scope's project, a Better Stack error of the scope's application and seen in
+  its environment, a trace must contain a span of the service (section 8).
 - One shared HTTP client per source (`upstream`) applies auth and extra headers, for Cloudflare
-  too, and only to requests to the source's own origin, so a redirect never carries them to
-  another host. Connectors do not know how a source authenticates. The AWS connector uses the
-  SDK with the configuration from `awsauth`, one per aws source, which EKS tokens share.
+  too, and only to requests to the source's own origins (the URL, and for Better Stack also the
+  Telemetry URL), so a redirect never carries them to another host. Connectors do not know
+  how a source authenticates. The AWS connector uses the SDK with the configuration from `awsauth`, one per aws source, which EKS tokens share.
 - A new backend adds a client, a `policy` scoping function and backend implementations in
   `query`. No generic plugin system.
 
@@ -448,6 +466,39 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   trace by its root transaction from a second query `is_transaction:true trace:[…]` across all
   projects (`project=-1`). Trace by ID is `trace:<id>` across all projects, at most 2000
   spans; the trace must contain a span of the scope's project in the scope's environment.
+
+### Better Stack specifics
+
+- Better Stack ingests events from Sentry SDKs but has no Sentry-compatible read API. Sonda
+  reads its own: the Errors API (`url`) and the Telemetry query API (`telemetry_url`).
+  `team_id`, when set, goes to every call that takes it (not to releases, which have none).
+- List: `GET /api/v6/applications/{application}/errors` with `state=unresolved`, `from`, `to`,
+  `environment`, `order_by=exceptions_count` and the agent's `query`. Sonda asks for page
+  numbers until the limit or a null `pagination.next`, at most 5 pages; it never follows the
+  link itself. Counts and users cover the range. An error without the binding's application,
+  or without its environment in `environments`, is dropped.
+- Lookup by ID (letters and digits): an error of another application, or never seen in the
+  binding's environment, is `not_found`, the same as a missing one.
+- Latest event: there is no events endpoint per error. Sonda sends `POST /api/v3/query` with
+  `source_id` = the application, `source_type` = `exceptions`, the fixed query
+  `SELECT dt, raw FROM {{source}} WHERE dt >= {{start_time}} AND dt < {{end_time}} ORDER BY dt DESC`,
+  from 24 hours before the error's last occurrence to 1 second after it, limit 100. `raw` is
+  the Sentry protocol event, as an object or as JSON text. Sonda skips rows it cannot read,
+  keeps events whose `environment` equals the binding's, and returns the newest whose outermost
+  exception has the error's type and either its message or a frame at its call site (an event
+  without exceptions: the message). Without a match the error comes without an event; an error
+  that occurs mostly in other environments may have its last event in this one outside the 100
+  rows.
+- Mapping: the title is `type: message`, the culprit `file in function`; there is no short ID
+  or level. The API returns counts for lists only, so `count` and `users` of a single error are
+  0. Event tags get the event's `environment`, `level` and `server_name`, as Sentry shows them,
+  unless the SDK sent a tag of that name.
+- Releases: `GET /api/v2/releases` with `application_id`, `environment[]`, and the range, which
+  Better Stack applies to `first_seen_at`. Each release must have the application and the
+  environment. Better Stack records no deploy time.
+- `--query` (`betterstack-search`) is Better Stack's case-insensitive substring match on the
+  type or message, sent as a parameter. It is not a binding field: it cannot isolate a service,
+  so services bound to the same application and environment see the same errors.
 
 ### Kubernetes specifics
 
@@ -774,7 +825,8 @@ Request flow:
    rate and concurrency limits.
 4. For native queries and signals: scope the query text (section 6).
 5. Execute through the connector with the scope.
-6. Post-check: results fetched by ID (Sentry issues, traces), Cloudflare events, Vercel logs
+6. Post-check: results fetched by ID (Sentry issues, Better Stack errors, traces), Better Stack
+   error lists, releases and events, Cloudflare events, Vercel logs
    and the log groups a Logs Insights query scanned.
 7. Write the audit record: identity, endpoint, service, environment, final upstream query,
    duration, result size, outcome. The same fields go to the server log as a `request` line.
@@ -1574,8 +1626,8 @@ Rules:
   provider credential and expose `/admin` only on a trusted network.
 - Telemetry is untrusted: marked in `meta.untrusted`. Built-in rules redact bearer and basic
   tokens, URL credentials, AWS keys, JWTs, private keys and `password=`-style fields in log
-  lines, Sentry titles, messages and tags, and span names, attributes, events and status
-  messages; `redact` in the config adds patterns. Redaction reduces risk; it is not a
+  lines, Sentry and Better Stack titles, messages, exception values and tags, and span names,
+  attributes, events and status messages; `redact` in the config adds patterns. Redaction reduces risk; it is not a
   guarantee. Stack frames and metric labels are not redacted.
 - **Application data** is often personal. The role's ACL decides which rows and fields leave
   Contember; `deny_fields` narrows further. Query results and the audited query text (with
@@ -1595,6 +1647,11 @@ Rules:
   only `POST /v1/observability/events`, a read; whether Vercel offers a read-only token scope is
   open (section 14). The token `vercel login` stores expires after hours and does not fit a
   server.
+- **Better Stack token.** Use a read-only API token: a team token, or a global one with
+  `team_id`. Sonda calls only `errors.betterstack.com` (GET) and `telemetry.betterstack.com`
+  (`POST /api/v3/query` with its fixed read query), or the `url` and `telemetry_url` configured
+  instead. The token reaches every application of the team; the binding's application and
+  environment are the only scope, enforced by Sonda's parameters and checks.
 - **Kubernetes role.** Bind Sonda's service account to a Role in each bound namespace with
   only `get` and `list` on `pods`, `events` and `apps/replicasets`; for objects also `list` on
   `apps` `deployments`, `statefulsets`, `daemonsets`, `batch` `jobs`, `cronjobs`, `autoscaling`
@@ -1723,6 +1780,10 @@ Rules:
    sends `from`/`to`; a wrong guess affects only `logs fields`, not the scope.
 5. Can a Vercel access token be limited to reads? If not, the token can also change the team's
    projects and deployments, and only Sonda's code keeps it read-only.
+6. Better Stack, not verified against a live API: does the Telemetry query take `end_time` in
+   the body for `{{end_time}}`, what form does `dt` take, and do releases need `team_id` for a
+   token that sees several teams? A wrong guess fails the latest event or the releases, not the
+   scope.
 
 Resolved: native queries use the same capability as the structured tools (section 1).
 The Workers Observability query API accepts a token with "Workers Observability Read"

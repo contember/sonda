@@ -114,6 +114,15 @@ sources:
   #   team_id: team_abc123
   #   auth: { type: bearer, token: "${VERCEL_TOKEN}" }
 
+  # Better Stack serves errors from error tracking (applications that send errors with Sentry
+  # SDKs). Sonda calls https://errors.betterstack.com (url) and
+  # https://telemetry.betterstack.com (telemetry_url). Use a read-only API token; team_id
+  # (t123) is needed when the token sees several teams.
+  # betterstack:
+  #   type: betterstack
+  #   team_id: t123
+  #   auth: { type: bearer, token: "${BETTERSTACK_TOKEN}" }
+
   # Contember serves the data capability: read-only GraphQL against the Content API.
   # Use an API key of a role that can only read.
   # shop-content:
@@ -210,6 +219,14 @@ projects:
       #         source: aws-prod
       #         log_groups: [aws-waf-logs-example]
       #         aggregate_fields: [action, terminatingRuleId, httpRequest.country, labels.*.name]
+
+      # Errors of a Better Stack application (its numeric ID) in the environment the SDK
+      # reports. Services bound to the same application see the same errors: Better Stack's
+      # search is a substring of the message, not a scope, so a binding has no query.
+      # engine-admin:
+      #   environments:
+      #     production:
+      #       errors: { source: betterstack, application: "123456", environment: production }
 
       # A Vercel project. Logs are restricted to the project ID (prj_..., not the name) and
       # one Vercel environment.
