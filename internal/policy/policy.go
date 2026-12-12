@@ -214,17 +214,31 @@ func Range(w api.Window, now time.Time, maxRange, defaultSince time.Duration) (a
 	return api.TimeRange{From: from.UTC(), To: to.UTC()}, nil
 }
 
-// ParseStep parses a step, or picks one that yields at most maxPoints points.
+// DefaultPoints is about how many points per series a step picked without one yields; a
+// finer step must be asked for.
+const DefaultPoints = 60
+
+// ParseStep parses a step, or picks one that yields at most DefaultPoints points. A step that
+// yields more than maxPoints points per series is refused rather than raised, so the agent
+// knows the resolution it gets.
 func ParseStep(raw string, r api.TimeRange, maxPoints int) (time.Duration, error) {
-	minimum := max(r.To.Sub(r.From)/time.Duration(maxPoints), time.Second)
+	span := r.To.Sub(r.From)
 	if raw == "" {
-		return roundStep(minimum), nil
+		return roundStep(max(span/time.Duration(min(DefaultPoints, maxPoints)), time.Second)), nil
 	}
-	step, err := model.ParseDuration(raw)
-	if err != nil || step <= 0 {
+	parsed, err := model.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
 		return 0, apierr.InvalidRequest("invalid step %q", raw)
 	}
-	return max(time.Duration(step), roundStep(minimum)), nil
+	step := time.Duration(parsed)
+	if step < time.Second {
+		return 0, apierr.InvalidRequest("step %s is below the minimum of 1s", raw)
+	}
+	if points := span / step; points > time.Duration(maxPoints) {
+		return 0, apierr.New(api.CodeLimitExceeded, "step %s over %s gives %d points per series, more than the limit of %d; use a step of at least %s or a shorter range",
+			raw, model.Duration(span), points, maxPoints, model.Duration(roundStep(span/time.Duration(maxPoints))))
+	}
+	return step, nil
 }
 
 func roundStep(d time.Duration) time.Duration {

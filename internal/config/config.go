@@ -429,12 +429,19 @@ type Limits struct {
 	QueryTimeout      time.Duration
 	ConcurrentQueries int
 	RequestsPerMinute int
+	// MaxMetricPoints bounds the points per series of a metric or LogQL range query: a step
+	// finer than range/MaxMetricPoints is refused.
+	MaxMetricPoints int
 	// Data limits apply to data queries. They have no per-identity overrides.
 	DataMaxRows       int
 	DataMaxDepth      int
 	DataMaxFields     int
 	DataMaxQueryBytes int
 }
+
+// MetricPointsCeiling is the highest max_metric_points: Prometheus and Loki refuse range
+// queries of more than 11,000 points per series.
+const MetricPointsCeiling = 11000
 
 var DefaultLimits = Limits{
 	MaxRange:          7 * 24 * time.Hour,
@@ -443,6 +450,7 @@ var DefaultLimits = Limits{
 	QueryTimeout:      30 * time.Second,
 	ConcurrentQueries: 4,
 	RequestsPerMinute: 60,
+	MaxMetricPoints:   60,
 	DataMaxRows:       500,
 	DataMaxDepth:      5,
 	DataMaxFields:     200,

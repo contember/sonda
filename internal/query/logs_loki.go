@@ -17,13 +17,14 @@ import (
 const maxLabelValues = 20
 
 type lokiLogs struct {
-	scope   authz.SelectorScope
-	client  *loki.Client
-	grafana *config.Grafana
+	scope     authz.SelectorScope
+	client    *loki.Client
+	grafana   *config.Grafana
+	maxPoints int
 }
 
-func newLokiLogs(scope authz.SelectorScope, client *loki.Client, grafana *config.Grafana) logBackend {
-	return &lokiLogs{scope: scope, client: client, grafana: grafana}
+func newLokiLogs(scope authz.SelectorScope, client *loki.Client, grafana *config.Grafana, maxPoints int) logBackend {
+	return &lokiLogs{scope: scope, client: client, grafana: grafana, maxPoints: maxPoints}
 }
 
 func (b *lokiLogs) dialect() api.Dialect { return api.DialectLogQL }
@@ -68,7 +69,7 @@ func (b *lokiLogs) query(ctx context.Context, r api.TimeRange, text string, limi
 	recordQuery(ctx, b.scope.Target, q.String())
 
 	if q.IsMetric() {
-		parsedStep, err := policy.ParseStep(step, r, maxPoints)
+		parsedStep, err := policy.ParseStep(step, r, b.maxPoints)
 		if err != nil {
 			return logQuery{}, err
 		}

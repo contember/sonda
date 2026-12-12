@@ -186,7 +186,7 @@ func TestCreateRotateAndDeleteIdentity(t *testing.T) {
 		t.Fatalf("create: status %d\n%s", status, body)
 	}
 	first := shownToken(t, body)
-	if status, body := env.post(t, "/admin/identities/agent/limits", url.Values{"requests_per_minute": {"30"}}); status != http.StatusSeeOther {
+	if status, body := env.post(t, "/admin/identities/agent/limits", url.Values{"requests_per_minute": {"30"}, "max_metric_points": {"1440"}}); status != http.StatusSeeOther {
 		t.Fatalf("limits: status %d\n%s", status, body)
 	}
 	identity, err := env.authz.Authenticate(ctx, first)
@@ -196,8 +196,8 @@ func TestCreateRotateAndDeleteIdentity(t *testing.T) {
 	if _, err := env.authz.LogScope(identity, "api", "production"); err != nil {
 		t.Errorf("granted scope: %v", err)
 	}
-	if identity.Limits.RequestsPerMinute != 30 {
-		t.Errorf("requests_per_minute = %d", identity.Limits.RequestsPerMinute)
+	if identity.Limits.RequestsPerMinute != 30 || identity.Limits.MaxMetricPoints != 1440 {
+		t.Errorf("requests_per_minute = %d, max_metric_points = %d", identity.Limits.RequestsPerMinute, identity.Limits.MaxMetricPoints)
 	}
 
 	status, body = env.post(t, "/admin/identities/agent/token", nil)
@@ -269,6 +269,15 @@ func TestRejectsInvalidInput(t *testing.T) {
 	status, body := env.post(t, "/admin/identities/agent/limits", url.Values{"max_range": {"soon"}})
 	if status != http.StatusUnprocessableEntity || !strings.Contains(body, "invalid duration") {
 		t.Errorf("bad limit: status %d", status)
+	}
+	for _, points := range []string{"0", "11001"} {
+		status, body = env.post(t, "/admin/identities/agent/limits", url.Values{"max_metric_points": {points}})
+		if status != http.StatusUnprocessableEntity || !strings.Contains(body, "max_metric_points: must be") {
+			t.Errorf("max_metric_points %s: status %d", points, status)
+		}
+	}
+	if identity, _ := env.store.Get(context.Background(), "agent"); identity.Limits.MaxMetricPoints != nil {
+		t.Errorf("refused override stored: %d", *identity.Limits.MaxMetricPoints)
 	}
 }
 

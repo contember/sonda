@@ -35,6 +35,8 @@ import (
 type upstreams struct {
 	mu      sync.Mutex
 	queries []string
+	// steps holds the step of every range query.
+	steps []string
 	// promError, when set, makes Prometheus reject range queries as bad_data with this message.
 	promError string
 }
@@ -57,6 +59,12 @@ func (u *upstreams) record(q string) {
 	u.queries = append(u.queries, q)
 }
 
+func (u *upstreams) recordStep(step string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.steps = append(u.steps, step)
+}
+
 func (u *upstreams) last() string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -67,6 +75,7 @@ func (u *upstreams) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
 		u.record(r.FormValue("query"))
+		u.recordStep(r.FormValue("step"))
 		if message := u.promRejection(); message != "" {
 			w.WriteHeader(http.StatusBadRequest)
 			reply, _ := json.Marshal(map[string]string{"status": "error", "errorType": "bad_data", "error": message})
@@ -81,6 +90,11 @@ func (u *upstreams) handler() http.Handler {
 	})
 	mux.HandleFunc("/loki/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
 		u.record(r.FormValue("query"))
+		if strings.HasPrefix(r.FormValue("query"), "count_over_time(") {
+			u.recordStep(r.FormValue("step"))
+			fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"app":"api"},"values":[[1700000000,"4"]]}]}}`)
+			return
+		}
 		now := time.Now().UnixNano()
 		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"api"},"values":[
 			["%d","level=error msg=\"db timeout\" password=hunter2 attempt=1"],
@@ -242,6 +256,7 @@ projects:
 	}
 	t.Cleanup(func() { st.Close() })
 	requestsPerMinute := 6
+	metricPoints := 1440
 	for _, identity := range []identities.Identity{
 		{
 			Name:        "agent",
@@ -257,6 +272,15 @@ projects:
 				{Service: "shop", Environment: "production", Capability: api.CapabilityData},
 				{Service: "shopw", Environment: "production", Capability: api.CapabilityData},
 			},
+		},
+		{
+			Name:        "fine",
+			TokenSHA256: sha256.Sum256([]byte("fine-token")),
+			Grants: []identities.Grant{
+				{Project: "api", Environment: "production", Capability: api.CapabilityLogs},
+				{Project: "api", Environment: "production", Capability: api.CapabilityMetrics},
+			},
+			Limits: identities.LimitOverrides{MaxMetricPoints: &metricPoints},
 		},
 		{
 			Name:        "prober",
@@ -375,6 +399,43 @@ func TestMetricsQueryIsScopedUpstream(t *testing.T) {
 	}
 	if len(resp.Data.Series) != 1 || *resp.Data.Series[0].Summary.Last != 3 {
 		t.Errorf("series = %+v", resp.Data.Series)
+	}
+}
+
+// A step finer than the identity's max_metric_points allows is refused before any upstream
+// call; an identity with a higher override gets it.
+func TestStepIsLimitedPerIdentity(t *testing.T) {
+	env := newTestEnv(t)
+	day := api.Window{Since: "1d"}
+	requests := []struct {
+		path string
+		body any
+	}{
+		{"/v1/services/api/metrics/query", api.MetricQueryRequest{Window: day, Query: `up`, Step: "1m"}},
+		{"/v1/services/api/logs/query", api.LogQueryRequest{Window: day, Query: `count_over_time({level="error"}[1m])`, Step: "1m"}},
+	}
+	for _, req := range requests {
+		var errResp api.ErrorResponse
+		status := env.call(t, "agent-token", "POST", req.path, req.body, &errResp)
+		want := "step 1m over 1d gives 1440 points per series, more than the limit of 60; use a step of at least 30m"
+		if status != http.StatusUnprocessableEntity || errResp.Error.Code != api.CodeLimitExceeded || !strings.Contains(errResp.Error.Message, want) {
+			t.Errorf("%s with the default limit: %d %+v", req.path, status, errResp.Error)
+		}
+	}
+	if len(env.upstream.queries) != 0 {
+		t.Errorf("refused steps reached upstream: %v", env.upstream.queries)
+	}
+
+	var metrics api.Response[api.MetricResult]
+	if status := env.call(t, "fine-token", "POST", requests[0].path, requests[0].body, &metrics); status != http.StatusOK || metrics.Data.Step != "1m0s" {
+		t.Errorf("metrics with the override: %d %+v", status, metrics.Data)
+	}
+	var logs api.Response[api.LogQueryResult]
+	if status := env.call(t, "fine-token", "POST", requests[1].path, requests[1].body, &logs); status != http.StatusOK || len(logs.Data.Series) != 1 {
+		t.Errorf("LogQL with the override: %d %+v", status, logs.Data)
+	}
+	if want := []string{"60", "60"}; !reflect.DeepEqual(env.upstream.steps, want) {
+		t.Errorf("upstream steps %v, want %v", env.upstream.steps, want)
 	}
 }
 

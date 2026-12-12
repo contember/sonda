@@ -32,7 +32,7 @@ func (s *Service) logScope(identity *authz.Identity, service, env string) (authz
 	if err != nil {
 		return authz.LogScope{}, nil, err
 	}
-	backend, err := s.logBackend(scope)
+	backend, err := s.logBackend(scope, identity.Limits.MaxMetricPoints)
 	if err != nil {
 		return authz.LogScope{}, nil, err
 	}

@@ -632,6 +632,11 @@ func parseLimits(r *http.Request) (identities.LimitOverrides, error) {
 		QueryTimeout:      parseDuration(r, "query_timeout", &errs),
 		ConcurrentQueries: parsePositive(r, "concurrent_queries", &errs),
 		RequestsPerMinute: parsePositive(r, "requests_per_minute", &errs),
+		MaxMetricPoints:   parsePositive(r, "max_metric_points", &errs),
+	}
+	if p := limits.MaxMetricPoints; p != nil && *p > config.MetricPointsCeiling {
+		errs = append(errs, fmt.Errorf("max_metric_points: must be at most %d, the most points per series Prometheus and Loki answer", config.MetricPointsCeiling))
+		limits.MaxMetricPoints = nil
 	}
 	return limits, errors.Join(errs...)
 }
@@ -746,6 +751,7 @@ func (h *Handler) limitFields(o identities.LimitOverrides) []limitField {
 		{Name: "query_timeout", Label: "Query timeout", Value: formatDuration(o.QueryTimeout), Default: model.Duration(d.QueryTimeout).String()},
 		{Name: "concurrent_queries", Label: "Concurrent queries", Value: formatInt(o.ConcurrentQueries), Default: strconv.Itoa(d.ConcurrentQueries)},
 		{Name: "requests_per_minute", Label: "Requests per minute", Value: formatInt(o.RequestsPerMinute), Default: strconv.Itoa(d.RequestsPerMinute)},
+		{Name: "max_metric_points", Label: "Max points per series", Value: formatInt(o.MaxMetricPoints), Default: strconv.Itoa(d.MaxMetricPoints)},
 	}
 }
 
@@ -820,6 +826,7 @@ func summarizeLimits(o identities.LimitOverrides) []string {
 	add("query_timeout", formatDuration(o.QueryTimeout))
 	add("concurrent_queries", formatInt(o.ConcurrentQueries))
 	add("requests_per_minute", formatInt(o.RequestsPerMinute))
+	add("max_metric_points", formatInt(o.MaxMetricPoints))
 	return summary
 }
 

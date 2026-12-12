@@ -185,14 +185,31 @@ func TestRange(t *testing.T) {
 
 func TestParseStep(t *testing.T) {
 	r := api.TimeRange{From: time.Unix(0, 0), To: time.Unix(0, 0).Add(24 * time.Hour)}
-	if step, _ := ParseStep("", r, 100); step != 15*time.Minute {
-		t.Errorf("auto step = %v", step)
+	// Without a step, about DefaultPoints points, also when the limit allows more.
+	for _, maxPoints := range []int{60, 11000} {
+		if step, err := ParseStep("", r, maxPoints); err != nil || step != 30*time.Minute {
+			t.Errorf("auto step with limit %d = %v, %v", maxPoints, step, err)
+		}
 	}
-	if step, _ := ParseStep("1m", r, 100); step != 15*time.Minute {
-		t.Errorf("too fine step not raised: %v", step)
+	// A lower limit makes the automatic step coarser.
+	if step, _ := ParseStep("", r, 10); step != 3*time.Hour {
+		t.Errorf("auto step with limit 10 = %v", step)
 	}
-	if step, _ := ParseStep("1h", r, 100); step != time.Hour {
-		t.Errorf("explicit step = %v", step)
+	if step, err := ParseStep("1h", r, 60); err != nil || step != time.Hour {
+		t.Errorf("explicit step = %v, %v", step, err)
+	}
+	// A finer step is allowed up to the limit: 1440 points.
+	if step, err := ParseStep("1m", r, 1440); err != nil || step != time.Minute {
+		t.Errorf("step at the limit = %v, %v", step, err)
+	}
+	_, err := ParseStep("1m", r, 60)
+	if !isCode(err, api.CodeLimitExceeded) || !strings.Contains(err.Error(), "step 1m over 1d gives 1440 points per series, more than the limit of 60; use a step of at least 30m or a shorter range") {
+		t.Errorf("too fine step: %v", err)
+	}
+	for _, raw := range []string{"soon", "0s", "500ms"} {
+		if _, err := ParseStep(raw, r, 11000); !isCode(err, api.CodeInvalidRequest) {
+			t.Errorf("step %q: %v", raw, err)
+		}
 	}
 }
 

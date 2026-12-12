@@ -43,8 +43,8 @@ agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Lo
 - **Compact answers.** Log search returns an exact count (an estimate for Cloudflare, capped at
   10,000 for Vercel) and a sample grouped into patterns; metrics return summaries; a trace is a
   span tree. Large results stay on the server behind result handles.
-- **Audited and limited.** Every request is logged; time range, lines, response size,
-  timeouts, rate and concurrency are limited per identity.
+- **Audited and limited.** Every request is logged; time range, lines, points per series,
+  response size, timeouts, rate and concurrency are limited per identity.
 
 Sonda does not reason about incidents. The agent does; Sonda supplies the evidence.
 
@@ -385,7 +385,9 @@ So are `dashboards` grants, in `identity_dashboard_grants` and not with `handsha
 know. An older Sonda also does not delete these grants when it saves the identity, so a wildcard
 grant comes back after the upgrade even if the identity was narrowed in between. To revoke one
 while an older Sonda runs (including old replicas during a rolling deploy), delete the identity:
-its grants of every kind go with it.
+its grants of every kind go with it. The `max_metric_points` override has its own table too,
+`identity_limit_overrides`: an older Sonda applies the server default instead and leaves the row
+in place, and deleting the identity deletes it.
 
 ## Admin UI
 
@@ -462,7 +464,7 @@ admin:
   capabilities. `*` stays its own rule, never a list of today's projects. `data` is granted per
   service environment, `handshake` and `dashboards` (with a `grafana` source) each on its own;
   the effective access per service environment is
-  behind a disclosure. Override limits, rotate or revoke the token. Changes apply to the next
+  behind a disclosure. Override limits (`max_metric_points` included), rotate or revoke the token. Changes apply to the next
   request; no restart. A token is shown once; Sonda stores only its SHA-256.
 - **Services**: a read-only view of the configuration: projects, their services and
   environments, what each capability reads, and the sources. It shows no credentials.

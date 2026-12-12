@@ -262,6 +262,7 @@ limits:
   query_timeout: 30s
   concurrent_queries: 4
   requests_per_minute: 60
+  max_metric_points: 60       # points per series a metric or LogQL step may give; at most 11000
   # Data queries; these have no per-identity overrides.
   data_max_rows: 500          # row budget: list limits, nested lists multiplied
   data_max_depth: 5           # nested entity levels, relations in filters included

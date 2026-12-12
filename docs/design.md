@@ -49,6 +49,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Internal storage | SQLite (`modernc.org/sqlite`, pure Go) by default; Postgres (`pgx`) when `server.database` is a `postgres://` URL | SQLite only | SQLite needs no extra service. Postgres suits deployments without a persistent volume. Both hold identities, the audit log and result handles in the same tables and run the same queries; only the schema types and the unique-violation check differ. Metadata caches live in memory. |
 | Loki/Prometheus/Tempo access | Direct connection to the native HTTP API | Through Grafana (`/api/ds/query` or the datasource proxy) | No dependency on Grafana, full API (e.g. `detected_fields`), clearer upstream errors. The Grafana datasource proxy still works as a plain `url` when Grafana is the only reachable endpoint. |
 | Range limit | Reject ranges over `max_range` with `limit_exceeded` | Silently shorten the range | A shortened range would make counts look complete when they are not. |
+| Points per series | `max_metric_points` (default 60, at most 11,000) bounds the step of metric and LogQL range queries per identity; a finer step is refused with `limit_exceeded` naming the finest step allowed. Without a step, Sonda still picks about 60 points | A fixed 60 points with the step raised silently | A fixed bound made a day at 1-minute steps impossible, and a raised step hid the resolution the agent asked for. Prometheus and Loki refuse more than 11,000 points per series. A default that followed the limit would fill responses with points nobody asked for. |
+| New limit overrides | A table `identity_limit_overrides` (one row per identity, one column per override, `ON DELETE CASCADE`) | A column on `identities`; a key-value table of overrides | The store has no migrations, so a column would not exist in an existing database. A key-value table would also fit later limits, but no second limit needs it yet. An older Sonda ignores the table. |
 | Native query capability | Same capability as the structured tools (`logs`, `metrics`, `traces`) | Separate `logs:native` / `metrics:native` | Native queries are scoped the same way; cost is bounded by limits. |
 | Kubernetes access | Plain HTTP against the API server: pods and ReplicaSets by namespace and label selector, events of the namespace filtered by object | `client-go`; Kubernetes events through Loki | Three list calls need no client library. Events are not in the log pipelines we run, and the API keeps them for about an hour. |
 | Kubernetes scope | A namespace and exact labels (`key: value`) | A free label selector | Exact labels are both the upstream selector and an exact post-check, and cannot express "everything except". |
@@ -166,9 +168,12 @@ Identity ──< Grant (projects × environments × capabilities)
   never widens another position. It never covers `data`, `handshake` or `dashboards`, and a `data` grant
   takes no wildcard. `*` is reserved as a project and environment name.
 - **Limits**: server defaults from the config plus per-identity overrides from the store. The
-  data limits (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`)
-  have no overrides yet: an override is a column in the identity store, and the store has no
-  migrations.
+  overrides of the first limits are columns of `identities`; `max_metric_points`, added later,
+  is in `identity_limit_overrides`, because the store has no migrations. An older Sonda ignores
+  that table: it applies the server default, keeps the row when it saves the identity, and
+  deleting the identity deletes the row (foreign key cascade). The data limits
+  (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`) have no
+  overrides yet.
 
 ### Example configuration
 
@@ -250,6 +255,7 @@ limits:
   query_timeout: 30s
   concurrent_queries: 4
   requests_per_minute: 60
+  max_metric_points: 60
 ```
 
 Config validation at startup fails on: unknown fields, unknown source references, a project
@@ -266,8 +272,9 @@ or longer than 10 dimension map, or without dimensions on a namespace AWS publis
 signals whose form does not match the metrics backend, data bindings without a valid project
 slug or with `deny_fields` not in `Entity.field` or `*.field` form, a Contember source without
 a bearer key, a Better Stack source without a bearer token or with a `team_id` not like `t123`,
-Better Stack errors bindings without a numeric `application` or with `project` or `query`, and
-an admin token shorter than 32 characters. Credentials written into the file
+Better Stack errors bindings without a numeric `application` or with `project` or `query`, a
+`max_metric_points` that is not positive or above 11,000, and an admin token shorter than 32
+characters. Credentials written into the file
 instead of referenced (tokens, passwords, the admin token, credential headers, URL passwords, a
 password in `server.database`) only warn: `check` prints the warnings and `serve` logs them.
 The full example is `sonda.example.yaml`.
@@ -828,8 +835,9 @@ Request flow:
    needed: timing can reveal at most the hash, not the token.
 2. Authorize: `(identity, project of the service, environment, capability)` against the grants
    → `Scope`.
-3. Limit: reject ranges over `max_range`, cap lines at `max_log_lines`, apply `query_timeout`,
-   rate and concurrency limits.
+3. Limit: reject ranges over `max_range` and steps that give more than `max_metric_points`
+   points per series, cap lines at `max_log_lines`, apply `query_timeout`, rate and concurrency
+   limits.
 4. For native queries and signals: scope the query text (section 6).
 5. Execute through the connector with the scope.
 6. Post-check: results fetched by ID (Sentry issues, Better Stack errors, traces), Better Stack
@@ -1275,7 +1283,10 @@ Every response uses one envelope:
   instructions.
 - Log lines are cut to 1000 characters. Line lists stop at 3/4 of `max_response_bytes`; the
   rest stays behind a result handle and the response is marked `truncated`. Series are capped at
-  30 and about 60 points each. A response still above `max_response_bytes` fails with
+  30. Without a step, a metric or LogQL range query gets about 60 points per series; a step
+  that gives more than the identity's `max_metric_points` (default 60, at most 11,000) is
+  refused with `limit_exceeded` and the finest step allowed. Steps are at least 1 s. Load
+  balancer access logs have their own bound of 360 points (minutes over 6 hours). A response still above `max_response_bytes` fails with
   `limit_exceeded`.
 
 ### Log search
@@ -1533,8 +1544,9 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
 - **My access**: what a signed-in person's identity may query: its grants and the service
   environments they open today. The only page for a person who is not an administrator.
 
-- **Identities**: list, create, edit grants and limit overrides, rotate the token, delete; with
-  `admin.oauth`, link a person's subject to the identity and mark them an administrator.
+- **Identities**: list, create, edit grants and limit overrides (`max_metric_points` at most
+  11,000), rotate the token, delete; with `admin.oauth`, link a person's subject to the
+  identity and mark them an administrator.
   Grants are a matrix of project environments × capabilities, with the services each row
   covers; a cell no service of the project configures cannot be selected. Wildcard rows
   (`project / *`, `* / environment`, `* / *`) and a `*` capability column can always be
@@ -1626,8 +1638,8 @@ Rules:
   Viewer roles. The Contember connector sends POST requests, but only introspection and
   queries checked by `gqlguard`, with a key that Sonda verified cannot write.
 - Provider credentials never appear in responses, errors or audit records.
-- Limits: time range, lines, response bytes, timeout, concurrency, rate, scanned bytes for
-  Logs Insights, and rows, depth, fields and query size for data.
+- Limits: time range, lines, points per series, response bytes, timeout, concurrency, rate,
+  scanned bytes for Logs Insights, and rows, depth, fields and query size for data.
 - Audit log in the database records every request, including denied ones and admin actions.
 - The admin UI can create tokens for any configured service. Protect the admin token like a
   provider credential and expose `/admin` only on a trusted network.

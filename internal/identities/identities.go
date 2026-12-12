@@ -119,6 +119,7 @@ type LimitOverrides struct {
 	QueryTimeout      *time.Duration
 	ConcurrentQueries *int
 	RequestsPerMinute *int
+	MaxMetricPoints   *int
 }
 
 func (o LimitOverrides) Apply(base config.Limits) config.Limits {
@@ -129,6 +130,7 @@ func (o LimitOverrides) Apply(base config.Limits) config.Limits {
 	override(&limits.QueryTimeout, o.QueryTimeout)
 	override(&limits.ConcurrentQueries, o.ConcurrentQueries)
 	override(&limits.RequestsPerMinute, o.RequestsPerMinute)
+	override(&limits.MaxMetricPoints, o.MaxMetricPoints)
 	return limits
 }
 

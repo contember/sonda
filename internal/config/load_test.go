@@ -76,11 +76,37 @@ func TestParseValid(t *testing.T) {
 	if cfg.Limits.MaxRange != 3*24*time.Hour || cfg.Limits.MaxLogLines != 100 {
 		t.Errorf("limits not applied: %+v", cfg.Limits)
 	}
-	if cfg.Limits.RequestsPerMinute != DefaultLimits.RequestsPerMinute {
-		t.Errorf("default limit not inherited: %d", cfg.Limits.RequestsPerMinute)
+	if cfg.Limits.RequestsPerMinute != DefaultLimits.RequestsPerMinute || cfg.Limits.MaxMetricPoints != 60 {
+		t.Errorf("default limits not inherited: %+v", cfg.Limits)
 	}
 	if got := len(cfg.Services["api"].Environments["production"].Logs.Selector.Matchers); got != 1 {
 		t.Errorf("log matchers = %d", got)
+	}
+}
+
+func TestParseMaxMetricPoints(t *testing.T) {
+	tests := []struct {
+		value string
+		want  string
+	}{
+		{"11000", ""},
+		{"0", "limits.max_metric_points must be positive"},
+		{"11001", "limits.max_metric_points must be at most 11000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			input := strings.Replace(validConfig, "max_log_lines: 100", "max_log_lines: 100\n  max_metric_points: "+tt.value, 1)
+			cfg, err := Parse([]byte(input), env(validEnv()))
+			if tt.want == "" {
+				if err != nil || cfg.Limits.MaxMetricPoints != 11000 {
+					t.Fatalf("limits = %+v, error = %v", cfg, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want containing %q", err, tt.want)
+			}
+		})
 	}
 }
 

@@ -194,6 +194,7 @@ type rawLimits struct {
 	QueryTimeout      string `yaml:"query_timeout"`
 	ConcurrentQueries *int   `yaml:"concurrent_queries"`
 	RequestsPerMinute *int   `yaml:"requests_per_minute"`
+	MaxMetricPoints   *int   `yaml:"max_metric_points"`
 	DataMaxRows       *int   `yaml:"data_max_rows"`
 	DataMaxDepth      *int   `yaml:"data_max_depth"`
 	DataMaxFields     *int   `yaml:"data_max_fields"`
@@ -1530,6 +1531,10 @@ func (v *validator) limits(path string, raw rawLimits, base Limits) Limits {
 	v.positive(path+".max_response_bytes", raw.MaxResponseBytes, &limits.MaxResponseBytes)
 	v.positive(path+".concurrent_queries", raw.ConcurrentQueries, &limits.ConcurrentQueries)
 	v.positive(path+".requests_per_minute", raw.RequestsPerMinute, &limits.RequestsPerMinute)
+	v.positive(path+".max_metric_points", raw.MaxMetricPoints, &limits.MaxMetricPoints)
+	if limits.MaxMetricPoints > MetricPointsCeiling {
+		v.fail("%s.max_metric_points must be at most %d, the most points per series Prometheus and Loki answer", path, MetricPointsCeiling)
+	}
 	v.positive(path+".data_max_rows", raw.DataMaxRows, &limits.DataMaxRows)
 	v.positive(path+".data_max_depth", raw.DataMaxDepth, &limits.DataMaxDepth)
 	v.positive(path+".data_max_fields", raw.DataMaxFields, &limits.DataMaxFields)
