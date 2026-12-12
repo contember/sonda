@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS identity_dashboard_grants (
 	PRIMARY KEY (identity, capability)
 );
 
+-- Limit overrides added after the identities table: the store has no migrations, so a new
+-- override gets a table instead of a column. An older Sonda ignores it, and deleting the
+-- identity deletes its row.
+CREATE TABLE IF NOT EXISTS identity_limit_overrides (
+	identity          TEXT PRIMARY KEY REFERENCES identities (name) ON DELETE CASCADE,
+	max_metric_points BIGINT
+);
+
 -- People who sign in to the admin UI through admin.oauth, each as one identity. A person is
 -- matched by the issuer and the subject of their access token, never by a name or an address.
 CREATE TABLE IF NOT EXISTS identity_people (

@@ -36,7 +36,7 @@ type Connectors struct {
 	Tempo      map[string]*tempo.Client
 	Kubernetes map[string]*kubernetes.Client
 	Vercel     map[string]*vercel.Client
-	// Alerting holds a client for every Prometheus and Grafana source.
+	// Alerting holds a ruler client for every Prometheus, Grafana and Loki source.
 	Alerting    map[string]*alerting.Client
 	Contember   map[string]*contember.Client
 	BetterStack map[string]*betterstack.Client
@@ -109,6 +109,7 @@ func (c Connectors) add(name string, src *config.Source, client *http.Client) er
 		c.Alerting[name] = alerting.New(src, client)
 	case config.SourceLoki:
 		c.Loki[name] = loki.New(src, client)
+		c.Alerting[name] = alerting.New(src, client)
 	case config.SourceSentry:
 		c.Sentry[name] = sentry.New(src, client)
 	case config.SourceCloudflare:

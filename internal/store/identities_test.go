@@ -17,6 +17,31 @@ func TestIdentityLifecycle(t *testing.T) {
 	forEachDatabase(t, testIdentityLifecycle)
 }
 
+// A stored override <= 0, which the admin UI never writes, reads as no override, so the
+// server default applies instead of a limit of zero (a step check would divide by it).
+func TestNonPositiveOverridesAreAbsent(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		agent := identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{{Capability: api.CapabilityHandshake}}, CreatedAt: time.Now()}
+		if err := st.Create(ctx, agent); err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []int{0, -5} {
+			if _, err := st.db.ExecContext(ctx, `UPDATE identities SET max_range_ms = $1, max_log_lines = $1, max_response_bytes = $1,
+				query_timeout_ms = $1, concurrent_queries = $1, requests_per_minute = $1 WHERE name = 'agent'`, value); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.db.ExecContext(ctx, `UPDATE identity_limit_overrides SET max_metric_points = $1 WHERE identity = 'agent'`, value); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.Get(ctx, "agent")
+			if err != nil || got.Limits != (identities.LimitOverrides{}) {
+				t.Errorf("stored %d: limits %+v, %v", value, got.Limits, err)
+			}
+		}
+	})
+}
+
 func TestRefusesGrantsOfTheWrongKind(t *testing.T) {
 	forEachDatabase(t, func(t *testing.T, st *Store) {
 		for _, g := range []identities.Grant{
@@ -109,6 +134,7 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	ctx := context.Background()
 	maxRange := 48 * time.Hour
 	lines := 100
+	points := 1440
 	created := identities.Identity{
 		Name:        "agent",
 		TokenSHA256: sha256.Sum256([]byte("one")),
@@ -117,7 +143,7 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 			{Project: "api", Environment: "production", Capability: api.CapabilityErrors},
 			{Service: "api-db", Environment: "production", Capability: api.CapabilityData},
 		},
-		Limits:    identities.LimitOverrides{MaxRange: &maxRange, MaxLogLines: &lines},
+		Limits:    identities.LimitOverrides{MaxRange: &maxRange, MaxLogLines: &lines, MaxMetricPoints: &points},
 		CreatedAt: time.UnixMilli(1_700_000_000_000),
 	}
 	if err := st.Create(ctx, created); err != nil {
@@ -178,6 +204,24 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	if updated, _ = st.Get(ctx, "agent"); !reflect.DeepEqual(updated.Grants, newGrants) || updated.Limits != (identities.LimitOverrides{}) {
 		t.Errorf("after setting limits: grants %+v, limits %+v", updated.Grants, updated.Limits)
 	}
+	// max_metric_points lives in its own table, which an older Sonda does not read; an
+	// identity without a row there has no override.
+	finer := 11000
+	if err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := st.List(ctx); len(list) != 1 || list[0].Limits.MaxMetricPoints == nil || *list[0].Limits.MaxMetricPoints != finer || list[0].Limits.MaxRange != nil {
+		t.Errorf("listed limits: %+v", list)
+	}
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM identity_limit_overrides WHERE identity = 'agent'`); err != nil {
+		t.Fatal(err)
+	}
+	if updated, err = st.Get(ctx, "agent"); err != nil || updated.Limits != (identities.LimitOverrides{}) {
+		t.Errorf("without an overrides row: %+v, %v", updated.Limits, err)
+	}
+	if err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil {
+		t.Fatal(err)
+	}
 	// The last grant stays: the change is refused as a whole.
 	if err := st.ChangeGrants(ctx, "agent", newGrants, nil); !errors.Is(err, identities.ErrNoGrants) {
 		t.Errorf("removing every grant: %v", err)
@@ -227,13 +271,20 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	if err := st.Delete(ctx, "agent"); !errors.Is(err, identities.ErrNotFound) {
 		t.Errorf("second delete: %v", err)
 	}
+	var overrides int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_limit_overrides WHERE identity = 'agent'`).Scan(&overrides); err != nil {
+		t.Fatal(err)
+	}
+	if overrides != 0 {
+		t.Errorf("limit overrides survived delete: %d rows", overrides)
+	}
 	// Grants of a deleted identity must not reappear for a new identity of the same name.
 	recreated := identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("three")), CreatedAt: time.Now()}
 	if err := st.Create(ctx, recreated); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := st.Get(ctx, "agent"); len(got.Grants) != 0 {
-		t.Errorf("grants survived delete: %+v", got.Grants)
+	if got, _ := st.Get(ctx, "agent"); len(got.Grants) != 0 || got.Limits != (identities.LimitOverrides{}) {
+		t.Errorf("grants or limits survived delete: %+v, %+v", got.Grants, got.Limits)
 	}
 	for _, err := range []error{
 		st.ChangeGrants(ctx, "nope", nil, []identities.Grant{{Capability: api.CapabilityHandshake}}),

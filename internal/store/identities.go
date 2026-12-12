@@ -17,12 +17,17 @@ var _ identities.Store = (*Store)(nil)
 const identityColumns = `name, token_sha256, created_at, max_range_ms, max_log_lines, max_response_bytes,
 	query_timeout_ms, concurrent_queries, requests_per_minute`
 
+// selectIdentities reads an identity with the overrides of identity_limit_overrides; an
+// identity an older Sonda created has no row there.
+const selectIdentities = `SELECT ` + identityColumns + `, max_metric_points FROM identities
+	LEFT JOIN identity_limit_overrides ON identity_limit_overrides.identity = identities.name`
+
 func (s *Store) FindByTokenHash(ctx context.Context, hash [sha256.Size]byte) (identities.Identity, error) {
-	return s.getIdentity(ctx, `SELECT `+identityColumns+` FROM identities WHERE token_sha256 = $1`, hash[:])
+	return s.getIdentity(ctx, selectIdentities+` WHERE token_sha256 = $1`, hash[:])
 }
 
 func (s *Store) Get(ctx context.Context, name string) (identities.Identity, error) {
-	return s.getIdentity(ctx, `SELECT `+identityColumns+` FROM identities WHERE name = $1`, name)
+	return s.getIdentity(ctx, selectIdentities+` WHERE name = $1`, name)
 }
 
 func (s *Store) getIdentity(ctx context.Context, query string, arg any) (identities.Identity, error) {
@@ -40,7 +45,7 @@ func (s *Store) getIdentity(ctx context.Context, query string, arg any) (identit
 
 // List returns all identities sorted by name.
 func (s *Store) List(ctx context.Context) ([]identities.Identity, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+identityColumns+` FROM identities ORDER BY name`)
+	rows, err := s.db.QueryContext(ctx, selectIdentities+` ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +82,9 @@ func (s *Store) Create(ctx context.Context, identity identities.Identity) error 
 			return identities.ErrExists
 		}
 		if err != nil {
+			return err
+		}
+		if err := setLimitOverrides(ctx, tx, identity.Name, o); err != nil {
 			return err
 		}
 		return insertGrants(ctx, tx, identity.Name, identity.Grants)
@@ -119,13 +127,28 @@ func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []ide
 
 // SetLimits replaces the limit overrides and keeps the grants.
 func (s *Store) SetLimits(ctx context.Context, name string, limits identities.LimitOverrides) error {
-	result, err := s.db.ExecContext(ctx,
-		`UPDATE identities SET max_range_ms = $1, max_log_lines = $2, max_response_bytes = $3,
-			query_timeout_ms = $4, concurrent_queries = $5, requests_per_minute = $6
-		 WHERE name = $7`,
-		millis(limits.MaxRange), limits.MaxLogLines, limits.MaxResponseBytes,
-		millis(limits.QueryTimeout), limits.ConcurrentQueries, limits.RequestsPerMinute, name)
-	return requireOneRow(result, err)
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx,
+			`UPDATE identities SET max_range_ms = $1, max_log_lines = $2, max_response_bytes = $3,
+				query_timeout_ms = $4, concurrent_queries = $5, requests_per_minute = $6
+			 WHERE name = $7`,
+			millis(limits.MaxRange), limits.MaxLogLines, limits.MaxResponseBytes,
+			millis(limits.QueryTimeout), limits.ConcurrentQueries, limits.RequestsPerMinute, name)
+		if err := requireOneRow(result, err); err != nil {
+			return err
+		}
+		return setLimitOverrides(ctx, tx, name, limits)
+	})
+}
+
+// setLimitOverrides writes the overrides that live in identity_limit_overrides; NULL is no
+// override.
+func setLimitOverrides(ctx context.Context, tx *sql.Tx, name string, limits identities.LimitOverrides) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO identity_limit_overrides (identity, max_metric_points) VALUES ($1, $2)
+		 ON CONFLICT (identity) DO UPDATE SET max_metric_points = excluded.max_metric_points`,
+		name, limits.MaxMetricPoints)
+	return err
 }
 
 func (s *Store) SetTokenHash(ctx context.Context, name string, hash [sha256.Size]byte) error {
@@ -136,7 +159,7 @@ func (s *Store) SetTokenHash(ctx context.Context, name string, hash [sha256.Size
 	return requireOneRow(result, err)
 }
 
-// Delete removes the identity and, through the foreign key, its grants.
+// Delete removes the identity and, through the foreign keys, its grants and limit overrides.
 func (s *Store) Delete(ctx context.Context, name string) error {
 	result, err := s.db.ExecContext(ctx, `DELETE FROM identities WHERE name = $1`, name)
 	return requireOneRow(result, err)
@@ -272,9 +295,9 @@ func scanIdentity(row rowScanner) (identities.Identity, error) {
 	var hash []byte
 	var createdAt int64
 	var maxRange, queryTimeout sql.NullInt64
-	var maxLogLines, maxResponseBytes, concurrentQueries, requestsPerMinute sql.Null[int]
+	var maxLogLines, maxResponseBytes, concurrentQueries, requestsPerMinute, maxMetricPoints sql.Null[int]
 	err := row.Scan(&identity.Name, &hash, &createdAt, &maxRange, &maxLogLines, &maxResponseBytes,
-		&queryTimeout, &concurrentQueries, &requestsPerMinute)
+		&queryTimeout, &concurrentQueries, &requestsPerMinute, &maxMetricPoints)
 	if err != nil {
 		return identities.Identity{}, err
 	}
@@ -285,11 +308,12 @@ func scanIdentity(row rowScanner) (identities.Identity, error) {
 	identity.CreatedAt = time.UnixMilli(createdAt)
 	identity.Limits = identities.LimitOverrides{
 		MaxRange:          duration(maxRange),
-		MaxLogLines:       nullable(maxLogLines),
-		MaxResponseBytes:  nullable(maxResponseBytes),
+		MaxLogLines:       positive(maxLogLines),
+		MaxResponseBytes:  positive(maxResponseBytes),
 		QueryTimeout:      duration(queryTimeout),
-		ConcurrentQueries: nullable(concurrentQueries),
-		RequestsPerMinute: nullable(requestsPerMinute),
+		ConcurrentQueries: positive(concurrentQueries),
+		RequestsPerMinute: positive(requestsPerMinute),
+		MaxMetricPoints:   positive(maxMetricPoints),
 	}
 	return identity, nil
 }
@@ -302,16 +326,18 @@ func millis(d *time.Duration) *int64 {
 	return &ms
 }
 
+// duration and positive read an override; a value <= 0, which the admin UI never writes, is
+// no override, so the server default applies instead of a limit of zero.
 func duration(ms sql.NullInt64) *time.Duration {
-	if !ms.Valid {
+	if !ms.Valid || ms.Int64 <= 0 {
 		return nil
 	}
 	d := time.Duration(ms.Int64) * time.Millisecond
 	return &d
 }
 
-func nullable[T any](v sql.Null[T]) *T {
-	if !v.Valid {
+func positive(v sql.Null[int]) *int {
+	if !v.Valid || v.V <= 0 {
 		return nil
 	}
 	return &v.V

@@ -62,7 +62,7 @@ func (a *app) metricsQueryCmd() *cobra.Command {
 		},
 	}
 	window.register(cmd, "1h")
-	cmd.Flags().StringVar(&step, "step", "", "resolution, e.g. 1m (default: about 60 points)")
+	cmd.Flags().StringVar(&step, "step", "", "resolution, e.g. 1m (default: about 60 points; finer steps up to the identity's points limit)")
 	cmd.Flags().BoolVar(&noPoints, "no-points", false, "return only summaries")
 	return cmd
 }
@@ -88,7 +88,7 @@ func (a *app) signalCmd() *cobra.Command {
 		},
 	}
 	window.register(cmd, "1h")
-	cmd.Flags().StringVar(&step, "step", "", "resolution, e.g. 1m (default: about 60 points)")
+	cmd.Flags().StringVar(&step, "step", "", "resolution, e.g. 1m (default: about 60 points; finer steps up to the identity's points limit)")
 	cmd.Flags().BoolVar(&noPoints, "no-points", false, "return only summaries")
 	return cmd
 }

@@ -171,6 +171,7 @@ type rawBinding struct {
 	Service         string                     `yaml:"service"`
 	Project         string                     `yaml:"project"`
 	Environment     string                     `yaml:"environment"`
+	LokiSource      string                     `yaml:"loki_source"`
 
 	DurableObjectNamespaces map[string]string `yaml:"durable_object_namespaces"`
 	D1Databases             map[string]string `yaml:"d1_databases"`
@@ -194,6 +195,7 @@ type rawLimits struct {
 	QueryTimeout      string `yaml:"query_timeout"`
 	ConcurrentQueries *int   `yaml:"concurrent_queries"`
 	RequestsPerMinute *int   `yaml:"requests_per_minute"`
+	MaxMetricPoints   *int   `yaml:"max_metric_points"`
 	DataMaxRows       *int   `yaml:"data_max_rows"`
 	DataMaxDepth      *int   `yaml:"data_max_depth"`
 	DataMaxFields     *int   `yaml:"data_max_fields"`
@@ -987,13 +989,19 @@ func (v *validator) metricDimensions(path, namespace string, raw map[string]dime
 }
 
 // alertBinding takes a Prometheus selector; alerts carry the labels of the series their rule
-// evaluated, plus the rule's own labels.
+// evaluated, plus the rule's own labels. loki_source adds the ruler of a loki source.
 func (v *validator) alertBinding(path string, raw rawBinding, sources map[string]*Source) *AlertBinding {
-	src := v.sourceRef(path+".source", raw.Source, sources, SourcePrometheus, SourceGrafana)
-	if src != nil {
-		v.bindingFields(path, raw, src, "selector")
+	binding := &AlertBinding{
+		Source:   v.sourceRef(path+".source", raw.Source, sources, SourcePrometheus, SourceGrafana),
+		Selector: v.selector(path, raw.Selector, parseMetricSelector),
 	}
-	return &AlertBinding{Source: src, Selector: v.selector(path, raw.Selector, parseMetricSelector)}
+	if binding.Source != nil {
+		v.bindingFields(path, raw, binding.Source, "selector", "loki_source")
+	}
+	if raw.LokiSource != "" {
+		binding.LokiRuler = v.sourceRef(path+".loki_source", raw.LokiSource, sources, SourceLoki)
+	}
+	return binding
 }
 
 func (v *validator) traceBinding(path string, raw rawBinding, sources map[string]*Source) *TraceBinding {
@@ -1241,6 +1249,7 @@ func (v *validator) bindingFields(path string, raw rawBinding, src *Source, allo
 		{"service", raw.Service != ""},
 		{"project", raw.Project != ""},
 		{"environment", raw.Environment != ""},
+		{"loki_source", raw.LokiSource != ""},
 		{"durable_object_namespaces", raw.DurableObjectNamespaces != nil},
 		{"d1_databases", raw.D1Databases != nil},
 		{"queues", raw.Queues != nil},
@@ -1530,6 +1539,10 @@ func (v *validator) limits(path string, raw rawLimits, base Limits) Limits {
 	v.positive(path+".max_response_bytes", raw.MaxResponseBytes, &limits.MaxResponseBytes)
 	v.positive(path+".concurrent_queries", raw.ConcurrentQueries, &limits.ConcurrentQueries)
 	v.positive(path+".requests_per_minute", raw.RequestsPerMinute, &limits.RequestsPerMinute)
+	v.positive(path+".max_metric_points", raw.MaxMetricPoints, &limits.MaxMetricPoints)
+	if limits.MaxMetricPoints > MetricPointsCeiling {
+		v.fail("%s.max_metric_points must be at most %d, the most points per series Prometheus and Loki answer", path, MetricPointsCeiling)
+	}
 	v.positive(path+".data_max_rows", raw.DataMaxRows, &limits.DataMaxRows)
 	v.positive(path+".data_max_depth", raw.DataMaxDepth, &limits.DataMaxDepth)
 	v.positive(path+".data_max_fields", raw.DataMaxFields, &limits.DataMaxFields)

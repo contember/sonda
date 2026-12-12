@@ -17,7 +17,6 @@ import (
 const (
 	defaultSince   = time.Hour
 	maxSeries      = 30
-	maxPoints      = 60
 	maxMetricNames = 500
 )
 
@@ -98,7 +97,7 @@ func (s *Service) queryMetrics(ctx context.Context, identity *authz.Identity, sc
 	if err != nil {
 		return api.Response[api.MetricResult]{}, err
 	}
-	step, err := policy.ParseStep(req.Step, r, maxPoints)
+	step, err := policy.ParseStep(req.Step, r, identity.Limits.MaxMetricPoints)
 	if err != nil {
 		return api.Response[api.MetricResult]{}, err
 	}

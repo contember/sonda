@@ -49,6 +49,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Internal storage | SQLite (`modernc.org/sqlite`, pure Go) by default; Postgres (`pgx`) when `server.database` is a `postgres://` URL | SQLite only | SQLite needs no extra service. Postgres suits deployments without a persistent volume. Both hold identities, the audit log and result handles in the same tables and run the same queries; only the schema types and the unique-violation check differ. Metadata caches live in memory. |
 | Loki/Prometheus/Tempo access | Direct connection to the native HTTP API | Through Grafana (`/api/ds/query` or the datasource proxy) | No dependency on Grafana, full API (e.g. `detected_fields`), clearer upstream errors. The Grafana datasource proxy still works as a plain `url` when Grafana is the only reachable endpoint. |
 | Range limit | Reject ranges over `max_range` with `limit_exceeded` | Silently shorten the range | A shortened range would make counts look complete when they are not. |
+| Points per series | `max_metric_points` (default 60, at most 11,000) bounds the step of metric and LogQL range queries per identity; a finer step is refused with `limit_exceeded` naming the finest step allowed. Without a step, Sonda still picks about 60 points | A fixed 60 points with the step raised silently | A fixed bound made a day at 1-minute steps impossible, and a raised step hid the resolution the agent asked for. Prometheus and Loki refuse more than 11,000 points per series. A default that followed the limit would fill responses with points nobody asked for. |
+| New limit overrides | A table `identity_limit_overrides` (one row per identity, one column per override, `ON DELETE CASCADE`) | A column on `identities`; a key-value table of overrides | The store has no migrations, so a column would not exist in an existing database. A key-value table would also fit later limits, but no second limit needs it yet. An older Sonda ignores the table. |
 | Native query capability | Same capability as the structured tools (`logs`, `metrics`, `traces`) | Separate `logs:native` / `metrics:native` | Native queries are scoped the same way; cost is bounded by limits. |
 | Kubernetes access | Plain HTTP against the API server: pods and ReplicaSets by namespace and label selector, events of the namespace filtered by object | `client-go`; Kubernetes events through Loki | Three list calls need no client library. Events are not in the log pipelines we run, and the API keeps them for about an hour. |
 | Kubernetes scope | A namespace and exact labels (`key: value`) | A free label selector | Exact labels are both the upstream selector and an exact post-check, and cannot express "everything except". |
@@ -62,6 +64,10 @@ authorization, and returns compact, evidence-carrying responses.
 | Alerts source | The Prometheus-compatible alerts API of Prometheus/Mimir (`/api/v1/alerts`) or of Grafana-managed alerting (a `grafana` source) | Alertmanager; Grafana's own alerting API | One response shape for both. Alertmanager holds only firing alerts, after grouping and silencing. |
 | Alerts scope | A Prometheus `selector` over the alert labels, applied by Sonda | Upstream filtering | The alerts API has no label filter; it returns every alert the token can read, and Sonda drops those that do not match. |
 | Alerts capability | A new capability `alerts` | Serve alerts under `metrics` | Alerts may come from another source than metrics (Grafana), and a grant should name it. |
+| Alerting and recording rules | `GET …/rules` under `alerts`, from the same rulers' Prometheus-compatible rules API (`/api/v1/rules`), with the same binding and selector | A capability of its own; under `metrics`; rules unscoped | The rules are the definitions behind the alerts a grant already shows; a second grant would not protect anything more. Every ruler returns the rules of all services, so the selector scopes them as it scopes alerts. |
+| Rule scope | A rule belongs to the service when its own labels match the selector (a missing label as the empty value), or, for an alerting rule, when one of its active alert instances matches. State and active count cover only those instances | Rule labels only; the ruler's state of the whole rule | Rules usually carry only static labels (`severity`), so the series labels of their instances often decide. A rule shared by services (`up == 0`) would otherwise show as firing for a service whose instances are fine. |
+| Loki ruler | Optional `loki_source` on the alerts binding: the alerts and rules of that Loki ruler are read too, with the same selector, and merged after the alerts source's | A second alerts binding per environment; a loki source as the alerts `source` | A service often has metric alerts in Prometheus or Grafana and log alerts in Loki; one binding per capability keeps one selector and one grant. A ruler that fails fails the request, so a partial answer does not pass for all of the service's alerts. |
+| Rules command | `sonda rules <svc>`, a command of its own | `sonda alerts <svc> --rules` | The answer has another shape (rule definitions, not instances), and a flag that changes the response type would make `alerts` output ambiguous to parse. |
 | Access unit | A project owns services; grants are `(project, environment, capability)` | Grants per service; named sets of service grants; a project with several bindings per capability instead of services | A product spans several platforms, and its agents need all of them. Grants per service must be repeated for every new service. A project with several bindings per capability would lose the one dialect per capability that native queries and signals rely on. |
 | Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
@@ -83,7 +89,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | Type | Backend | Capabilities | Connection |
   |---|---|---|---|
   | `sentry` | Sentry | errors, traces | `url`, `org`, auth |
-  | `loki` | Loki | logs | `url`, auth, headers |
+  | `loki` | Loki | logs; alerts and rules of its ruler, through `loki_source` | `url`, auth, headers |
   | `prometheus` | Prometheus, Mimir, Thanos, VictoriaMetrics, Grafana Cloud | metrics, alerts | `url`, auth, headers |
   | `cloudflare` | Workers Observability, GraphQL Analytics | logs, metrics, traces | `account_id`, bearer token; `url` defaults to `https://api.cloudflare.com/client/v4` |
   | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
@@ -133,7 +139,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `workloads` | `aws` | ECS `cluster` + `service`: names, not ARNs |
   | `images` | `aws` | `repositories`: 1 to 20 unique ECR repository names in the source's region, not ARNs or URIs |
   | `resources` | `aws` | any of `rds_clusters`, `rds_instances` (standalone instances), `elasticache` (replication group IDs), `certificates` (ACM certificate ARNs in the source's region), `lambdas` (function names), `eks_clusters`: at least one entry, each list unique and at most 20 long (certificates 50), exact identifiers (RDS and ElastiCache lowercase, as AWS stores them), no ARNs except certificates |
-  | `alerts` | `prometheus`, `grafana` | `selector` over the alert labels, e.g. `{service="engine"}` |
+  | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
@@ -166,9 +172,12 @@ Identity ──< Grant (projects × environments × capabilities)
   never widens another position. It never covers `data`, `handshake` or `dashboards`, and a `data` grant
   takes no wildcard. `*` is reserved as a project and environment name.
 - **Limits**: server defaults from the config plus per-identity overrides from the store. The
-  data limits (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`)
-  have no overrides yet: an override is a column in the identity store, and the store has no
-  migrations.
+  overrides of the first limits are columns of `identities`; `max_metric_points`, added later,
+  is in `identity_limit_overrides`, because the store has no migrations. An older Sonda ignores
+  that table: it applies the server default, keeps the row when it saves the identity, and
+  deleting the identity deletes the row (foreign key cascade). The data limits
+  (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`) have no
+  overrides yet.
 
 ### Example configuration
 
@@ -250,6 +259,7 @@ limits:
   query_timeout: 30s
   concurrent_queries: 4
   requests_per_minute: 60
+  max_metric_points: 60
 ```
 
 Config validation at startup fails on: unknown fields, unknown source references, a project
@@ -263,11 +273,13 @@ rejects the empty value (e.g. `{job!=""}` selects nearly everything), log group 
 empty, longer than 50, duplicated, or contain `*` or ARNs, CloudWatch bindings with an empty
 or longer than 10 dimension map, or without dimensions on a namespace AWS publishes (`AWS/…`,
 `ECS/ContainerInsights`, `CWAgent`, …),
-signals whose form does not match the metrics backend, data bindings without a valid project
+signals whose form does not match the metrics backend, an alerts `loki_source` that is not a
+loki source, data bindings without a valid project
 slug or with `deny_fields` not in `Entity.field` or `*.field` form, a Contember source without
 a bearer key, a Better Stack source without a bearer token or with a `team_id` not like `t123`,
-Better Stack errors bindings without a numeric `application` or with `project` or `query`, and
-an admin token shorter than 32 characters. Credentials written into the file
+Better Stack errors bindings without a numeric `application` or with `project` or `query`, a
+`max_metric_points` that is not positive or above 11,000, and an admin token shorter than 32
+characters. Credentials written into the file
 instead of referenced (tokens, passwords, the admin token, credential headers, URL passwords, a
 password in `server.database`) only warn: `check` prints the warnings and `serve` logs them.
 The full example is `sonda.example.yaml`.
@@ -301,12 +313,12 @@ internal/connector
   aws/             CloudWatch Logs, CloudWatch, ECS, ECR, RDS, ElastiCache, ACM, Lambda and EKS client (aws-sdk-go-v2)
   tempo/           Tempo HTTP API client
   kubernetes/      Kubernetes API client: pods, controllers and the objects that select them, events, Argo CD Applications, nodes, metrics API
-  alerting/        Prometheus-compatible alerts API client (Prometheus, Mimir, Grafana)
+  alerting/        Prometheus-compatible alerts and rules API client (Prometheus, Mimir, Grafana, the Loki ruler)
   grafana/         Grafana dashboard client: dashboard, library panel and datasource name, never data
   vercel/          Vercel Observability events client: runtime logs
   betterstack/     Better Stack Errors and Telemetry API client: errors, releases, events
   contember/       Contember Content API client (introspection and checked queries)
-internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, data, dashboards, results; one backend per source type
+internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, rules, data, dashboards, results; one backend per source type
 internal/shape     grouping (Drain), redaction, truncation, series summaries, trace trees, source links
 internal/audit     per-request record of service, environment and upstream queries
 internal/store     SQLite or Postgres: identities (implements identities.Store), audit log, result handles, signing keys
@@ -321,7 +333,7 @@ Boundaries:
   without a scope from `authz`.
 - `authz` is the only way to get a scope: `ErrorScope` (`SentryErrorScope`,
   `BetterStackErrorScope`), `LogScope`, `MetricScope`,
-  `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope`), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
+  `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope` with the rulers it applies to), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
   `CloudflareScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `ContemberScope`). Connector methods
   take a scope or a `policy` value, never a service name from the request. A usable scope
   cannot be built outside `authz` (fields are unexported; accessors return copies).
@@ -430,7 +442,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 ### Loki, Prometheus and Tempo specifics
 
 - Endpoints used: Prometheus `query_range`, `label/__name__/values`, `metadata`; Loki
-  `query_range`, `query`, `series`, `detected_fields` (skipped on Loki versions without it);
+  `query_range`, `query`, `series`, `detected_fields` (skipped on Loki versions without it),
+  and the ruler's alerts and rules for a `loki_source` (Alerts specifics);
   Tempo `api/search` (always with `start` and `end`; without them Tempo searches only recent
   data) and `api/v2/traces/{id}`.
 - Read-only credentials: Grafana Cloud access policy tokens with `logs:read` / `metrics:read` /
@@ -756,12 +769,16 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 
 ### Alerts specifics
 
-- Endpoints used: Prometheus `GET /api/v1/alerts` (for Mimir, the source `url` includes its
-  `/prometheus` prefix) and Grafana `GET /api/prometheus/grafana/api/v1/alerts`, which returns the
-  alert instances of Grafana-managed rules in the token's organization.
+- Endpoints used: Prometheus `GET /api/v1/alerts` and `/api/v1/rules` (for Mimir, the source
+  `url` includes its `/prometheus` prefix), Grafana `GET /api/prometheus/grafana/api/v1/alerts`
+  and `…/rules`, which return the alert instances and rules of Grafana-managed rules in the
+  token's organization, and for a `loki_source` the Loki ruler's `GET /prometheus/api/v1/alerts`
+  and `/prometheus/api/v1/rules`, in the same shape.
 - The API cannot filter by labels. Sonda reads all alerts and keeps those whose labels match
   every matcher of the binding's selector; a missing label matches as the empty value. The
   selector must contain an `=` or `=~` matcher that rejects the empty value, as for metrics.
+- With `loki_source`, the alerts source's ruler is read first, then the Loki ruler, and their
+  alerts are merged. A failing ruler fails the request.
 - States: Prometheus reports `firing` and `pending`; Grafana reports `Alerting`, `Pending`,
   `Recovering`, `NoData`, `Error` and `Normal`, optionally followed by a reason, e.g.
   `Alerting (Error)`. Sonda returns `firing` (for `Alerting`), `pending`, `recovering`, `nodata`
@@ -770,6 +787,27 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   newest first. Responses hold at most 100 alerts and mark more as `truncated`.
 - Annotations whose names start with `__` (Grafana's dashboard and panel references) are
   dropped. Annotation values are redacted; labels, annotations and values are marked untrusted.
+- Rules (`GET …/rules`): a rule belongs to the service when its own labels match every matcher
+  of the selector (a missing label as the empty value), or, for an alerting rule, when one of
+  its active alert instances (states as above) matches. Rules usually carry only static labels
+  such as `severity`, so a rule without the service's labels comes in through its instances.
+  A group keeps only the service's rules; a group without one is dropped. Groups keep the
+  rulers' order, the alerts source's first, each with `source` (`prometheus`, `grafana`,
+  `loki`), `name`, `file`, `interval`, `evaluationTime` and `lastEvaluation` (left out when the
+  ruler reports the zero time of a group not evaluated yet).
+- A rule has `type` (`alerting` or `recording`; the connector refuses any other with an
+  `upstream_error` that names no rule or group, because the rule may be another service's),
+  `name`, `query` (PromQL, LogQL, or Grafana's JSON of its queries), `for` and `keepFiringFor` as
+  Prometheus durations, labels, annotations as for alerts, `health` (`ok`, `err`, `unknown`; Grafana: `ok`, `error`, `nodata`;
+  any other value reads as `unknown`) and `lastError` (redacted). Health and last error are of
+  the whole rule, so only a rule whose own labels match the selector reports them; a rule that
+  came in through an instance leaves them empty. An alerting rule also has `state`, the most
+  urgent state of the service's active instances (`firing`, `error`, `nodata`, `pending`,
+  `recovering`) or `inactive`, and `activeAlerts`, their number. Instances of other services
+  neither show nor count.
+- Responses hold at most 200 rules, and stop earlier at 3/4 of `max_response_bytes` as log
+  lines do; either marks them `truncated`. Group and rule names, files, queries, labels,
+  annotations, health and last errors are marked untrusted.
 
 ### Grafana dashboards specifics
 
@@ -828,8 +866,9 @@ Request flow:
    needed: timing can reveal at most the hash, not the token.
 2. Authorize: `(identity, project of the service, environment, capability)` against the grants
    → `Scope`.
-3. Limit: reject ranges over `max_range`, cap lines at `max_log_lines`, apply `query_timeout`,
-   rate and concurrency limits.
+3. Limit: reject ranges over `max_range` and steps that give more than `max_metric_points`
+   points per series, cap lines at `max_log_lines`, apply `query_timeout`, rate and concurrency
+   limits.
 4. For native queries and signals: scope the query text (section 6).
 5. Execute through the connector with the scope.
 6. Post-check: results fetched by ID (Sentry issues, Better Stack errors, traces), Better Stack
@@ -1275,8 +1314,15 @@ Every response uses one envelope:
   instructions.
 - Log lines are cut to 1000 characters. Line lists stop at 3/4 of `max_response_bytes`; the
   rest stays behind a result handle and the response is marked `truncated`. Series are capped at
-  30 and about 60 points each. A response still above `max_response_bytes` fails with
-  `limit_exceeded`.
+  30. A range r at step s gives floor(r/s)+1 points per series, as Prometheus and Loki count
+  them. Without a step, a metric or LogQL range query gets the first round step (15 s, 30 s,
+  1 m, 2 m, 5 m, …) that gives at most 60 points, or the identity's limit if lower: 2 m over an
+  hour. A step that gives more than the identity's `max_metric_points` (default 60, at most
+  11,000) is refused with `limit_exceeded` and the finest whole-second step that passes, e.g.
+  `24m1s` for a day at 60 points. Steps are at least 1 s. The minutes view of load balancer
+  access logs has a fixed bound of 360 points for an explicit step; without one it takes
+  minutes, and the range is checked against its 6 hours first. A response still above
+  `max_response_bytes` fails with `limit_exceeded`.
 
 ### Log search
 
@@ -1387,6 +1433,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/images/{digest}` | `images` | One image with the findings of its latest scan, most severe first. Takes `env`, `repository`, `limit` |
 | `/v1/services/{s}/resources` | `resources` | Bound RDS/Aurora databases, ElastiCache replication groups, ACM certificates, Lambda functions and EKS clusters now: versions, upgrades, support dates, pending maintenance, backups, expiry; database events in the range (default 24h) |
 | `/v1/services/{s}/alerts` | `alerts` | Active alerts now: name, state, active since, value, labels, annotations. Takes only `env`. |
+| `/v1/services/{s}/rules` | `alerts` | The service's alerting and recording rules by group: query, `for`, labels, annotations, health, last error; for alerting rules the state and count of the service's active alerts. Takes only `env`. |
 | `/v1/services/{s}/data/schema` | `data` | Entities, fields with types, relations with target and cardinality, unique fields and enums, without denied fields and entities. `entity` (repeatable) selects entities; a schema above 3/4 of `max_response_bytes` comes back as entity names only, marked `truncated` |
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
@@ -1507,6 +1554,7 @@ sonda images shop-web -e production --digest sha256:d403…
 sonda image shop-web sha256:d403… --limit 20
 sonda resources engine-db -e production --since 7d
 sonda alerts engine-api -e production
+sonda rules engine-api -e production
 sonda result res_8KcW --group 2
 sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
@@ -1533,8 +1581,9 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
 - **My access**: what a signed-in person's identity may query: its grants and the service
   environments they open today. The only page for a person who is not an administrator.
 
-- **Identities**: list, create, edit grants and limit overrides, rotate the token, delete; with
-  `admin.oauth`, link a person's subject to the identity and mark them an administrator.
+- **Identities**: list, create, edit grants and limit overrides (`max_metric_points` at most
+  11,000), rotate the token, delete; with `admin.oauth`, link a person's subject to the
+  identity and mark them an administrator.
   Grants are a matrix of project environments × capabilities, with the services each row
   covers; a cell no service of the project configures cannot be selected. Wildcard rows
   (`project / *`, `* / environment`, `* / *`) and a `*` capability column can always be
@@ -1626,8 +1675,8 @@ Rules:
   Viewer roles. The Contember connector sends POST requests, but only introspection and
   queries checked by `gqlguard`, with a key that Sonda verified cannot write.
 - Provider credentials never appear in responses, errors or audit records.
-- Limits: time range, lines, response bytes, timeout, concurrency, rate, scanned bytes for
-  Logs Insights, and rows, depth, fields and query size for data.
+- Limits: time range, lines, points per series, response bytes, timeout, concurrency, rate,
+  scanned bytes for Logs Insights, and rows, depth, fields and query size for data.
 - Audit log in the database records every request, including denied ones and admin actions.
 - The admin UI can create tokens for any configured service. Protect the admin token like a
   provider credential and expose `/admin` only on a trusted network.
@@ -1671,10 +1720,13 @@ Rules:
   role must not be broader than the namespaces in the config. RBAC cannot hide ConfigMap
   values or Application sources from Sonda; Sonda does not decode them. Container, event,
   condition and Argo CD messages are redacted and marked untrusted.
-- **Alerts token.** The alerts API returns every alert of the Prometheus tenant or Grafana
-  organization, so the credential reads alerts of all services; Sonda's selector filter is the
-  only scope. For Grafana, use a service account with the Viewer role in the organization that
-  holds the rules.
+- **Alerts token.** The alerts and rules APIs return every alert and rule of the Prometheus or
+  Loki tenant or the Grafana organization, so the credential reads them for all services;
+  Sonda's selector filter is the only scope. A rule's query may name other services' series
+  (`up == 0`); it is returned as written when the rule belongs to the service. Its health and
+  last error, which can quote other services' series, are returned only when the rule's own
+  labels match the selector. For Grafana, use a service account with the Viewer role in the
+  organization that holds the rules.
 - **Sonda's identity.** The signing key in the database is a credential: whoever reads it can
   assume every role that trusts the issuer, from anywhere. Whoever controls what the issuer URL
   serves (DNS, TLS certificate, a proxy in front of Sonda) can publish their own key and do the
@@ -1687,8 +1739,9 @@ Rules:
   `GET /ingester/shutdown`, and Prometheus with `--web.enable-lifecycle` stops on `POST` or `PUT`
   `/-/quit`, so a Prometheus Role gets neither `create` nor `update`. Sonda sends only read calls;
   for a role that cannot do more, proxy through a reverse proxy that passes GET on the read
-  endpoints only (for Loki `/loki/api/v1/query_range`, `query`, `series`, `detected_fields`; for
-  Prometheus `/api/v1/query_range`, `query`, `label/__name__/values`, `metadata`, `alerts`).
+  endpoints only (for Loki `/loki/api/v1/query_range`, `query`, `series`, `detected_fields`, and
+  with `loki_source` `/prometheus/api/v1/alerts`, `/prometheus/api/v1/rules`; for Prometheus
+  `/api/v1/query_range`, `query`, `label/__name__/values`, `metadata`, `alerts`, `rules`).
 - **AWS role.** Grant Sonda only the read-only actions of the capabilities it serves from the
   account: for logs `logs:StartQuery`, `logs:GetQueryResults`, `logs:StopQuery`,
   `logs:ListLogGroupsForQuery`, `logs:GetLogGroupFields`, plus `kms:Decrypt` on the keys of

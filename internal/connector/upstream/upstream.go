@@ -138,7 +138,7 @@ func GetJSON(ctx context.Context, client *http.Client, source, url string, out a
 		return Wrap(source, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &StatusError{Source: source, Status: resp.StatusCode, Body: truncate(strings.TrimSpace(string(body)), 300)}
+		return &StatusError{Source: source, Status: resp.StatusCode, Body: Truncate(strings.TrimSpace(string(body)), 300)}
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return apierr.Upstream("source %s returned invalid JSON: %v", source, err)
@@ -167,7 +167,8 @@ func Wrap(source string, err error) error {
 	return apierr.Upstream("source %s is unreachable: %v", source, err)
 }
 
-func truncate(s string, n int) string {
+// Truncate cuts upstream error text to n bytes, so an error never carries a whole response.
+func Truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
@@ -221,5 +222,5 @@ func (e *TooLargeError) Error() string {
 
 // NewStatusError builds the error of a non-2xx response with a shortened body.
 func NewStatusError(source string, status int, body []byte) *StatusError {
-	return &StatusError{Source: source, Status: status, Body: truncate(strings.TrimSpace(string(body)), 300)}
+	return &StatusError{Source: source, Status: status, Body: Truncate(strings.TrimSpace(string(body)), 300)}
 }

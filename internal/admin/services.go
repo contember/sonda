@@ -214,7 +214,11 @@ func bindings(env *config.Environment) []bindingView {
 		add("resources", b.Source, strings.Join(parts, "; "))
 	}
 	if b := env.Alerts; b != nil {
-		add("alerts", b.Source, b.Selector.Text)
+		scope := b.Selector.Text
+		if b.LokiRuler != nil {
+			scope += ", also the ruler of " + b.LokiRuler.Name
+		}
+		add("alerts", b.Source, scope)
 	}
 	if b := env.Data; b != nil {
 		scope := "project " + b.Project + ", stage " + b.Stage

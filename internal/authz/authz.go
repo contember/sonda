@@ -279,13 +279,18 @@ func (a *Authorizer) ResourceScope(identity *Identity, service, env string) (Res
 	return ResourceScope{Target: target, binding: environment.Resources}, nil
 }
 
-// AlertScope restricts a ruler's alerts to those matching the service's selector.
-func (a *Authorizer) AlertScope(identity *Identity, service, env string) (SelectorScope, error) {
+// AlertScope restricts the alerts and rules of the binding's rulers to those matching the
+// service's selector.
+func (a *Authorizer) AlertScope(identity *Identity, service, env string) (AlertScope, error) {
 	target, environment, err := a.resolve(identity, service, env, api.CapabilityAlerts)
 	if err != nil {
-		return SelectorScope{}, err
+		return AlertScope{}, err
 	}
-	return SelectorScope{Target: target, source: environment.Alerts.Source, selector: environment.Alerts.Selector}, nil
+	binding := environment.Alerts
+	return AlertScope{
+		SelectorScope: SelectorScope{Target: target, source: binding.Source, selector: binding.Selector},
+		lokiRuler:     binding.LokiRuler,
+	}, nil
 }
 
 func (a *Authorizer) DataScope(identity *Identity, service, env string) (DataScope, error) {
@@ -422,6 +427,22 @@ func (s SelectorScope) Selector() string {
 		parts[i] = m.String()
 	}
 	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// AlertScope is the selector over alert and rule labels, applied to the rulers of the alerts
+// source and, when the binding names one, of a Loki source.
+type AlertScope struct {
+	SelectorScope
+	lokiRuler *config.Source
+}
+
+// Rulers returns the sources whose rulers hold the service's alerts and rules, the alerts
+// source first.
+func (s AlertScope) Rulers() []*config.Source {
+	if s.lokiRuler == nil {
+		return []*config.Source{s.source}
+	}
+	return []*config.Source{s.source, s.lokiRuler}
 }
 
 // LogScope restricts a log source to one service. Exactly one of Loki, Cloudflare, CloudWatch,

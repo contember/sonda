@@ -185,14 +185,71 @@ func TestRange(t *testing.T) {
 
 func TestParseStep(t *testing.T) {
 	r := api.TimeRange{From: time.Unix(0, 0), To: time.Unix(0, 0).Add(24 * time.Hour)}
-	if step, _ := ParseStep("", r, 100); step != 15*time.Minute {
-		t.Errorf("auto step = %v", step)
+	hour := api.TimeRange{From: r.From, To: r.From.Add(time.Hour)}
+	// Without a step, the first round step within DefaultPoints points, also when the limit
+	// allows more: 1m over an hour would give 61.
+	for _, tt := range []struct {
+		r         api.TimeRange
+		maxPoints int
+		want      time.Duration
+	}{
+		{r, 60, 30 * time.Minute},
+		{r, 11000, 30 * time.Minute},
+		{r, 10, 3 * time.Hour},
+		{hour, 60, 2 * time.Minute},
+	} {
+		step, err := ParseStep("", tt.r, tt.maxPoints)
+		if err != nil || step != tt.want || Points(tt.r.To.Sub(tt.r.From), step) > int64(min(DefaultPoints, tt.maxPoints)) {
+			t.Errorf("auto step over %s with limit %d = %v, %v; want %v", tt.r.To.Sub(tt.r.From), tt.maxPoints, step, err, tt.want)
+		}
 	}
-	if step, _ := ParseStep("1m", r, 100); step != 15*time.Minute {
-		t.Errorf("too fine step not raised: %v", step)
+	if step, err := ParseStep("1h", r, 60); err != nil || step != time.Hour {
+		t.Errorf("explicit step = %v, %v", step, err)
 	}
-	if step, _ := ParseStep("1h", r, 100); step != time.Hour {
-		t.Errorf("explicit step = %v", step)
+	// A day at 1m gives 1441 samples: exactly at a limit of 1441, one over 1440.
+	if step, err := ParseStep("1m", r, 1441); err != nil || step != time.Minute {
+		t.Errorf("step at the limit = %v, %v", step, err)
+	}
+	_, err := ParseStep("1m", r, 1440)
+	if !isCode(err, api.CodeLimitExceeded) || !strings.Contains(err.Error(), "step 1m over 1d gives 1441 points per series, more than the limit of 1440; use a step of at least 1m1s or a shorter range") {
+		t.Errorf("one point over the limit: %v", err)
+	}
+	// The suggested step is the finest that passes, without rounding: 24m gives 61 points.
+	_, err = ParseStep("1m", r, 60)
+	if !strings.Contains(err.Error(), "gives 1441 points per series, more than the limit of 60; use a step of at least 24m1s") {
+		t.Errorf("too fine step: %v", err)
+	}
+	if _, err := ParseStep("24m", r, 60); !isCode(err, api.CodeLimitExceeded) {
+		t.Errorf("24m over a day with limit 60: %v", err)
+	}
+	if step, err := ParseStep("24m1s", r, 60); err != nil || step != 24*time.Minute+time.Second {
+		t.Errorf("suggested step = %v, %v", step, err)
+	}
+	for _, raw := range []string{"soon", "0s", "500ms"} {
+		if _, err := ParseStep(raw, r, 11000); !isCode(err, api.CodeInvalidRequest) {
+			t.Errorf("step %q: %v", raw, err)
+		}
+	}
+}
+
+func TestMinStep(t *testing.T) {
+	from := time.Unix(0, 0)
+	for _, tt := range []struct {
+		span      time.Duration
+		maxPoints int
+		want      time.Duration
+	}{
+		{24 * time.Hour, 60, 24*time.Minute + time.Second},
+		{24 * time.Hour, 1441, time.Minute},
+		{time.Hour + 500*time.Millisecond, 60, 61 * time.Second},
+		{time.Minute, 11000, time.Second},
+		{time.Hour, 1, time.Hour + time.Second},
+	} {
+		got := MinStep(api.TimeRange{From: from, To: from.Add(tt.span)}, tt.maxPoints)
+		// The step passes and one second less does not.
+		if got != tt.want || Points(tt.span, got) > int64(tt.maxPoints) || (got > time.Second && Points(tt.span, got-time.Second) <= int64(tt.maxPoints)) {
+			t.Errorf("MinStep(%s, %d) = %v, want %v", tt.span, tt.maxPoints, got, tt.want)
+		}
 	}
 }
 

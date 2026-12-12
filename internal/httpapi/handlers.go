@@ -148,6 +148,11 @@ func (s *Server) alerts(r *http.Request) (any, error) {
 	return s.query.Alerts(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
 }
 
+// rules takes only env, like alerts.
+func (s *Server) rules(r *http.Request) (any, error) {
+	return s.query.Rules(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
+}
+
 func (s *Server) result(r *http.Request) (any, error) {
 	var group *int
 	if r.URL.Query().Has("group") {

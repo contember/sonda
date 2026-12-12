@@ -443,3 +443,27 @@ func TestALBTimeoutSaysHowFarItGot(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestALBStep(t *testing.T) {
+	from := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	span := func(d time.Duration) api.TimeRange { return api.TimeRange{From: from, To: from.Add(d)} }
+	// Without a step: minutes up to the longest range, 6h included.
+	for _, d := range []time.Duration{time.Hour, aws.MaxALBRange} {
+		if step, err := albStep(span(d), ""); err != nil || step != time.Minute {
+			t.Errorf("default step over %s = %v, %v", d, step, err)
+		}
+	}
+	if step, err := albStep(span(time.Hour), "30s"); err != nil || step != 30*time.Second {
+		t.Errorf("explicit step = %v, %v", step, err)
+	}
+	// An explicit step gives at most 360 points: 1m over 6h gives 361.
+	if _, err := albStep(span(aws.MaxALBRange), "1m"); !isAPICode(err, api.CodeLimitExceeded) || !strings.Contains(err.Error(), "361 points") {
+		t.Errorf("1m over 6h: %v", err)
+	}
+	// A longer range is refused for its length, with or without a step.
+	for _, step := range []string{"", "1m", "1h"} {
+		if _, err := albStep(span(aws.MaxALBRange+time.Minute), step); !isAPICode(err, api.CodeLimitExceeded) || !strings.Contains(err.Error(), "at most 6h0m0s at once") {
+			t.Errorf("range over 6h with step %q: %v", step, err)
+		}
+	}
+}
