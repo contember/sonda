@@ -3,17 +3,18 @@ package cloudflare
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/authz"
+	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/connector/upstream"
 	"github.com/contember/sonda/internal/policy"
 )
@@ -22,9 +23,6 @@ const (
 	workflowsPerPage = 100
 	// maxWorkflowPages bounds the account's workflows read, 1000.
 	maxWorkflowPages = 10
-	// workflowListTTL is how long the account's workflow list decides which workflows a script
-	// owns; a listing of the service's workflows always reads it anew.
-	workflowListTTL = time.Minute
 	// MaxWorkflowInstances is the most instances one listing returns.
 	MaxWorkflowInstances = 100
 	// maxInstancePages bounds the cursor pages one instance listing follows.
@@ -162,17 +160,11 @@ type attemptJSON struct {
 	Error   *errorJSON `json:"error"`
 }
 
-// workflowCache keeps the account's workflows, so a read of a workflow's instances need not
-// list them every time.
-type workflowCache struct {
-	now  func() time.Time
-	mu   sync.Mutex
-	at   time.Time
-	list []Workflow
-}
-
-// Workflows lists the workflows of the scope's script. It reads the account's list anew.
+// Workflows lists the workflows of the scope's script.
 func (c *Client) Workflows(ctx context.Context, scope authz.CloudflareScope) ([]Workflow, error) {
+	if scope.Source() != c.source {
+		return nil, fmt.Errorf("source %s: scope of source %s", c.source.Name, scope.Source().Name)
+	}
 	all, err := c.accountWorkflows(ctx)
 	if err != nil {
 		return nil, err
@@ -180,24 +172,37 @@ func (c *Client) Workflows(ctx context.Context, scope authz.CloudflareScope) ([]
 	return ofScript(all, scope.Script()), nil
 }
 
-// workflowOf checks that the workflow belongs to the scope's script, by the account's list
-// read at most workflowListTTL ago. Another script's workflow is not found, as an unknown one.
-func (c *Client) workflowOf(ctx context.Context, scope authz.CloudflareScope, name policy.WorkflowName) error {
-	c.workflows.mu.Lock()
-	list, fresh := c.workflows.list, c.workflows.now().Sub(c.workflows.at) < workflowListTTL
-	c.workflows.mu.Unlock()
-	if !fresh {
-		var err error
-		if list, err = c.accountWorkflows(ctx); err != nil {
-			return err
-		}
+// OwnedWorkflow is a workflow that belonged to the scope's script when the request checked it;
+// only Client.OwnedWorkflow builds one, and instance reads take nothing else.
+type OwnedWorkflow struct {
+	source *config.Source
+	name   policy.WorkflowName
+}
+
+func (w OwnedWorkflow) Name() policy.WorkflowName { return w.name }
+
+// OwnedWorkflow checks that the workflow belongs to the scope's script, by the account's list
+// read anew: a workflow can move to another script at any time. Another script's workflow is
+// not found, as an unknown one.
+func (c *Client) OwnedWorkflow(ctx context.Context, scope authz.CloudflareScope, name policy.WorkflowName) (OwnedWorkflow, error) {
+	workflows, err := c.Workflows(ctx, scope)
+	if err != nil {
+		return OwnedWorkflow{}, err
 	}
-	for _, w := range ofScript(list, scope.Script()) {
+	for _, w := range workflows {
 		if w.Name == name.String() {
-			return nil
+			return OwnedWorkflow{source: c.source, name: name}, nil
 		}
 	}
-	return apierr.NotFound("workflow %q not found for service %q", name.String(), scope.Service())
+	return OwnedWorkflow{}, apierr.NotFound("workflow %q not found for service %q", name.String(), scope.Service())
+}
+
+// checkOwned refuses a workflow not checked by this client, including the zero value.
+func (c *Client) checkOwned(w OwnedWorkflow) error {
+	if w.source != c.source || w.name.String() == "" {
+		return fmt.Errorf("source %s: workflow %q was not checked against its script", c.source.Name, w.name.String())
+	}
+	return nil
 }
 
 func ofScript(all []Workflow, script string) []Workflow {
@@ -231,25 +236,23 @@ func (c *Client) accountWorkflows(ctx context.Context) ([]Workflow, error) {
 			}
 			all = append(all, w)
 		}
-		if len(resp.Result) < workflowsPerPage || page >= resp.ResultInfo.TotalPages {
-			break
+		// A short page is the last; total_pages decides only when Cloudflare sends it.
+		if len(resp.Result) < workflowsPerPage || (resp.ResultInfo.TotalPages > 0 && page >= resp.ResultInfo.TotalPages) {
+			return all, nil
 		}
 		if page == maxWorkflowPages {
 			return nil, apierr.New(api.CodeLimitExceeded, "the account has more than %d workflows", maxWorkflowPages*workflowsPerPage)
 		}
 	}
-	c.workflows.mu.Lock()
-	c.workflows.list, c.workflows.at = all, c.workflows.now()
-	c.workflows.mu.Unlock()
-	return all, nil
 }
 
-// WorkflowInstances lists the newest instances of a workflow of the scope's script created in
-// r, at most limit of them; more reports that there are others.
-func (c *Client) WorkflowInstances(ctx context.Context, scope authz.CloudflareScope, name policy.WorkflowName, status string, r api.TimeRange, limit int) ([]WorkflowInstance, bool, error) {
-	if err := c.workflowOf(ctx, scope, name); err != nil {
+// WorkflowInstances lists the newest instances of the workflow created in r, at most limit of
+// them; more reports that there are others.
+func (c *Client) WorkflowInstances(ctx context.Context, workflow OwnedWorkflow, status string, r api.TimeRange, limit int) ([]WorkflowInstance, bool, error) {
+	if err := c.checkOwned(workflow); err != nil {
 		return nil, false, err
 	}
+	name := workflow.name
 	limit = min(max(limit, 1), MaxWorkflowInstances)
 	params := url.Values{
 		"per_page":   {strconv.Itoa(limit)},
@@ -292,12 +295,12 @@ func (c *Client) WorkflowInstances(ctx context.Context, scope authz.CloudflareSc
 	return instances, true, nil
 }
 
-// WorkflowInstance reads one instance of a workflow of the scope's script. simple leaves out
-// the steps.
-func (c *Client) WorkflowInstance(ctx context.Context, scope authz.CloudflareScope, name policy.WorkflowName, id policy.WorkflowInstanceID, simple bool) (WorkflowInstanceDetail, error) {
-	if err := c.workflowOf(ctx, scope, name); err != nil {
+// WorkflowInstance reads one instance of the workflow. simple leaves out the steps.
+func (c *Client) WorkflowInstance(ctx context.Context, workflow OwnedWorkflow, id policy.WorkflowInstanceID, simple bool) (WorkflowInstanceDetail, error) {
+	if err := c.checkOwned(workflow); err != nil {
 		return WorkflowInstanceDetail{}, err
 	}
+	name := workflow.name
 	path := "/workflows/" + url.PathEscape(name.String()) + "/instances/" + url.PathEscape(id.String())
 	params := url.Values{}
 	if simple {

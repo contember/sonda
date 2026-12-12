@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/config"
@@ -26,12 +25,11 @@ type Client struct {
 	source *config.Source
 	http   *http.Client
 	// r2 is set when the source has R2 credentials.
-	r2        r2API
-	workflows *workflowCache
+	r2 r2API
 }
 
 func New(src *config.Source, client *http.Client) *Client {
-	c := &Client{source: src, http: client, workflows: &workflowCache{now: time.Now}}
+	c := &Client{source: src, http: client}
 	if src.R2 != nil {
 		c.r2 = newR2(src.R2)
 	}

@@ -28,13 +28,14 @@ const (
 	maxWorkflowValueBytes = 2048
 	minWorkflowValueBytes = 128
 	maxWorkflowErrorBytes = 500
+	maxWorkflowStepName   = 200
 	maxWorkflowSteps      = 200
 )
 
 var (
-	workflowInstancesUntrusted = []string{"data[].error.name", "data[].error.message"}
+	workflowInstancesUntrusted = []string{"data[].id", "data[].error.name", "data[].error.message"}
 	workflowInstanceUntrusted  = []string{
-		"data.params", "data.output", "data.error.name", "data.error.message",
+		"data.id", "data.params", "data.output", "data.error.name", "data.error.message",
 		"data.steps[].name", "data.steps[].output", "data.steps[].error.name", "data.steps[].error.message",
 	}
 )
@@ -99,7 +100,11 @@ func (s *Service) WorkflowInstances(ctx context.Context, identity *authz.Identit
 		query += " status=" + status
 	}
 	recordQuery(ctx, scope.Target, query)
-	instances, more, err := client.WorkflowInstances(ctx, scope, name, status, r, limit)
+	owned, err := client.OwnedWorkflow(ctx, scope, name)
+	if err != nil {
+		return resp, err
+	}
+	instances, more, err := client.WorkflowInstances(ctx, owned, status, r, limit)
 	if err != nil {
 		return resp, err
 	}
@@ -108,7 +113,7 @@ func (s *Service) WorkflowInstances(ctx context.Context, identity *authz.Identit
 	for i, in := range instances {
 		resp.Data[i] = api.WorkflowInstance{ID: in.ID, Status: in.Status, Created: in.CreatedOn, Started: in.StartedOn, Ended: in.EndedOn, Trigger: in.Trigger, Version: in.VersionID}
 	}
-	if err := s.instanceErrors(ctx, scope, client, name, resp.Data); err != nil {
+	if err := s.instanceErrors(ctx, scope, client, owned, resp.Data); err != nil {
 		return resp, err
 	}
 	resp.Meta = metaFor(scope.Target, r)
@@ -119,8 +124,9 @@ func (s *Service) WorkflowInstances(ctx context.Context, identity *authz.Identit
 }
 
 // instanceErrors reads the error of the first maxWorkflowErrorReads errored instances; the
-// listing does not carry it.
-func (s *Service) instanceErrors(ctx context.Context, scope authz.CloudflareScope, client *cloudflare.Client, name policy.WorkflowName, instances []api.WorkflowInstance) error {
+// listing does not carry it. A failed read leaves that error out; only a cancelled or timed
+// out request fails the listing.
+func (s *Service) instanceErrors(ctx context.Context, scope authz.CloudflareScope, client *cloudflare.Client, workflow cloudflare.OwnedWorkflow, instances []api.WorkflowInstance) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(workflowErrorReaders)
 	reads := 0
@@ -133,11 +139,14 @@ func (s *Service) instanceErrors(ctx context.Context, scope authz.CloudflareScop
 		if err != nil {
 			continue // an ID Sonda would refuse from an agent is not read either
 		}
-		recordQuery(ctx, scope.Target, "workflow "+name.String()+" instance "+id.String()+" simple")
+		recordQuery(ctx, scope.Target, "workflow "+workflow.Name().String()+" instance "+id.String()+" simple")
 		g.Go(func() error {
-			detail, err := client.WorkflowInstance(ctx, scope, name, id, true)
+			detail, err := client.WorkflowInstance(ctx, workflow, id, true)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
-				return err
+				return nil
 			}
 			instances[i].Error = s.workflowError(detail.Error)
 			return nil
@@ -163,19 +172,45 @@ func (s *Service) WorkflowInstance(ctx context.Context, identity *authz.Identity
 	}
 	query := "workflow " + name.String() + " instance " + id.String()
 	recordQuery(ctx, scope.Target, query)
-	detail, err := client.WorkflowInstance(ctx, scope, name, id, false)
+	owned, err := client.OwnedWorkflow(ctx, scope, name)
+	if err != nil {
+		return resp, err
+	}
+	detail, err := client.WorkflowInstance(ctx, owned, id, false)
 	if err != nil {
 		return resp, err
 	}
 	budget := s.lineBudget(identity)
+	fits := func(d api.WorkflowInstanceDetail) (bool, error) {
+		encoded, err := json.Marshal(d)
+		return len(encoded) <= budget, err
+	}
+	var ok bool
 	for limit := maxWorkflowValueBytes; ; limit /= 2 {
 		resp.Data, resp.Meta.Truncated = s.instanceDetail(name, id, detail, limit)
-		encoded, err := json.Marshal(resp.Data)
-		if err != nil {
+		if ok, err = fits(resp.Data); err != nil {
 			return resp, err
 		}
-		if len(encoded) <= budget || limit/2 < minWorkflowValueBytes {
+		if ok || limit/2 < minWorkflowValueBytes {
 			break
+		}
+	}
+	if !ok {
+		// Still too large at the smallest cap: drop the outputs, then steps from the end.
+		resp.Meta.Truncated = true
+		resp.Data.Output, resp.Data.OutputCut = "", resp.Data.OutputCut || resp.Data.Output != ""
+		for i := range resp.Data.Steps {
+			step := &resp.Data.Steps[i]
+			step.Output, step.OutputCut = "", step.OutputCut || step.Output != ""
+		}
+		for len(resp.Data.Steps) > 0 {
+			if ok, err = fits(resp.Data); err != nil || ok {
+				break
+			}
+			resp.Data.Steps = resp.Data.Steps[:len(resp.Data.Steps)-1]
+		}
+		if err != nil {
+			return resp, err
 		}
 	}
 	resp.Meta.Service, resp.Meta.Environment = service, scope.Environment()
@@ -205,10 +240,13 @@ func (s *Service) instanceDetail(name policy.WorkflowName, id policy.WorkflowIns
 	out.Output, out.OutputCut = s.workflowValue(d.Output, limit)
 	truncated := out.ParamsCut || out.OutputCut || len(d.Steps) > maxWorkflowSteps
 	for _, step := range d.Steps[:min(len(d.Steps), maxWorkflowSteps)] {
-		shaped := api.WorkflowStep{Name: step.Name, Type: step.Type, Status: stepStatus(step), Start: step.Start, End: step.End, Attempts: len(step.Attempts)}
-		if step.Type == "termination" && shaped.Name == "" {
-			shaped.Name = "terminated by " + step.Trigger
+		stepName := step.Name
+		if step.Type == "termination" && stepName == "" {
+			stepName = "terminated by " + step.Trigger
 		}
+		// A step name can be built from application data at run time.
+		stepName, _ = cutBytes(s.redactor.Redact(stepName), maxWorkflowStepName)
+		shaped := api.WorkflowStep{Name: stepName, Type: step.Type, Status: stepStatus(step), Start: step.Start, End: step.End, Attempts: len(step.Attempts)}
 		if step.Start != nil && step.End != nil {
 			ms := step.End.Sub(*step.Start).Milliseconds()
 			shaped.DurationMs = &ms

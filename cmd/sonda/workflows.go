@@ -137,8 +137,11 @@ func renderWorkflowInstance(w io.Writer, resp api.Response[api.WorkflowInstanceD
 	if d.Params != "" {
 		fmt.Fprintf(w, "params: %s%s\n", d.Params, cutMark(d.ParamsCut))
 	}
-	if d.Output != "" {
-		fmt.Fprintf(w, "output: %s%s\n", d.Output, cutMark(d.OutputCut))
+	if d.Output != "" || d.OutputCut {
+		fmt.Fprintf(w, "output: %s\n", cutValue(d.Output, d.OutputCut))
+	}
+	if len(d.Steps) < d.StepCount {
+		fmt.Fprintf(w, "first %d of %d steps\n", len(d.Steps), d.StepCount)
 	}
 	t := table(w)
 	for _, step := range d.Steps {
@@ -151,11 +154,19 @@ func renderWorkflowInstance(w io.Writer, resp api.Response[api.WorkflowInstanceD
 			errText = step.Error.Name + ": " + step.Error.Message
 		}
 		fmt.Fprintf(t, "  %s\t%s\t%s\t%s\t%s\tattempts=%d\t%s\n", step.Name, step.Type, step.Status, formatTime(step.Start), duration, step.Attempts, errText)
-		if step.Output != "" {
-			fmt.Fprintf(t, "    output: %s%s\n", step.Output, cutMark(step.OutputCut))
+		if step.Output != "" || step.OutputCut {
+			fmt.Fprintf(t, "    output: %s\n", cutValue(step.Output, step.OutputCut))
 		}
 	}
 	t.Flush()
+}
+
+// cutValue renders a value the server cut, or left out to fit the response.
+func cutValue(value string, cut bool) string {
+	if value == "" && cut {
+		return "(left out to fit the response)"
+	}
+	return value + cutMark(cut)
 }
 
 func cutMark(cut bool) string {

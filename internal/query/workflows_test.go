@@ -2,6 +2,8 @@ package query
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +28,8 @@ type fakeWorkflowAPI struct {
 	mu       sync.Mutex
 	detail   string
 	requests []string
+	// moved makes deploy a workflow of another script.
+	moved bool
 }
 
 func (f *fakeWorkflowAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,10 +40,14 @@ func (f *fakeWorkflowAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	write := func(result string) {
 		_, _ = io.WriteString(w, `{"success":true,"errors":[],"result":`+result+`,"result_info":{"page":1,"total_pages":1}}`)
 	}
+	deployScript := "deploy-runner"
+	if f.moved {
+		deployScript = "site-worker"
+	}
 	switch path {
 	case "":
 		write(`[
-			{"name":"deploy","script_name":"deploy-runner","class_name":"Deploy","created_on":"2026-11-01T00:00:00Z","modified_on":"2026-12-01T00:00:00Z","triggered_on":null,"instances":{"errored":1}},
+			{"name":"deploy","script_name":"` + deployScript + `","class_name":"Deploy","created_on":"2026-11-01T00:00:00Z","modified_on":"2026-12-01T00:00:00Z","triggered_on":null,"instances":{"errored":1}},
 			{"name":"site-build","script_name":"site-worker","class_name":"Build","created_on":"2026-11-01T00:00:00Z","modified_on":"2026-12-01T00:00:00Z","triggered_on":null,"instances":{}}]`)
 	case "/deploy/instances":
 		write(`[
@@ -61,7 +69,7 @@ func workflowDetail(output string) string {
 		"steps":[
 			{"name":"build","type":"step","start":"2026-12-05T20:00:01Z","end":"2026-12-05T20:00:07.5Z","success":true,
 			 "attempts":[{"start":"2026-12-05T20:00:01Z","end":"2026-12-05T20:00:07.5Z","success":true,"error":null}],"config":{},"output":` + output + `},
-			{"name":"push","type":"step","start":"2026-12-05T20:00:07.5Z","end":"2026-12-05T20:00:09Z","success":false,
+			{"name":"push with token=ghp_stepsecret ` + strings.Repeat("and more ", 40) + `","type":"step","start":"2026-12-05T20:00:07.5Z","end":"2026-12-05T20:00:09Z","success":false,
 			 "attempts":[{"start":"2026-12-05T20:00:07.5Z","end":"2026-12-05T20:00:08Z","success":false,"error":{"name":"Error","message":"timeout"}},
 			             {"start":"2026-12-05T20:00:08Z","end":"2026-12-05T20:00:09Z","success":false,"error":{"name":"Error","message":"denied"}}],"config":{},"output":null}
 		]}`
@@ -156,7 +164,7 @@ func TestWorkflowInstancesWithErrors(t *testing.T) {
 	if msg := resp.Data[1].Error.Message; !strings.HasPrefix(msg, "push failed: token=") || strings.Contains(msg, "ghp_secretvalue") {
 		t.Errorf("error message = %q", msg)
 	}
-	if !slices.Contains(resp.Meta.Untrusted, "data[].error.message") {
+	if !slices.Contains(resp.Meta.Untrusted, "data[].error.message") || !slices.Contains(resp.Meta.Untrusted, "data[].id") {
 		t.Errorf("untrusted = %v", resp.Meta.Untrusted)
 	}
 	if !slices.Contains(fake.requests, "/accounts/acc/workflows/deploy/instances/run-1?simple=true") {
@@ -219,7 +227,10 @@ func TestWorkflowInstanceStepsRedactedCutAndUntrusted(t *testing.T) {
 	if push.Status != "failed" || push.Attempts != 2 || push.Error == nil || push.Error.Message != "denied" {
 		t.Errorf("push = %+v", push)
 	}
-	for _, path := range []string{"data.params", "data.output", "data.error.message", "data.steps[].output", "data.steps[].error.message", "data.steps[].name"} {
+	if strings.Contains(push.Name, "ghp_stepsecret") || !strings.HasPrefix(push.Name, "push with token=") || len(push.Name) > maxWorkflowStepName+len("…") {
+		t.Errorf("push name of %d bytes = %q", len(push.Name), push.Name)
+	}
+	for _, path := range []string{"data.id", "data.params", "data.output", "data.error.message", "data.steps[].output", "data.steps[].error.message", "data.steps[].name"} {
 		if !slices.Contains(resp.Meta.Untrusted, path) {
 			t.Errorf("untrusted lacks %s: %v", path, resp.Meta.Untrusted)
 		}
@@ -246,5 +257,70 @@ func TestWorkflowInstanceShrinksValuesToFit(t *testing.T) {
 	}
 	if out := resp.Data.Steps[0].Output; !resp.Data.Steps[0].OutputCut || len(out) >= maxWorkflowValueBytes {
 		t.Errorf("output of %d bytes, cut %v", len(out), resp.Data.Steps[0].OutputCut)
+	}
+}
+
+func TestWorkflowOwnershipIsCheckedOnEveryRequest(t *testing.T) {
+	fake := &fakeWorkflowAPI{detail: workflowDetail(`null`)}
+	s, identity := workflowService(t, fake)
+	if _, err := s.WorkflowInstances(context.Background(), identity, "deploy-runner", "deploy", api.WorkflowInstancesRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.moved = true
+	fake.requests = nil
+	fake.mu.Unlock()
+	_, errList := s.WorkflowInstances(context.Background(), identity, "deploy-runner", "deploy", api.WorkflowInstancesRequest{})
+	_, errGet := s.WorkflowInstance(context.Background(), identity, "deploy-runner", "deploy", "run-1", "")
+	for _, err := range []error{errList, errGet} {
+		if e, ok := apierr.As(err); !ok || e.Code != api.CodeNotFound {
+			t.Errorf("a workflow moved to another script: err = %v", err)
+		}
+	}
+	for _, req := range fake.requests {
+		if strings.Contains(req, "/instances") {
+			t.Errorf("instance request after the move: %s", req)
+		}
+	}
+}
+
+func TestWorkflowInstancesSurviveAFailedErrorRead(t *testing.T) {
+	// An instance body that does not parse fails the error read of run-1.
+	s, identity := workflowService(t, &fakeWorkflowAPI{detail: `{"status":`})
+	resp, err := s.WorkflowInstances(context.Background(), identity, "deploy-runner", "deploy", api.WorkflowInstancesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data) != 2 || resp.Data[1].ID != "run-1" || resp.Data[1].Error != nil {
+		t.Errorf("instances = %+v", resp.Data)
+	}
+}
+
+func TestWorkflowInstanceTooLargeDropsOutputsThenSteps(t *testing.T) {
+	steps := make([]string, 150)
+	for i := range steps {
+		steps[i] = fmt.Sprintf(`{"name":"step-%03d-%s","type":"step","start":"2026-12-05T20:00:01Z","end":"2026-12-05T20:00:02Z","success":true,"attempts":[],"config":{},"output":"%s"}`, i, strings.Repeat("n", 100), strings.Repeat("o", 300))
+	}
+	fake := &fakeWorkflowAPI{detail: `{"status":"complete","trigger":{"source":"api"},"versionId":"v1","success":true,"error":null,
+		"params":{},"output":"done","step_count":150,"steps":[` + strings.Join(steps, ",") + `]}`}
+	s, identity := workflowService(t, fake)
+	identity.Limits.MaxResponseBytes = 8000
+	resp, err := s.WorkflowInstance(context.Background(), identity, "deploy-runner", "deploy", "run-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := resp.Data
+	if !resp.Meta.Truncated || d.StepCount != 150 || len(d.Steps) == 0 || len(d.Steps) >= 150 || d.Steps[0].Name[:8] != "step-000" {
+		t.Fatalf("truncated %v, stepCount %d, steps %d", resp.Meta.Truncated, d.StepCount, len(d.Steps))
+	}
+	if d.Output != "" || !d.OutputCut || d.Steps[0].Output != "" || !d.Steps[0].OutputCut {
+		t.Errorf("outputs kept: %q %v, step %q %v", d.Output, d.OutputCut, d.Steps[0].Output, d.Steps[0].OutputCut)
+	}
+	encoded, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > s.lineBudget(identity) {
+		t.Errorf("instance of %d bytes exceeds the budget of %d", len(encoded), s.lineBudget(identity))
 	}
 }

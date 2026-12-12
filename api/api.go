@@ -1172,7 +1172,8 @@ type WorkflowError struct {
 }
 
 // WorkflowInstanceDetail is one instance with its steps. Params, Output and step outputs are
-// the application's JSON as text, redacted and cut to a few KB; the *Cut flags mark a cut value.
+// the application's JSON as text, redacted and cut to a few KB; the *Cut flags mark a cut value,
+// or with an empty value one left out to fit the response.
 type WorkflowInstanceDetail struct {
 	Workflow  string         `json:"workflow"`
 	ID        string         `json:"id"`
