@@ -1964,10 +1964,10 @@ Rules:
   `route53resolver:GetFirewallConfig`, `route53resolver:ListFirewallRuleGroupAssociations`,
   `route53resolver:ListResolverQueryLogConfigAssociations`,
   `route53resolver:GetResolverQueryLogConfig`; `ecr:DescribeRepositories`;
-  `cloudwatch:DescribeAlarms`, `cloudwatch:DescribeAlarmHistory`;
-  `autoscaling:DescribeAutoScalingGroups`, `autoscaling:DescribeScalingActivities`. The EC2,
-  ELB, Auto Scaling and CloudWatch describe actions support no resource-level permissions, so
-  they read the whole account and region; Sonda's scope is the binding. Nothing
+  `cloudwatch:DescribeAlarms`, `cloudwatch:DescribeAlarmHistory` (limitable to the alarm
+  ARNs); `autoscaling:DescribeAutoScalingGroups`, `autoscaling:DescribeScalingActivities`. The
+  EC2, ELB and Auto Scaling describe actions support no resource-level permissions, so they read
+  the whole account and region; Sonda's scope is the binding. Nothing
   else: no `acm:GetCertificate`/`ExportCertificate`, no `lambda:GetFunction` (it returns a code
   download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
   environment variables, which often hold credentials, and IAM cannot exclude them; Sonda drops
@@ -1989,8 +1989,8 @@ Rules:
   granted, which scopes it as usual. Use a Viewer service account; it cannot read datasource
   settings, so names may be missing. Sonda decodes only a datasource's UID, name and type.
 - **Audit.** For `audit`: `guardduty:ListDetectors`, `guardduty:ListFindings`,
-  `guardduty:GetFindings` (limitable to the detector ARN), `cloudtrail:LookupEvents`,
-  `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`. CloudTrail events name the
+  `guardduty:GetFindings`, `cloudtrail:LookupEvents`, `cloudtrail:DescribeTrails` (none
+  supports resource-level permissions), `cloudtrail:GetTrailStatus` (limitable to the trail ARNs). CloudTrail events name the
   principals and source addresses of the people and systems that called AWS, so the `*`
   capability does not open `audit`; grant it by name to the identities that investigate.
 - **Costs.** For `costs`: `ce:GetCostAndUsage` (no resource-level permissions; it reads the
