@@ -350,15 +350,31 @@ type Target struct {
 func (t Target) Service() string     { return t.service }
 func (t Target) Environment() string { return t.environment }
 
+// ErrorScope restricts an error source to one service. Sentry reports true for a Sentry source.
 type ErrorScope struct {
 	Target
 	binding *config.ErrorBinding
 }
 
-func (s ErrorScope) Source() *config.Source    { return s.binding.Source }
-func (s ErrorScope) Project() string           { return s.binding.Project }
-func (s ErrorScope) SentryEnvironment() string { return s.binding.Environment }
-func (s ErrorScope) SentryQuery() string       { return s.binding.Query }
+func (s ErrorScope) Source() *config.Source { return s.binding.Source }
+
+func (s ErrorScope) Sentry() (SentryErrorScope, bool) {
+	if s.binding.Source.Type != config.SourceSentry {
+		return SentryErrorScope{}, false
+	}
+	return SentryErrorScope{Target: s.Target, binding: s.binding}, true
+}
+
+// SentryErrorScope restricts Sentry issues to one project, environment and optional search terms.
+type SentryErrorScope struct {
+	Target
+	binding *config.ErrorBinding
+}
+
+func (s SentryErrorScope) Source() *config.Source    { return s.binding.Source }
+func (s SentryErrorScope) Project() string           { return s.binding.Project }
+func (s SentryErrorScope) SentryEnvironment() string { return s.binding.Environment }
+func (s SentryErrorScope) SentryQuery() string       { return s.binding.Query }
 
 // SelectorScope restricts a Loki or Prometheus source to the service's label selector.
 type SelectorScope struct {
