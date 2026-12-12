@@ -557,7 +557,7 @@ func TestParseBackendErrors(t *testing.T) {
 		replace [2]string
 		want    string
 	}{
-		{"unknown source type", [2]string{"type: tempo", "type: jaeger"}, "type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel or contember"},
+		{"unknown source type", [2]string{"type: tempo", "type: jaeger"}, "type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel, betterstack or contember"},
 
 		{"cloudflare without account", [2]string{`    account_id: "${CF_ACCOUNT_ID}"` + "\n", ""}, "sources.cf.account_id is required"},
 		{"cloudflare basic auth", [2]string{`{ type: bearer, token: "${CF_TOKEN}" }`, "{ type: basic, username: u, password: p }"}, "sources.cf.auth must be bearer"},
@@ -720,7 +720,7 @@ func TestParseVercelErrors(t *testing.T) {
 		{"team slug", [2]string{"team_id: team_abc123", "team_id: acme"}, `sources.vercel.team_id must be a Vercel team ID like team_abc123, not the team slug, got "acme"`},
 		{"without team", [2]string{"    team_id: team_abc123\n", ""}, "sources.vercel.team_id must be a Vercel team ID"},
 		{"basic auth", [2]string{`{ type: bearer, token: "${VERCEL_TOKEN}" }`, "{ type: basic, username: u, password: p }"}, "sources.vercel.auth must be bearer"},
-		{"team on another type", [2]string{"type: vercel\n", "type: loki\n    url: http://loki\n"}, "sources.vercel.team_id is allowed only for vercel sources"},
+		{"team on another type", [2]string{"type: vercel\n", "type: loki\n    url: http://loki\n"}, "sources.vercel.team_id is allowed only for vercel or betterstack sources"},
 		{"project name", [2]string{"project: prj_abc123", "project: web"}, `logs.project must be a Vercel project ID like prj_abc123, not the project name, got "web"`},
 		{"without environment", [2]string{", environment: production", ""}, "logs.environment must be a Vercel environment"},
 		{"environment with quote", [2]string{"environment: production", `environment: 'prod"'`}, "logs.environment must be a Vercel environment"},
@@ -737,6 +737,92 @@ func TestParseVercelErrors(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+const betterStackConfig = `
+sources:
+  betterstack:
+    type: betterstack
+    team_id: t123
+    auth: { type: bearer, token: "${BETTERSTACK_TOKEN}" }
+projects:
+  shop:
+    services:
+      shop-web:
+        environments:
+          production:
+            errors: { source: betterstack, application: "2001", environment: production }
+`
+
+func TestParseBetterStack(t *testing.T) {
+	cfg, err := Parse([]byte(betterStackConfig), env(map[string]string{"BETTERSTACK_TOKEN": "secret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cfg.Sources["betterstack"]
+	if src.URL != "https://errors.betterstack.com" || src.BetterStackTelemetryURL != "https://telemetry.betterstack.com" ||
+		src.BetterStackTeamID != "t123" || src.VercelTeamID != "" || src.Auth.Token != "secret" {
+		t.Errorf("betterstack source = %+v", src)
+	}
+	if got := src.Origins(); !slices.Equal(got, []string{"https://errors.betterstack.com", "https://telemetry.betterstack.com"}) {
+		t.Errorf("origins = %v", got)
+	}
+	errs := cfg.Services["shop-web"].Environments["production"].Errors
+	if errs.Application != "2001" || errs.Environment != "production" || errs.Project != "" || errs.Dialect() != api.DialectBetterStackSearch {
+		t.Errorf("betterstack errors = %+v", errs)
+	}
+
+	withoutTeam := strings.Replace(betterStackConfig, "    team_id: t123\n", "    url: http://errors.test\n    telemetry_url: http://telemetry.test\n", 1)
+	cfg, err = Parse([]byte(withoutTeam), env(map[string]string{"BETTERSTACK_TOKEN": "secret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src := cfg.Sources["betterstack"]; src.URL != "http://errors.test" || src.BetterStackTelemetryURL != "http://telemetry.test" || src.BetterStackTeamID != "" {
+		t.Errorf("betterstack source with URLs = %+v", src)
+	}
+}
+
+func TestParseBetterStackErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace [2]string
+		want    string
+	}{
+		{"team slug", [2]string{"team_id: t123", "team_id: acme"}, `sources.betterstack.team_id must be a Better Stack team ID like t123, got "acme"`},
+		{"team zero", [2]string{"team_id: t123", "team_id: t0"}, "sources.betterstack.team_id must be a Better Stack team ID"},
+		{"basic auth", [2]string{`{ type: bearer, token: "${BETTERSTACK_TOKEN}" }`, "{ type: basic, username: u, password: p }"}, "sources.betterstack.auth must be bearer"},
+		{"invalid telemetry url", [2]string{"team_id: t123", "team_id: t123\n    telemetry_url: ftp://telemetry"}, "sources.betterstack.telemetry_url: invalid URL"},
+		{"telemetry url on another type", [2]string{"type: betterstack\n    team_id: t123\n", "type: loki\n    url: http://loki\n    telemetry_url: http://t\n"}, "sources.betterstack.telemetry_url is allowed only for betterstack sources"},
+		{"application name", [2]string{`application: "2001"`, "application: shop-web"}, `errors.application must be a Better Stack application ID (digits), got "shop-web"`},
+		{"without application", [2]string{`application: "2001", `, ""}, "errors.application must be a Better Stack application ID"},
+		{"without environment", [2]string{", environment: production", ""}, "errors.environment is required"},
+		{"with project", [2]string{`application: "2001"`, `application: "2001", project: shop`}, "errors.project is not allowed for betterstack sources"},
+		{"with query", [2]string{"environment: production }", "environment: production, query: checkout }"}, "errors.query is not allowed for betterstack sources"},
+		{"as logs source", [2]string{`errors: { source: betterstack, application: "2001",`, "logs: { source: betterstack,"}, `source "betterstack" has type betterstack, expected loki, cloudflare, aws or vercel`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !strings.Contains(betterStackConfig, tt.replace[0]) {
+				t.Fatalf("replacement %q not found", tt.replace[0])
+			}
+			input := strings.Replace(betterStackConfig, tt.replace[0], tt.replace[1], 1)
+			_, err := Parse([]byte(input), env(map[string]string{"BETTERSTACK_TOKEN": "secret"}))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseSentryErrorsRefuseApplication(t *testing.T) {
+	input := strings.Replace(validConfig, "errors: { source: sentry, project: api, environment: production }", "errors: { source: sentry, project: api, application: \"1\", environment: production }", 1)
+	if input == validConfig {
+		t.Fatal("errors binding not found in validConfig")
+	}
+	_, err := Parse([]byte(input), env(validEnv()))
+	if err == nil || !strings.Contains(err.Error(), "errors.application is not allowed for sentry sources") {
+		t.Fatalf("error = %v", err)
 	}
 }
 

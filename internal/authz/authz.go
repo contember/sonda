@@ -103,7 +103,7 @@ func backends(env *config.Environment, capabilities []api.Capability) map[api.Ca
 	for _, capability := range capabilities {
 		switch capability {
 		case api.CapabilityErrors:
-			result[capability] = api.BackendInfo{Source: string(env.Errors.Source.Type)}
+			result[capability] = api.BackendInfo{Source: string(env.Errors.Source.Type), Dialect: env.Errors.Dialect()}
 		case api.CapabilityLogs:
 			result[capability] = api.BackendInfo{Source: string(env.Logs.Source.Type), Dialect: env.Logs.Dialect(), AggregateFields: slices.Clone(env.Logs.AggregateFields)}
 		case api.CapabilityMetrics:
@@ -350,7 +350,8 @@ type Target struct {
 func (t Target) Service() string     { return t.service }
 func (t Target) Environment() string { return t.environment }
 
-// ErrorScope restricts an error source to one service. Sentry reports true for a Sentry source.
+// ErrorScope restricts an error source to one service. Exactly one of Sentry and BetterStack
+// reports true, by source type.
 type ErrorScope struct {
 	Target
 	binding *config.ErrorBinding
@@ -365,6 +366,13 @@ func (s ErrorScope) Sentry() (SentryErrorScope, bool) {
 	return SentryErrorScope{Target: s.Target, binding: s.binding}, true
 }
 
+func (s ErrorScope) BetterStack() (BetterStackErrorScope, bool) {
+	if s.binding.Source.Type != config.SourceBetterStack {
+		return BetterStackErrorScope{}, false
+	}
+	return BetterStackErrorScope{Target: s.Target, source: s.binding.Source, application: s.binding.Application, environment: s.binding.Environment}, true
+}
+
 // SentryErrorScope restricts Sentry issues to one project, environment and optional search terms.
 type SentryErrorScope struct {
 	Target
@@ -375,6 +383,20 @@ func (s SentryErrorScope) Source() *config.Source    { return s.binding.Source }
 func (s SentryErrorScope) Project() string           { return s.binding.Project }
 func (s SentryErrorScope) SentryEnvironment() string { return s.binding.Environment }
 func (s SentryErrorScope) SentryQuery() string       { return s.binding.Query }
+
+// BetterStackErrorScope restricts Better Stack error tracking to one application and one of
+// the environments its SDK reports.
+type BetterStackErrorScope struct {
+	Target
+	source      *config.Source
+	application string
+	environment string
+}
+
+func (s BetterStackErrorScope) Source() *config.Source         { return s.source }
+func (s BetterStackErrorScope) TeamID() string                 { return s.source.BetterStackTeamID }
+func (s BetterStackErrorScope) Application() string            { return s.application }
+func (s BetterStackErrorScope) BetterStackEnvironment() string { return s.environment }
 
 // SelectorScope restricts a Loki or Prometheus source to the service's label selector.
 type SelectorScope struct {

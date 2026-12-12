@@ -62,6 +62,35 @@ func TestCredentialsStayOnSourceOrigin(t *testing.T) {
 	}
 }
 
+func TestCredentialsGoToEveryOriginOfTheSource(t *testing.T) {
+	auth := map[string]string{}
+	handler := func(name string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { auth[name] = r.Header.Get("Authorization") })
+	}
+	errorsServer, telemetryServer, foreignServer := httptest.NewServer(handler("errors")), httptest.NewServer(handler("telemetry")), httptest.NewServer(handler("foreign"))
+	defer errorsServer.Close()
+	defer telemetryServer.Close()
+	defer foreignServer.Close()
+
+	client := HTTPClient(&config.Source{
+		Name:                    "bs",
+		Type:                    config.SourceBetterStack,
+		URL:                     errorsServer.URL,
+		BetterStackTelemetryURL: telemetryServer.URL,
+		Auth:                    config.Auth{Type: config.AuthBearer, Token: "secret-token"},
+	}, nil)
+	for _, target := range []string{errorsServer.URL, telemetryServer.URL, foreignServer.URL} {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if auth["errors"] != "Bearer secret-token" || auth["telemetry"] != "Bearer secret-token" || auth["foreign"] != "" {
+		t.Errorf("authorization by origin = %v", auth)
+	}
+}
+
 type fakeTokens struct {
 	token string
 	err   error

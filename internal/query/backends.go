@@ -112,6 +112,9 @@ func (s *Service) errorBackend(scope authz.ErrorScope) (errorBackend, error) {
 	if sentry, ok := scope.Sentry(); ok {
 		return newSentryErrors(sentry, s.connectors.Sentry[sentry.Source().Name]), nil
 	}
+	if bs, ok := scope.BetterStack(); ok {
+		return newBetterStackErrors(bs, s.connectors.BetterStack[bs.Source().Name]), nil
+	}
 	return nil, unsupported("error", scope.Source())
 }
 

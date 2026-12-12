@@ -122,6 +122,9 @@ func bindings(env *config.Environment) []bindingView {
 	}
 	if b := env.Errors; b != nil {
 		scope := "project " + b.Project
+		if b.Application != "" {
+			scope = "application " + b.Application
+		}
 		if b.Environment != "" {
 			scope += ", environment " + b.Environment
 		}
