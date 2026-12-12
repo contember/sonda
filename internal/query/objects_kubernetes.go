@@ -35,6 +35,8 @@ type kubernetesObjects struct {
 	services     []kubernetes.Service
 	slices       []kubernetes.EndpointSlice
 	ingresses    []kubernetes.Ingress
+	routes       []kubernetes.IngressRoute
+	middlewares  []kubernetes.Middleware
 	policies     []kubernetes.NetworkPolicy
 	applications []kubernetes.Application
 }
@@ -76,6 +78,8 @@ func (b kubernetesWorkloads) objects(ctx context.Context) (objectState, error) {
 	run(func() (cut bool, err error) { objects.services, cut, err = c.Services(ctx, scope); return })
 	run(func() (cut bool, err error) { objects.slices, cut, err = c.EndpointSlices(ctx, scope); return })
 	run(func() (cut bool, err error) { objects.ingresses, cut, err = c.Ingresses(ctx, scope); return })
+	run(func() (cut bool, err error) { objects.routes, cut, err = c.IngressRoutes(ctx, scope); return })
+	run(func() (cut bool, err error) { objects.middlewares, cut, err = c.Middlewares(ctx, scope); return })
 	run(func() (cut bool, err error) { objects.policies, cut, err = c.NetworkPolicies(ctx, scope); return })
 	run(func() (cut bool, err error) { objects.applications, cut, err = c.Applications(ctx); return })
 	wg.Wait()
@@ -137,7 +141,8 @@ type relatedObjects struct {
 // relateObjects keeps the objects of the namespace that belong to the service:
 //   - controllers whose pod template carries every scope label;
 //   - Services whose selector selects one of their pod templates or one of the service's pods;
-//   - Ingress rules that route to those Services;
+//   - Ingress rules and Traefik IngressRoute routes that route to those Services, and the
+//     Traefik Middlewares of the namespace they apply;
 //   - NetworkPolicies and PodDisruptionBudgets whose selector matches those pods;
 //   - autoscalers of the controllers;
 //   - Argo CD Applications that manage a controller, with only the service's own resources.
@@ -268,6 +273,8 @@ func (s *Service) relateObjects(namespace string, scopeLabels map[string]string,
 		result.data.Services = append(result.data.Services, ns)
 	}
 
+	// middlewares are the names of the namespace's Middlewares the kept Ingresses and routes apply.
+	middlewares := map[string]bool{}
 	for _, ing := range o.ingresses {
 		routed, hosts := ingressRules(ing, services)
 		if len(routed) == 0 {
@@ -287,6 +294,41 @@ func (s *Service) relateObjects(namespace string, scopeLabels map[string]string,
 			}
 		}
 		result.data.Ingresses = append(result.data.Ingresses, out)
+		for _, name := range ing.TraefikMiddlewares(namespace) {
+			middlewares[name] = true
+		}
+	}
+
+	for _, ir := range o.routes {
+		out := api.IngressRoute{Name: ir.Metadata.Name, EntryPoints: ir.Spec.EntryPoints}
+		for _, route := range ir.Spec.Routes {
+			if kept, ok := s.ingressRoute(namespace, route, services); ok {
+				out.Routes = append(out.Routes, kept)
+			}
+		}
+		if len(out.Routes) == 0 {
+			continue
+		}
+		owned["IngressRoute/"+ir.Metadata.Name] = true
+		if tls := ir.Spec.TLS; tls != nil {
+			out.TLS = &api.IngressTLS{SecretName: tls.SecretName, CertResolver: tls.CertResolver}
+		}
+		for _, r := range out.Routes {
+			for _, m := range r.Middlewares {
+				if m.Namespace == "" || m.Namespace == namespace {
+					middlewares[m.Name] = true
+				}
+			}
+		}
+		result.data.IngressRoutes = append(result.data.IngressRoutes, out)
+	}
+
+	for _, m := range o.middlewares {
+		if !middlewares[m.Metadata.Name] {
+			continue
+		}
+		owned["Middleware/"+m.Metadata.Name] = true
+		result.data.Middlewares = append(result.data.Middlewares, api.Middleware{Name: m.Metadata.Name, Types: m.Spec})
 	}
 
 	for _, p := range o.policies {
@@ -592,6 +634,25 @@ func ingressRules(ing kubernetes.Ingress, services map[string]bool) ([]string, m
 		}
 	}
 	return rules, hosts
+}
+
+// ingressRoute keeps the Services of an IngressRoute route that are among services: kind Service
+// in the route's own namespace. ok is false when none is. The match rule is redacted, as Header
+// matchers can carry values.
+func (s *Service) ingressRoute(namespace string, route kubernetes.IngressRouteRoute, services map[string]bool) (api.Route, bool) {
+	out := api.Route{Match: s.redactor.Redact(route.Match), Priority: route.Priority}
+	for _, svc := range route.Services {
+		if (svc.Kind == "" || svc.Kind == "Service") && (svc.Namespace == "" || svc.Namespace == namespace) && services[svc.Name] {
+			out.Services = append(out.Services, api.RouteService{Name: svc.Name, Port: string(svc.Port)})
+		}
+	}
+	if len(out.Services) == 0 {
+		return api.Route{}, false
+	}
+	for _, m := range route.Middlewares {
+		out.Middlewares = append(out.Middlewares, api.MiddlewareRef{Name: m.Name, Namespace: m.Namespace})
+	}
+	return out, true
 }
 
 // policyRule describes one ingress or egress rule; no peers means all, no ports all ports.

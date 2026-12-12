@@ -384,6 +384,62 @@ type Ingress struct {
 	} `json:"status"`
 }
 
+// traefikMiddlewares is the Ingress annotation that applies Traefik middlewares to its routers.
+const traefikMiddlewares = "traefik.ingress.kubernetes.io/router.middlewares"
+
+// TraefikMiddlewares names the Middlewares of namespace the Ingress's annotation applies. Traefik
+// refers to a CRD Middleware as <namespace>-<name>@kubernetescrd; references to other providers
+// or namespaces are left out.
+func (i Ingress) TraefikMiddlewares(namespace string) []string {
+	var names []string
+	for ref := range strings.SplitSeq(i.Metadata.Annotations[traefikMiddlewares], ",") {
+		id, ok := strings.CutSuffix(strings.TrimSpace(ref), "@kubernetescrd")
+		if !ok {
+			continue
+		}
+		if name, ok := strings.CutPrefix(id, namespace+"-"); ok && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// IngressRoute is a Traefik IngressRoute (traefik.io/v1alpha1). Of its TLS settings only the
+// names of the certificate's sources are decoded.
+type IngressRoute struct {
+	Metadata ObjectMeta `json:"metadata"`
+	Spec     struct {
+		EntryPoints []string            `json:"entryPoints"`
+		Routes      []IngressRouteRoute `json:"routes"`
+		TLS         *struct {
+			SecretName   string `json:"secretName"`
+			CertResolver string `json:"certResolver"`
+		} `json:"tls"`
+	} `json:"spec"`
+}
+
+type IngressRouteRoute struct {
+	Match    string `json:"match"`
+	Priority int    `json:"priority"`
+	Services []struct {
+		Name      string    `json:"name"`
+		Namespace string    `json:"namespace"`
+		Kind      string    `json:"kind"`
+		Port      IntString `json:"port"`
+	} `json:"services"`
+	Middlewares []struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	} `json:"middlewares"`
+}
+
+// Middleware is a Traefik Middleware (traefik.io/v1alpha1). Only the keys of its spec, its
+// types, are kept: the settings can hold header values, IP ranges and Secret references.
+type Middleware struct {
+	Metadata ObjectMeta `json:"metadata"`
+	Spec     KeysOnly   `json:"spec"`
+}
+
 type NetworkPolicyPeer struct {
 	PodSelector       *LabelSelector `json:"podSelector"`
 	NamespaceSelector *LabelSelector `json:"namespaceSelector"`
@@ -578,8 +634,37 @@ func (c *Client) NetworkPolicies(ctx context.Context, scope authz.KubernetesScop
 	return listNamespace(ctx, c, scope, "/apis/networking.k8s.io/v1", "networkpolicies", func(d NetworkPolicy) ObjectMeta { return d.Metadata })
 }
 
+// IngressRoutes and Middlewares are empty on a cluster without the Traefik CRDs or without
+// Sonda's access to them, as Traefik is optional.
+
+func (c *Client) IngressRoutes(ctx context.Context, scope authz.KubernetesScope) ([]IngressRoute, bool, error) {
+	items, truncated, err := listNamespaceRaw(ctx, c, scope, "/apis/traefik.io/v1alpha1", "ingressroutes", func(d IngressRoute) ObjectMeta { return d.Metadata })
+	if err != nil {
+		return nil, false, c.optionalAPI(err)
+	}
+	return items, truncated, nil
+}
+
+func (c *Client) Middlewares(ctx context.Context, scope authz.KubernetesScope) ([]Middleware, bool, error) {
+	items, truncated, err := listNamespaceRaw(ctx, c, scope, "/apis/traefik.io/v1alpha1", "middlewares", func(d Middleware) ObjectMeta { return d.Metadata })
+	if err != nil {
+		return nil, false, c.optionalAPI(err)
+	}
+	return items, truncated, nil
+}
+
 func listNamespace[T any](ctx context.Context, c *Client, scope authz.KubernetesScope, group, resource string, meta func(T) ObjectMeta) ([]T, bool, error) {
-	items, truncated, err := listAll[T](ctx, c, group+"/namespaces/"+url.PathEscape(scope.Namespace())+"/"+resource, nil, maxObjects)
+	items, truncated, err := listNamespaceRaw(ctx, c, scope, group, resource, meta)
+	if err != nil {
+		return nil, false, upstream.Wrap(c.source.Name, err)
+	}
+	return items, truncated, nil
+}
+
+// listNamespaceRaw is listNamespace with the upstream error as it came, so callers can read its
+// status.
+func listNamespaceRaw[T any](ctx context.Context, c *Client, scope authz.KubernetesScope, group, resource string, meta func(T) ObjectMeta) ([]T, bool, error) {
+	items, truncated, err := listAllRaw[T](ctx, c, group+"/namespaces/"+url.PathEscape(scope.Namespace())+"/"+resource, nil, maxObjects)
 	if err != nil {
 		return nil, false, err
 	}
@@ -679,8 +764,8 @@ func (c *Client) NodeEvents(ctx context.Context, _ authz.NodeScope) ([]Event, bo
 	return events, truncated, nil
 }
 
-// optionalAPI turns the answers of a cluster without the metrics API, or without Sonda's access
-// to it, into a nil error; anything else stays an error.
+// optionalAPI turns the answers of a cluster without an optional API (metrics, Traefik), or
+// without Sonda's access to it, into a nil error; anything else stays an error.
 func (c *Client) optionalAPI(err error) error {
 	var se *upstream.StatusError
 	if errors.As(err, &se) && (se.Status == http.StatusNotFound || se.Status == http.StatusForbidden || se.Status == http.StatusServiceUnavailable) {

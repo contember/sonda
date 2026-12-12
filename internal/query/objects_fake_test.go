@@ -114,6 +114,55 @@ func TestObjectsFailsWhenOneListFails(t *testing.T) {
 	}
 }
 
+const (
+	fakeService = `{"items":[{"metadata":{"name":"engine-api","namespace":"engine"},"spec":{"selector":{"app":"engine-api"}}}],"metadata":{}}`
+	routesPath  = "/apis/traefik.io/v1alpha1/namespaces/engine/ingressroutes"
+	mwPath      = "/apis/traefik.io/v1alpha1/namespaces/engine/middlewares"
+)
+
+func TestObjectsListsTraefikRoutes(t *testing.T) {
+	s, identity, _ := fakeObjectsService(t, map[string]any{
+		"/apis/apps/v1/namespaces/engine/deployments": fakeDeployment,
+		"/api/v1/namespaces/engine/services":          fakeService,
+		routesPath: `{"items":[{"metadata":{"name":"engine-web","namespace":"engine"},"spec":{"routes":[
+			{"match":"Host(` + "`api.example.com`" + `)","services":[{"name":"engine-api","port":80}],"middlewares":[{"name":"security-headers"}]}]}}],"metadata":{}}`,
+		mwPath: `{"items":[{"metadata":{"name":"security-headers","namespace":"engine"},"spec":{"headers":{"customResponseHeaders":{"X-Frame-Options":"DENY"}}}}],"metadata":{}}`,
+	})
+	resp, err := s.Objects(context.Background(), identity, "engine", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data.IngressRoutes) != 1 || resp.Data.IngressRoutes[0].Routes[0].Services[0].Port != "80" ||
+		len(resp.Data.Middlewares) != 1 || fmt.Sprint(resp.Data.Middlewares[0].Types) != "[headers]" {
+		t.Errorf("data = %+v", resp.Data)
+	}
+}
+
+// A cluster without Traefik, or without Sonda's access to it, still answers the other kinds.
+func TestObjectsWithoutTraefik(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusServiceUnavailable} {
+		s, identity, _ := fakeObjectsService(t, map[string]any{
+			"/apis/apps/v1/namespaces/engine/deployments": fakeDeployment,
+			"/api/v1/namespaces/engine/services":          fakeService,
+			routesPath:                                    status,
+			mwPath:                                        status,
+		})
+		resp, err := s.Objects(context.Background(), identity, "engine", "production")
+		if err != nil {
+			t.Errorf("HTTP %d: %v", status, err)
+			continue
+		}
+		if len(resp.Data.Controllers) != 1 || len(resp.Data.Services) != 1 || resp.Data.IngressRoutes != nil || resp.Data.Middlewares != nil {
+			t.Errorf("HTTP %d: data = %+v", status, resp.Data)
+		}
+	}
+
+	s, identity, _ := fakeObjectsService(t, map[string]any{routesPath: http.StatusInternalServerError})
+	if _, err := s.Objects(context.Background(), identity, "engine", "production"); !isCode(err, api.CodeUpstreamError) {
+		t.Errorf("HTTP 500: err = %v, want upstream_error", err)
+	}
+}
+
 func TestObjectsCapsConfigMaps(t *testing.T) {
 	var refs []string
 	for i := range maxConfigMaps + 2 {

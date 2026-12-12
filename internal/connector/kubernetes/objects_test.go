@@ -157,6 +157,42 @@ func TestMetricsAreOptional(t *testing.T) {
 	}
 }
 
+func TestIngressTraefikMiddlewares(t *testing.T) {
+	var ing Ingress
+	if err := json.Unmarshal([]byte(`{"metadata":{"annotations":{"traefik.ingress.kubernetes.io/router.middlewares":
+		"engine-auth@kubernetescrd, engine-web-headers@kubernetescrd,engine-gzip@file,other-auth@kubernetescrd,engine-@kubernetescrd,engine-plain"}}}`), &ing); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ing.TraefikMiddlewares("engine")); got != "[auth web-headers]" {
+		t.Errorf("middlewares = %s", got)
+	}
+	if got := ing.TraefikMiddlewares("web"); got != nil {
+		t.Errorf("middlewares of web = %v", got)
+	}
+}
+
+func TestTraefikListsAreCheckedAndKeepMiddlewareTypesOnly(t *testing.T) {
+	f := &fakeAPI{pages: map[string][]string{"/apis/traefik.io/v1alpha1/namespaces/engine/middlewares": {
+		`{"items":[{"metadata":{"name":"auth","namespace":"engine"},"spec":{"basicAuth":{"secret":"users-s3cr3t"},"headers":{"customRequestHeaders":{"X-Key":"s3cr3t"}}}}]}`,
+	}}}
+	client, scope := setup(t, f)
+	mws, _, err := client.Middlewares(context.Background(), scope)
+	if err != nil || len(mws) != 1 || fmt.Sprint(mws[0].Spec) != "[basicAuth headers]" {
+		t.Fatalf("middlewares = %+v, err = %v", mws, err)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", mws), "s3cr3t") {
+		t.Errorf("middleware settings were decoded: %+v", mws)
+	}
+
+	f = &fakeAPI{pages: map[string][]string{"/apis/traefik.io/v1alpha1/namespaces/engine/ingressroutes": {
+		`{"items":[{"metadata":{"name":"web","namespace":"other"}}]}`,
+	}}}
+	client, scope = setup(t, f)
+	if _, _, err := client.IngressRoutes(context.Background(), scope); !isCode(err, api.CodeInternal) {
+		t.Errorf("IngressRoute of another namespace: error = %v", err)
+	}
+}
+
 func TestNodeEventsAreFilteredByKind(t *testing.T) {
 	f := &fakeAPI{pages: map[string][]string{"/api/v1/namespaces/default/events": {
 		`{"items":[{"metadata":{"name":"e","namespace":"default"},"involvedObject":{"kind":"Pod","name":"x"}}]}`,
