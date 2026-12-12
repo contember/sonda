@@ -86,12 +86,12 @@ func TestDashboardParsesTheStoredModel(t *testing.T) {
 	if *errs.Datasource != (DatasourceRef{Name: "Loki"}) || errs.Description != "Rate of 5xx" {
 		t.Errorf("panel 3 = %+v", errs)
 	}
-	// Empty query fields are skipped; a target without any keeps its JSON minus the noise.
-	if sql := errs.Targets[0]; sql.Field != "rawSql" || sql.Query != "SELECT 1" || !sql.Hide || sql.Raw != nil {
+	// Empty query fields are skipped; a target without any keeps only its field names.
+	if sql := errs.Targets[0]; sql.Field != "rawSql" || sql.Query != "SELECT 1" || !sql.Hide || sql.Fields != nil {
 		t.Errorf("SQL target = %+v", sql)
 	}
-	if unknown := errs.Targets[1]; unknown.Field != "" || string(unknown.Raw) != `{"scenarioId":"random_walk"}` || *unknown.Datasource != (DatasourceRef{Name: "${ds}"}) {
-		t.Errorf("unknown target = %+v, raw %s", unknown, unknown.Raw)
+	if unknown := errs.Targets[1]; unknown.Field != "" || !reflect.DeepEqual(unknown.Fields, []string{"scenarioId"}) || *unknown.Datasource != (DatasourceRef{Name: "${ds}"}) {
+		t.Errorf("unknown target = %+v", unknown)
 	}
 	collapsed := d.Panels[3]
 	if collapsed.Type != "row" || len(collapsed.Panels) != 1 || *collapsed.Panels[0].LibraryPanel != (LibraryRef{UID: "lib-1", Name: "Slow queries"}) {

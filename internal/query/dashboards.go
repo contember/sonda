@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
@@ -25,15 +24,17 @@ const (
 	// and datasources beyond them stay unresolved.
 	maxLibraryPanels     = 50
 	maxDatasourceLookups = 20
-	maxRawTargetBytes    = 2048
 )
 
 // Everything in a dashboard is written by people: titles, names, descriptions and queries.
 var dashboardUntrusted = []string{
 	"data.title", "data.folder", "data.tags",
 	"data.variables[].name", "data.variables[].label", "data.variables[].datasource", "data.variables[].query", "data.variables[].current",
-	"data.panels[].row", "data.panels[].title", "data.panels[].description", "data.panels[].datasource", "data.panels[].libraryPanel.name",
-	"data.panels[].targets[].refId", "data.panels[].targets[].datasource", "data.panels[].targets[].query", "data.panels[].targets[].raw",
+	"data.variables[].type",
+	"data.panels[].row", "data.panels[].title", "data.panels[].type", "data.panels[].description", "data.panels[].datasource",
+	"data.panels[].libraryPanel.uid", "data.panels[].libraryPanel.name",
+	"data.panels[].targets[].refId", "data.panels[].targets[].datasource", "data.panels[].targets[].query",
+	"data.panels[].targets[].fields", "data.panels[].targets[].queryType",
 }
 
 // variablesWithCurrent are the variable types whose saved value a person wrote or that name a
@@ -138,6 +139,9 @@ func (r *dashboardReader) panels(stored []grafana.Panel) ([]flatPanel, error) {
 		flat = append(flat, flatPanel{row: row, panel: p})
 	}
 	for i := range flat {
+		if err := r.ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := r.resolveLibrary(&flat[i]); err != nil {
 			return nil, err
 		}
@@ -150,8 +154,13 @@ func (r *dashboardReader) resolveLibrary(p *flatPanel) error {
 	if ref == nil || ref.UID == "" {
 		return nil
 	}
+	if !grafana.ValidUID(ref.UID) {
+		// Not echoed: it is not a UID Grafana could have written.
+		p.library = &api.LibraryPanel{Name: ref.Name, Unresolved: true}
+		return nil
+	}
 	lib, seen := r.libraries[ref.UID]
-	if !seen && len(r.libraries) < maxLibraryPanels && grafana.ValidUID(ref.UID) {
+	if !seen && len(r.libraries) < maxLibraryPanels {
 		r.record("/api/library-elements/" + url.PathEscape(ref.UID))
 		libRef, model, err := r.client.LibraryPanel(r.ctx, ref.UID)
 		if err != nil && !errors.Is(err, grafana.ErrNotReadable) {
@@ -172,13 +181,16 @@ func (r *dashboardReader) resolveLibrary(p *flatPanel) error {
 	return nil
 }
 
-// lookUpDatasources resolves the name of each datasource UID once. A token that may not read
-// a datasource (a Viewer usually may not) leaves the name out.
+// lookUpDatasources resolves the name of each datasource UID once, of the first
+// maxDatasourceLookups in dashboard order. A token that may not read a datasource (a Viewer
+// usually may not) leaves the name out.
 func (r *dashboardReader) lookUpDatasources(variables []grafana.Variable, panels []flatPanel) error {
 	var uids []string
+	seen := map[string]bool{}
 	add := func(ref *grafana.DatasourceRef) {
 		// Type "datasource" marks Grafana's built-in pseudo datasources (mixed, dashboard, grafana).
-		if ref != nil && ref.Type != "datasource" && grafana.ValidUID(ref.UID) && !slices.Contains(uids, ref.UID) {
+		if len(uids) < maxDatasourceLookups && ref != nil && ref.Type != "datasource" && grafana.ValidUID(ref.UID) && !seen[ref.UID] {
+			seen[ref.UID] = true
 			uids = append(uids, ref.UID)
 		}
 	}
@@ -191,7 +203,10 @@ func (r *dashboardReader) lookUpDatasources(variables []grafana.Variable, panels
 			add(t.Datasource)
 		}
 	}
-	for _, uid := range uids[:min(len(uids), maxDatasourceLookups)] {
+	for _, uid := range uids {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
 		r.record("/api/datasources/uid/" + url.PathEscape(uid))
 		ds, err := r.client.Datasource(r.ctx, uid)
 		if err != nil && !errors.Is(err, grafana.ErrNotReadable) {
@@ -240,11 +255,8 @@ func (r *dashboardReader) panel(p flatPanel) api.DashboardPanel {
 			Hide:       t.Hide,
 			Field:      t.Field,
 			Query:      t.Query,
-		}
-		if len(t.Raw) > 0 {
-			// Raw holds whatever the datasource plugin stores, e.g. URLs and headers, so unlike
-			// query text it is redacted.
-			target.Raw, target.RawTruncated = cutUTF8(r.redactor.Redact(string(t.Raw)), maxRawTargetBytes)
+			Fields:     t.Fields,
+			QueryType:  t.QueryType,
 		}
 		result.Targets = append(result.Targets, target)
 	}
@@ -287,17 +299,6 @@ func dashboardLink(src *config.Source, uid string) string {
 	}
 	u.User, u.RawQuery, u.Fragment = nil, "", ""
 	return u.JoinPath("d", uid).String()
-}
-
-// cutUTF8 cuts s to at most n bytes without splitting a character.
-func cutUTF8(s string, n int) (string, bool) {
-	if len(s) <= n {
-		return s, false
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n], true
 }
 
 // fitDashboard keeps the variables and then the panels that fit into budget bytes of JSON, in

@@ -180,7 +180,8 @@ parts that matter for security:
   (`GET /v1/jwks`), of any public host.
   It belongs to no project, and no other grant or wildcard covers it.
 - **The `dashboards` grant** lets an identity read the panels, template variables and query
-  text of any dashboard the `grafana` source's token sees, never their data; the agent runs the
+  text of any dashboard the token of any configured `grafana` source sees, never their data;
+  there is no grant per source; the agent runs the
   queries through a service it is granted. Like `handshake`, it belongs to no project, and no
   other grant or wildcard covers it. The queries name metrics, logs and labels of every project
   in that Grafana, so grant it only to identities that may know them.

@@ -2,6 +2,8 @@ package query
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -198,9 +200,9 @@ func TestDashboardStructureAndQueries(t *testing.T) {
 	if slow.Targets[0].Field != "rawSql" || slow.Targets[0].Query != "SELECT * FROM users WHERE password = 'x'" {
 		t.Errorf("SQL target = %+v", slow.Targets[0])
 	}
-	if raw := slow.Targets[1]; raw.Query != "" || raw.Raw != `{"scenarioId":"csv","url":"https://[REDACTED]@example.com/x"}` || raw.RawTruncated ||
-		!reflect.DeepEqual(raw.Datasource, &api.DashboardDatasource{Type: "datasource", UID: "-- Mixed --"}) {
-		t.Errorf("raw target = %+v", raw)
+	if other := slow.Targets[1]; other.Query != "" || !reflect.DeepEqual(other.Fields, []string{"scenarioId", "url"}) ||
+		!reflect.DeepEqual(other.Datasource, &api.DashboardDatasource{Type: "datasource", UID: "-- Mixed --"}) {
+		t.Errorf("target without a query field = %+v", other)
 	}
 	if lib := d.Panels[2]; lib.ID != 5 || !reflect.DeepEqual(lib.LibraryPanel, &api.LibraryPanel{UID: "lib-1", Name: "Shared"}) ||
 		lib.Description != "p99" || lib.Targets[0].Query != "histogram_quantile(0.99, rate(x[5m]))" {
@@ -344,22 +346,108 @@ func TestDashboardTruncatesPanelsToTheResponseLimit(t *testing.T) {
 	}
 }
 
-func TestDashboardCapsUnknownTargets(t *testing.T) {
+// A target without a query field can hold data itself: only its field names and queryType
+// are returned, never a value.
+func TestDashboardReportsOnlyFieldNamesOfUnknownTargets(t *testing.T) {
 	fake := &fakeGrafana{dashboard: `{"dashboard":{"uid":"shop-api","panels":[{"id":1,"type":"table","targets":[
-		{"refId":"A","scenarioId":"csv","csvContent":"` + strings.Repeat("é", 2000) + `"}]}]}}`}
+		{"refId":"A","scenarioId":"csv_content","csvContent":"email,card\nalice@example.com,4111111111111111","key":"Q-1"},
+		{"refId":"B","datasource":{"type":"datasource","uid":"grafana"},"queryType":"snapshot",
+		 "snapshot":[{"schema":{"fields":[{"name":"customer"}]},"data":{"values":[["bob@example.com"]]}}]}]}]}}`}
 	s := newDashboardService(t, fake, "")
 	resp, err := s.Dashboard(context.Background(), dashboardIdentity(dashboardsGrant), "shop-api", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := resp.Data.Panels[0].Targets[0]
-	if !target.RawTruncated || len(target.Raw) > maxRawTargetBytes || !strings.HasPrefix(target.Raw, `{"csvContent":"éé`) || !utf8Valid(target.Raw) {
-		t.Errorf("raw = %d bytes, truncated %v", len(target.Raw), target.RawTruncated)
+	want := []api.DashboardTarget{
+		{RefID: "A", Fields: []string{"csvContent", "scenarioId"}},
+		{RefID: "B", Datasource: &api.DashboardDatasource{Type: "datasource", UID: "grafana"}, Fields: []string{"queryType", "snapshot"}, QueryType: "snapshot"},
+	}
+	if got := resp.Data.Panels[0].Targets; !reflect.DeepEqual(got, want) {
+		t.Errorf("targets = %+v\nwant %+v", got, want)
+	}
+	body := encodedJSON(t, resp)
+	for _, value := range []string{"alice@example.com", "4111111111111111", "bob@example.com", "csv_content", "customer"} {
+		if strings.Contains(body, value) {
+			t.Errorf("response holds %q:\n%s", value, body)
+		}
 	}
 }
 
-func utf8Valid(s string) bool {
-	return strings.ToValidUTF8(s, "�") == s
+func encodedJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// The lookup cap counts distinct UIDs while the dashboard is read, so the 21st is never looked up.
+func TestDashboardCapsDatasourceLookups(t *testing.T) {
+	var panels []string
+	for i := range maxDatasourceLookups + 5 {
+		ds := fmt.Sprintf(`{"type":"prometheus","uid":"prom-%d"}`, i)
+		panels = append(panels, fmt.Sprintf(`{"id":%d,"type":"stat","datasource":%s,"targets":[{"refId":"A","expr":"up","datasource":%s}]}`, i, ds, ds))
+	}
+	fake := &fakeGrafana{dashboard: `{"dashboard":{"uid":"shop-api","panels":[` + strings.Join(panels, ",") + `]}}`}
+	s := newDashboardService(t, fake, "")
+	if _, err := s.Dashboard(context.Background(), dashboardIdentity(dashboardsGrant), "shop-api", ""); err != nil {
+		t.Fatal(err)
+	}
+	var lookups []string
+	for _, p := range fake.requested() {
+		if uid, ok := strings.CutPrefix(p, "/api/datasources/uid/"); ok {
+			lookups = append(lookups, uid)
+		}
+	}
+	if len(lookups) != maxDatasourceLookups || lookups[0] != "prom-0" || lookups[maxDatasourceLookups-1] != fmt.Sprintf("prom-%d", maxDatasourceLookups-1) {
+		t.Errorf("lookups = %v", lookups)
+	}
+}
+
+// A library panel UID that Grafana could not have written is neither looked up nor echoed.
+func TestDashboardHidesInvalidLibraryUIDs(t *testing.T) {
+	fake := &fakeGrafana{dashboard: `{"dashboard":{"uid":"shop-api","panels":[{"id":1,"title":"Odd","libraryPanel":{"uid":"../ds/query?x=<b>","name":"Odd"}}]}}`}
+	s := newDashboardService(t, fake, "")
+	resp, err := s.Dashboard(context.Background(), dashboardIdentity(dashboardsGrant), "shop-api", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lib := resp.Data.Panels[0].LibraryPanel; !reflect.DeepEqual(lib, &api.LibraryPanel{Name: "Odd", Unresolved: true}) {
+		t.Errorf("library panel = %+v", lib)
+	}
+	if paths := fake.requested(); !reflect.DeepEqual(paths, []string{"/api/dashboards/uid/shop-api"}) {
+		t.Errorf("upstream paths = %v", paths)
+	}
+}
+
+// A cancelled request stops the lookups instead of running the rest.
+func TestDashboardStopsLookupsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var lookups int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/grafana/api/dashboards/uid/shop-api" {
+			_, _ = io.WriteString(w, `{"dashboard":{"uid":"shop-api","panels":[
+				{"id":1,"datasource":{"type":"prometheus","uid":"prom-1"}},
+				{"id":2,"datasource":{"type":"prometheus","uid":"prom-2"}}]}}`)
+			return
+		}
+		lookups++
+		cancel()
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	s := newDashboardService(t, &fakeGrafana{}, "")
+	src := s.cfg.Sources["grafana"]
+	src.URL = server.URL + "/grafana"
+	s.connectors.Grafana["grafana"] = grafana.New(src, upstream.HTTPClient(src, nil))
+	if _, err := s.Dashboard(ctx, dashboardIdentity(dashboardsGrant), "shop-api", ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if lookups != 1 {
+		t.Errorf("%d lookups after cancelling, want 1", lookups)
+	}
 }
 
 func TestDashboardFailsOnOtherLookupErrors(t *testing.T) {

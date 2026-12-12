@@ -12,7 +12,7 @@ const dashboardJSON = `{"data":{"uid":"shop-api","title":"Shop API","folder":"Sh
 "panels":[{"id":1,"title":"Up","type":"stat","datasource":{"type":"prometheus","uid":"prom-1","name":"Prometheus"},
 "targets":[{"refId":"A","field":"expr","query":"up{job=\"$job\"}"},{"refId":"B","hide":true,"datasource":{"type":"postgres","uid":"pg-1"},"field":"rawSql","query":"SELECT 1"}]},
 {"row":"Library","id":6,"title":"Gone","type":"","libraryPanel":{"uid":"lib-gone","unresolved":true},"targets":[]},
-{"id":7,"title":"CSV","type":"table","targets":[{"refId":"A","raw":"{\"csvContent\":\"a,b\"}","rawTruncated":true}]}]},
+{"id":7,"title":"Snapshot","type":"table","targets":[{"refId":"A","fields":["queryType","snapshot"],"queryType":"snapshot"}]}]},
 "meta":{"sources":[{"kind":"grafana","url":"https://grafana.example.com/d/shop-api"}],"truncated":true}}`
 
 func TestRenderDashboard(t *testing.T) {
@@ -27,10 +27,10 @@ func TestRenderDashboard(t *testing.T) {
 		`  A expr: up{job="$job"}`,
 		"  B (hidden) postgres/pg-1 rawSql: SELECT 1",
 		"",
-		"## Library / Gone [] (library panel lib-gone not readable)",
+		"## Library / Gone [] (library panel lib-gone not resolved: 403/404, invalid UID or the lookup cap)",
 		"",
-		"## CSV [table]",
-		`  A raw: {"csvContent":"a,b"}…`,
+		"## Snapshot [table]",
+		"  A queryType snapshot fields: queryType,snapshot",
 	}
 	got := renderBoth(t, dashboardJSON, renderDashboard)
 	if !slices.Equal(got, want) {

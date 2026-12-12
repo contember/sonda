@@ -63,7 +63,7 @@ func renderDashboard(w io.Writer, resp api.Response[api.Dashboard]) {
 			line += " " + datasourceText(p.Datasource)
 		}
 		if p.LibraryPanel != nil && p.LibraryPanel.Unresolved {
-			line += " (library panel " + p.LibraryPanel.UID + " not readable)"
+			line += " (library panel " + valueOrDash(p.LibraryPanel.UID) + " not resolved: 403/404, invalid UID or the lookup cap)"
 		}
 		fmt.Fprintln(w, line)
 		for _, t := range p.Targets {
@@ -77,12 +77,11 @@ func renderDashboard(w io.Writer, resp api.Response[api.Dashboard]) {
 			switch {
 			case t.Query != "":
 				fmt.Fprintf(w, "%s %s: %s\n", prefix, t.Field, t.Query)
-			case t.Raw != "":
-				suffix := ""
-				if t.RawTruncated {
-					suffix = "…"
+			case len(t.Fields) > 0 || t.QueryType != "":
+				if t.QueryType != "" {
+					prefix += " queryType " + t.QueryType
 				}
-				fmt.Fprintf(w, "%s raw: %s%s\n", prefix, t.Raw, suffix)
+				fmt.Fprintf(w, "%s fields: %s\n", prefix, listOrDash(t.Fields))
 			default:
 				fmt.Fprintln(w, prefix)
 			}

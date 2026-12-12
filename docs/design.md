@@ -64,7 +64,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
 | JWKS reads | `GET /v1/jwks` under the `handshake` grant: one credential-free GET of a public key set, answered with each key's public description and a `privateMembers` flag | A new capability; returning the body; following redirects | An identity that cannot reach a server itself needs to see which keys it publishes. It reaches the same public addresses as a handshake, so the same grant fits. The body may hold private members, so it never leaves Sonda. A redirect would need every hop re-vetted; refusing it keeps one vetted address per request, and a key set is served at its URL. |
 | Dashboard reads | `GET /v1/dashboards/{uid}` through the existing `grafana` source with a Viewer token: variables, panels and the query text of each target, never data | Running the panel queries through Grafana (`/api/ds/query`); a new source type | The agent reproduces a dashboard by running its queries itself through a service it is granted, so data stays scoped per service. Running them through Grafana would read data with a token that sees the whole organization. The alerts source already holds the right token. |
-| Dashboards grant | A server-wide capability `dashboards`, granted by name only, stored in `identity_dashboard_grants` | A per-project capability; a per-service binding of dashboard UIDs; storing it with `handshake` in `identity_server_grants` | The token sees every dashboard of the organization, and their queries name metrics, logs and labels of every project, so a grant cannot be narrower than all of them. Binding dashboard UIDs per service would need a config change for every new dashboard and still expose the other projects' queries on a shared dashboard. A Sonda that reads `identity_server_grants` fails on a capability it does not know, so an older Sonda would reject the whole identity; a table of its own is ignored by it. |
+| Dashboards grant | A server-wide capability `dashboards`, granted by name only, stored in `identity_dashboard_grants`; it opens every configured `grafana` source | A per-project capability; a per-service binding of dashboard UIDs; a grant per `grafana` source; storing it with `handshake` in `identity_server_grants` | The token sees every dashboard of the organization, and their queries name metrics, logs and labels of every project, so a grant cannot be narrower than all of them. Binding dashboard UIDs per service would need a config change for every new dashboard and still expose the other projects' queries on a shared dashboard. A Sonda that reads `identity_server_grants` fails on a capability it does not know, so an older Sonda would reject the whole identity; a table of its own is ignored by it. A grant per source would make the grant name a source; a deployment that needs the split configures only the Grafana organizations every granted identity may see. |
 | Workspaces | One server = one workspace | Multi-workspace in v1 | No current need. Nothing in the model prevents adding it later. |
 
 ## 2. Domain model
@@ -716,7 +716,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 ### Grafana dashboards specifics
 
 - `GET /v1/dashboards/{uid}` needs the `dashboards` grant (`not_found` without it, as for an
-  unknown service). `source` names a `grafana` source; it may be left out when exactly one is
+  unknown service). The grant opens every configured `grafana` source; there is no grant per
+  source. `source` names a `grafana` source; it may be left out when exactly one is
   configured, is `invalid_request` listing the names when several are, and `not_found` when it
   names no `grafana` source or none is configured. The UID must be 1 to 40 letters, digits,
   `-` or `_` (Grafana's charset), else `invalid_request` before any upstream call; it is
@@ -724,9 +725,12 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - Upstream calls: `GET /api/dashboards/uid/{uid}` (404 is `not_found`, 403 for a folder the
   token may not see is `upstream_error`), `GET /api/library-elements/{uid}` once per library
   panel UID (at most 50), and `GET /api/datasources/uid/{uid}` once per distinct datasource UID
-  (at most 20) for its name; only `uid`, `name` and `type` are decoded. A Viewer usually gets 403
-  there: the datasource keeps type and UID without a name, and a 403 or 404 for a library panel
-  marks it `unresolved` with the dashboard's copy. Other failures fail the request. Sonda never
+  for its name, for the first 20 distinct UIDs in dashboard order (collection stops there); only
+  `uid`, `name` and `type` are decoded. A Viewer usually gets 403 there: the datasource keeps
+  type and UID without a name. A library panel that is not resolved (403 or 404, an invalid
+  UID, which is then reported empty, or past the cap) is marked `unresolved` and keeps the
+  dashboard's copy. Other failures fail the request, and a cancelled or timed-out request stops
+  the lookups. Sonda never
   calls `/api/ds/query` or any endpoint that returns data, and never looks up UIDs of Grafana's
   built-in datasources (type `datasource`) or variable references.
 - Panels are flattened in dashboard order. A row is not a panel: the panels after an expanded
@@ -737,16 +741,20 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   a variable reference (`$var`, `${var}`, `[[var]]`) in `variable`.
 - A target reports `refId`, `datasource`, `hide`, and the text of the first non-empty string
   among `expr`, `query`, `rawSql`, `expression`, `logql`, `queryText`, `rawQuery`, `sql` and
-  `target`, naming the field. Without one, `raw` is the target's JSON without `refId`,
-  `datasource`, `hide`, `key`, `editorMode` and `datasourceId`, redacted and cut to 2048 bytes
-  (`rawTruncated`).
+  `target`, naming the field. Without one, the target reports only the sorted names of its
+  fields (`fields`, without `refId`, `datasource`, `hide`, `key`, `editorMode` and
+  `datasourceId`) and its `queryType` when that is a string, never a value: such a target can
+  hold data itself, e.g. the frames of a `snapshot` query of Grafana's built-in datasource, or
+  TestData's `csvContent` and `rawFrameContent`. A denylist of such fields would stay
+  incomplete.
 - Variables report name, type, label, datasource and query (the text of a query object, or its
   `definition`). `current` is reported only for `custom`, `constant`, `interval`, `textbox` and
   `datasource` variables: a person wrote it or it names a datasource. A query variable's value
   was read from a datasource, so it is data and left out. Constant and textbox values are
   redacted.
-- Query text is not redacted: it is what the agent asks for. Descriptions and raw targets are.
-  Everything but IDs, types and flags is written by people and listed in `meta.untrusted`.
+- Query text is not redacted: it is what the agent asks for. Descriptions are. Everything but
+  numeric IDs and flags is written by people or plugins and listed in `meta.untrusted`, panel
+  and variable types and library panel UIDs included.
 - Variables, then panels, are kept in order while they fit into 3/4 of `max_response_bytes`;
   the rest is left out and the response marked `truncated`.
 - The link is the source URL without credentials or query, plus `/d/{uid}`.
@@ -1669,7 +1677,8 @@ Rules:
 - **Dashboards.** The `grafana` source's token sees every dashboard of the organization, and
   their queries name metrics, log streams, labels and tables of every project in it. So the
   `dashboards` grant is server-wide and must be named; no project grant or wildcard implies
-  it. Sonda returns query text, never data: the agent runs a query through a service it is
+  it. It opens every configured `grafana` source; configure only Grafana organizations whose
+  dashboards every granted identity may see. Sonda returns query text, never data: the agent runs a query through a service it is
   granted, which scopes it as usual. Use a Viewer service account; it cannot read datasource
   settings, so names may be missing. Sonda decodes only a datasource's UID, name and type.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,

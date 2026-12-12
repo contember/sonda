@@ -1262,8 +1262,9 @@ type DashboardPanel struct {
 type LibraryPanel struct {
 	UID  string `json:"uid"`
 	Name string `json:"name,omitempty"`
-	// Unresolved reports that Grafana did not return the library panel (403 or 404), so the
-	// panel is the dashboard's copy, which may hold no queries.
+	// Unresolved reports that the library panel was not resolved: Grafana answered 403 or 404,
+	// the UID is invalid (then UID is empty) or the lookup cap was reached. The panel is then the
+	// dashboard's copy, which may hold no queries.
 	Unresolved bool `json:"unresolved,omitempty"`
 }
 
@@ -1283,8 +1284,10 @@ type DashboardTarget struct {
 	// Field names the target field the query text came from: expr, query, rawSql, …
 	Field string `json:"field,omitempty"`
 	Query string `json:"query,omitempty"`
-	// Raw is the target's JSON without refId, datasource and editor state, when no known query
-	// field holds text; at most 2048 bytes, then RawTruncated.
-	Raw          string `json:"raw,omitempty"`
-	RawTruncated bool   `json:"rawTruncated,omitempty"`
+	// Fields are the sorted names of the target's fields when no known query field holds text,
+	// without refId, datasource, hide and editor state. Their values are never returned: such a
+	// target can hold data itself, e.g. a snapshot's frames.
+	Fields []string `json:"fields,omitempty"`
+	// QueryType is the target's queryType when it has no query field, e.g. snapshot.
+	QueryType string `json:"queryType,omitempty"`
 }

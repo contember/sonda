@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/contember/sonda/internal/apierr"
@@ -162,15 +164,18 @@ var queryFields = []string{"expr", "query", "rawSql", "expression", "logql", "qu
 // targetNoise are target fields that are reported separately or are editor state.
 var targetNoise = []string{"refId", "datasource", "hide", "key", "editorMode", "datasourceId"}
 
-// Target is one query of a panel. Query is the text of the first known query field; without
-// one, Raw is the target's JSON without the noise fields.
+// Target is one query of a panel. Query is the text of the first known query field. Without
+// one, only the names of the target's other fields and its queryType are kept: such a target
+// can hold data itself (a snapshot's frames, TestData's CSV), so its values never leave here.
 type Target struct {
 	RefID      string
 	Datasource *DatasourceRef
 	Hide       bool
 	Field      string
 	Query      string
-	Raw        []byte
+	// Fields are the sorted names of the other fields of a target without a query field.
+	Fields    []string
+	QueryType string
 }
 
 func (t *Target) UnmarshalJSON(data []byte) error {
@@ -192,17 +197,11 @@ func (t *Target) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 	}
+	t.QueryType = stringField(fields, "queryType")
 	for _, name := range targetNoise {
 		delete(fields, name)
 	}
-	if len(fields) == 0 {
-		return nil
-	}
-	raw, err := json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	t.Raw = raw
+	t.Fields = slices.Sorted(maps.Keys(fields))
 	return nil
 }
 
