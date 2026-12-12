@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/connector/cloudflare"
 	"github.com/contember/sonda/internal/policy"
@@ -29,10 +30,12 @@ const (
 type r2Logs struct {
 	scope  authz.R2LogScope
 	client *cloudflare.Client
+	// searchBytes bounds the bytes one search receives, maxR2SearchBytes.
+	searchBytes int64
 }
 
 func newR2Logs(scope authz.R2LogScope, client *cloudflare.Client) logBackend {
-	return &r2Logs{scope: scope, client: client}
+	return &r2Logs{scope: scope, client: client, searchBytes: maxR2SearchBytes}
 }
 
 func (b *r2Logs) dialect() api.Dialect { return api.DialectR2Object }
@@ -46,8 +49,9 @@ type r2Entry struct {
 }
 
 // search reads the objects modified in the range, newest first, until it has limit matching
-// lines, read maxR2SearchObjects objects or maxR2SearchBytes. The total counts the matches in
-// the objects read, a lower bound when it stopped early or an object was cut.
+// lines, read maxR2SearchObjects objects or searchBytes. The total counts the matches in
+// the objects read, a lower bound when it stopped early, cut an object or skipped one deleted
+// or shrunk since the listing.
 func (b *r2Logs) search(ctx context.Context, r api.TimeRange, f policy.LogFilter, limit int) (logSearch, error) {
 	filter, err := policy.R2Search(f)
 	if err != nil {
@@ -61,21 +65,26 @@ func (b *r2Logs) search(ctx context.Context, r api.TimeRange, f policy.LogFilter
 	}
 	result := logSearch{query: query, source: b.sourceRef(query)}
 	var matched []r2Entry
-	read := 0
+	var read int64
 	for i, object := range objects {
-		if len(matched) >= limit || i == maxR2SearchObjects || read >= maxR2SearchBytes {
+		remaining := b.searchBytes - read
+		if len(matched) >= limit || i == maxR2SearchObjects || remaining <= 0 {
 			result.totalLowerBound = true
 			break
 		}
-		data, cut, err := b.client.R2Read(ctx, b.scope, object)
+		content, err := b.client.R2Read(ctx, b.scope, object, remaining)
+		if e, ok := apierr.As(err); ok && e.Code == api.CodeNotFound {
+			result.totalLowerBound = true
+			continue
+		}
 		if err != nil {
 			return logSearch{}, err
 		}
-		read += len(data)
-		if cut {
+		read += content.Read
+		if content.StartCut || content.EndCut {
 			result.totalLowerBound, result.truncated = true, true
 		}
-		for _, e := range b.entries(object, data, cut) {
+		for _, e := range b.entries(object, content) {
 			if e.time.Before(r.From) || e.time.After(r.To) || !filter.Match(e.labels, e.line) {
 				continue
 			}
@@ -124,13 +133,13 @@ func (b *r2Logs) query(ctx context.Context, r api.TimeRange, text string, limit 
 	if err != nil {
 		return logQuery{}, err
 	}
-	data, cut, err := b.client.R2Read(ctx, b.scope, object)
+	content, err := b.client.R2Read(ctx, b.scope, object, cloudflare.MaxR2ObjectBytes)
 	if err != nil {
 		return logQuery{}, err
 	}
 	var dropped bool
-	result.streams, dropped = newestStreams(b.entries(object, data, cut), limit)
-	result.truncated = cut || dropped
+	result.streams, dropped = newestStreams(b.entries(object, content), limit)
+	result.truncated = content.StartCut || content.EndCut || dropped
 	return result, nil
 }
 
@@ -167,15 +176,16 @@ type r2Line struct {
 // entries splits an object into lines. A JSON object with a numeric ts and a string text is a
 // line at that time with its stream as a label; any other line is text at the object's
 // modification time. A cut object is labelled with what was read.
-func (b *r2Logs) entries(object cloudflare.R2Object, data []byte, cut bool) []r2Entry {
+func (b *r2Logs) entries(object cloudflare.R2Object, content cloudflare.R2Content) []r2Entry {
 	key := b.relative(object.Key)
 	plain := map[string]string{"key": key}
-	if cut {
-		plain["cut"] = fmt.Sprintf("read the last %d MiB", cloudflare.MaxR2ObjectBytes>>20)
+	cut := r2CutLabel(content)
+	if cut != "" {
+		plain["cut"] = cut
 	}
 	streams := map[string]map[string]string{}
 	var entries []r2Entry
-	for seq, raw := range bytes.Split(data, []byte("\n")) {
+	for seq, raw := range bytes.Split(content.Data, []byte("\n")) {
 		raw = bytes.TrimRight(raw, "\r")
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -186,8 +196,8 @@ func (b *r2Logs) entries(object cloudflare.R2Object, data []byte, cut bool) []r2
 			if parsed.Stream != nil {
 				if labels = streams[*parsed.Stream]; labels == nil {
 					labels = map[string]string{"key": key, "stream": *parsed.Stream}
-					if cut {
-						labels["cut"] = plain["cut"]
+					if cut != "" {
+						labels["cut"] = cut
 					}
 					streams[*parsed.Stream] = labels
 				}
@@ -198,6 +208,31 @@ func (b *r2Logs) entries(object cloudflare.R2Object, data []byte, cut bool) []r2
 		entries = append(entries, r2Entry{time: object.LastModified, seq: seq, labels: plain, line: string(raw)})
 	}
 	return entries
+}
+
+// r2CutLabel says which part of an object a read kept, or "" for all of it.
+func r2CutLabel(c cloudflare.R2Content) string {
+	size := byteSize(c.Read)
+	switch {
+	case c.StartCut && c.EndCut:
+		return "read " + size + " from the middle; the object grew while it was read"
+	case c.StartCut:
+		return "read the last " + size
+	case c.EndCut:
+		return "read the first " + size + "; the object grew while it was read"
+	}
+	return ""
+}
+
+// byteSize renders n in whole MiB when it is one, else in KiB rounded down, or in bytes.
+func byteSize(n int64) string {
+	switch {
+	case n >= 1<<20 && n%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", n>>20)
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KiB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // newestStreams keeps the newest limit entries, the later line first at equal times, as one

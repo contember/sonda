@@ -96,11 +96,18 @@ func (f *fakeR2) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rng := r.Header.Get("Range"); rng != "" {
 		f.ranges = append(f.ranges, rng)
 		start, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rng, "bytes="), "-"))
+		if start >= len(body) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			fmt.Fprint(w, "<Error><Code>InvalidRange</Code></Error>")
+			return
+		}
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(body)-1, len(body)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)-start))
 		w.WriteHeader(http.StatusPartialContent)
 		fmt.Fprint(w, body[start:])
 		return
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	fmt.Fprint(w, body)
 }
 
@@ -208,7 +215,7 @@ func TestR2RefusesKeysOutsideThePrefix(t *testing.T) {
 		t.Error("listed a prefix that only starts like the scope's")
 	}
 	for _, key := range []string{"other/secret", "/runs/a", "runs/../other/secret", "runs/./a", `runs\..\other`, "runsx/a"} {
-		if _, _, err := client.R2Read(ctx, scope, R2Object{Key: key, Size: 1}); err == nil {
+		if _, err := client.R2Read(ctx, scope, R2Object{Key: key, Size: 1}, MaxR2ObjectBytes); err == nil {
 			t.Errorf("read %q", key)
 		}
 		if _, err := client.R2Stat(ctx, scope, key); err == nil {
@@ -228,9 +235,9 @@ func TestR2StatAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, cut, err := client.R2Read(ctx, scope, object)
-	if err != nil || cut || string(data) != "line 1\nline 2\n" {
-		t.Errorf("read = %q, cut %v, err %v", data, cut, err)
+	content, err := client.R2Read(ctx, scope, object, MaxR2ObjectBytes)
+	if err != nil || content.StartCut || content.EndCut || content.Read != 14 || string(content.Data) != "line 1\nline 2\n" {
+		t.Errorf("read = %+v, err %v", content, err)
 	}
 	if len(f.ranges) != 0 {
 		t.Errorf("small object read with range %q", f.ranges)
@@ -250,15 +257,95 @@ func TestR2ReadCutsLargeObjectsToTheirEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, cut, err := client.R2Read(context.Background(), scope, object)
+	content, err := client.R2Read(context.Background(), scope, object, MaxR2ObjectBytes+100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cut || string(data) != "last line\n" {
-		t.Errorf("cut %v, data %q…", cut, data[:min(len(data), 40)])
+	if !content.StartCut || content.EndCut || content.Read != MaxR2ObjectBytes || string(content.Data) != "last line\n" {
+		t.Errorf("start cut %v, end cut %v, read %d, data %q…", content.StartCut, content.EndCut, content.Read, content.Data[:min(len(content.Data), 40)])
 	}
 	if want := fmt.Sprintf("bytes=%d-", len(head+tail)-MaxR2ObjectBytes); !slices.Equal(f.ranges, []string{want}) {
 		t.Errorf("ranges = %q, want %q", f.ranges, want)
+	}
+}
+
+func TestR2ReadStaysWithinTheLimit(t *testing.T) {
+	f := &fakeR2{objects: map[string]string{"runs/a": "first line\nsecond line\nthird line\n"}}
+	client, scope := r2Setup(t, f)
+	ctx := context.Background()
+	object, err := client.R2Stat(ctx, scope, "runs/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := client.R2Read(ctx, scope, object, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !content.StartCut || content.EndCut || content.Read != 15 || string(content.Data) != "third line\n" {
+		t.Errorf("read = %+v (%q)", content, content.Data)
+	}
+	if want := fmt.Sprintf("bytes=%d-", object.Size-15); !slices.Equal(f.ranges, []string{want}) {
+		t.Errorf("ranges = %q, want %q", f.ranges, want)
+	}
+	if _, err := client.R2Read(ctx, scope, object, 0); err == nil {
+		t.Error("read without a budget")
+	}
+}
+
+func TestR2ReadOfAnObjectChangedAfterListing(t *testing.T) {
+	f := &fakeR2{objects: map[string]string{"runs/small": "one\n", "runs/big": "0123456789\nabcdefghij\n"}}
+	client, scope := r2Setup(t, f)
+	ctx := context.Background()
+	small, err := client.R2Stat(ctx, scope, "runs/small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	big, err := client.R2Stat(ctx, scope, "runs/big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.objects["runs/small"] = "one\ntwo\nthree, still being written"
+	content, err := client.R2Read(ctx, scope, small, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content.StartCut || !content.EndCut || content.Read != 12 || string(content.Data) != "one\ntwo\n" {
+		t.Errorf("grown object = %+v (%q)", content, content.Data)
+	}
+
+	f.objects["runs/big"] = "0123456789\nabcdefghij\nklm\nnopqrstuvwxyz\n"
+	content, err = client.R2Read(ctx, scope, big, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !content.StartCut || !content.EndCut || string(content.Data) != "abcdefghij\n" {
+		t.Errorf("grown ranged object = %+v (%q)", content, content.Data)
+	}
+
+	f.objects["runs/big"] = "0\n"
+	_, err = client.R2Read(ctx, scope, big, 16)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeNotFound {
+		t.Errorf("shrunk object: %v", err)
+	}
+	delete(f.objects, "runs/small")
+	_, err = client.R2Read(ctx, scope, small, 16)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeNotFound {
+		t.Errorf("deleted object: %v", err)
+	}
+}
+
+func TestR2ListingBoundsPagesOfSkippedKeys(t *testing.T) {
+	f := &fakeR2{objects: map[string]string{}}
+	for i := range 2*maxR2ListPages + 2 {
+		f.objects[fmt.Sprintf("runs/./%03d", i)] = "x"
+	}
+	client, scope := r2Setup(t, f)
+	_, err := client.R2Objects(context.Background(), scope, "runs/")
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeLimitExceeded {
+		t.Errorf("err = %v", err)
+	}
+	if len(f.requests) != maxR2ListPages {
+		t.Errorf("%d list calls, want %d", len(f.requests), maxR2ListPages)
 	}
 }
 

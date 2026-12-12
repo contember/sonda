@@ -21,6 +21,7 @@ import (
 	"github.com/contember/sonda/internal/connector/cloudflare"
 	"github.com/contember/sonda/internal/connector/upstream"
 	"github.com/contember/sonda/internal/identities"
+	"github.com/contember/sonda/internal/policy"
 	"github.com/contember/sonda/internal/store"
 )
 
@@ -36,6 +37,8 @@ type fakeRunLogs struct {
 	mu      sync.Mutex
 	objects map[string]r2Object
 	gets    []string
+	// afterList changes the objects once, after the first listing.
+	afterList func(map[string]r2Object)
 }
 
 type runLogsList struct {
@@ -75,6 +78,10 @@ func (f *fakeRunLogs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result.Contents = append(result.Contents, runLogsObject{Key: k, Size: len(f.objects[k].body), LastModified: f.objects[k].modified.Format(time.RFC3339)})
 		}
 		_ = xml.NewEncoder(w).Encode(result)
+		if f.afterList != nil {
+			f.afterList(f.objects)
+			f.afterList = nil
+		}
 		return
 	}
 	f.gets = append(f.gets, key)
@@ -86,11 +93,18 @@ func (f *fakeRunLogs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if rng := r.Header.Get("Range"); rng != "" {
 		start, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(rng, "bytes="), "-"))
+		if start >= len(object.body) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			fmt.Fprint(w, "<Error><Code>InvalidRange</Code></Error>")
+			return
+		}
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, len(object.body)-1, len(object.body)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(object.body)-start))
 		w.WriteHeader(http.StatusPartialContent)
 		fmt.Fprint(w, object.body[start:])
 		return
 	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(object.body)))
 	fmt.Fprint(w, object.body)
 }
 
@@ -271,6 +285,75 @@ func TestR2LargeObjectIsCut(t *testing.T) {
 	}
 	if search.Data.Total != 1 || !search.Data.TotalLowerBound || !search.Meta.Truncated {
 		t.Errorf("search total %d, lower bound %v, truncated %v", search.Data.Total, search.Data.TotalLowerBound, search.Meta.Truncated)
+	}
+}
+
+// r2Backend is the R2 logs backend of the run-logs service with a search byte budget.
+func r2Backend(t *testing.T, s *Service, identity *authz.Identity, searchBytes int64) *r2Logs {
+	t.Helper()
+	scope, err := s.authz.LogScope(identity, "run-logs", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, ok := scope.R2()
+	if !ok {
+		t.Fatal("not an R2 scope")
+	}
+	return &r2Logs{scope: r2, client: s.connectors.Cloudflare["cf"], searchBytes: searchBytes}
+}
+
+func TestR2SearchStaysWithinItsByteBudget(t *testing.T) {
+	fake := &fakeRunLogs{objects: map[string]r2Object{}}
+	line := ndjson(10*time.Minute, "stderr", "error: step failed") + "\n"
+	for i := range 4 {
+		// Each object is 3 lines; the newest is read first.
+		fake.objects[fmt.Sprintf("runs/r%d/logs.ndjson", i)] = r2Object{modified: runAt.Add(time.Duration(10+i) * time.Minute), body: strings.Repeat(line, 3)}
+	}
+	s, identity := runLogsService(t, fake)
+	budget := int64(len(line)*3 + len(line) + 10) // one whole object and part of the next
+	b := r2Backend(t, s, identity, budget)
+	r := api.TimeRange{From: runAt, To: runAt.Add(time.Hour)}
+	result, err := b.search(context.Background(), r, policy.LogFilter{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.gets) != 2 || fake.gets[0] != "runs/r3/logs.ndjson" || fake.gets[1] != "runs/r2/logs.ndjson" {
+		t.Errorf("gets = %q", fake.gets)
+	}
+	// The second object is read from its end within what is left of the budget: one line.
+	if result.total != 4 || !result.totalLowerBound || !result.truncated {
+		t.Errorf("total %d, lower bound %v, truncated %v", result.total, result.totalLowerBound, result.truncated)
+	}
+	var cut []string
+	for _, stream := range result.streams {
+		if stream.Labels["key"] == "r2/logs.ndjson" {
+			cut = append(cut, stream.Labels["cut"])
+		}
+	}
+	if want := fmt.Sprintf("read the last %d bytes", len(line)+10); len(cut) != 1 || cut[0] != want {
+		t.Errorf("cut labels = %q", cut)
+	}
+}
+
+func TestR2SearchSkipsObjectsGoneSinceTheListing(t *testing.T) {
+	fake := runLogsFixture()
+	// After the listing, the newest object is deleted and the next one shrinks.
+	fake.afterList = func(objects map[string]r2Object) {
+		delete(objects, "runs/r2/logs.ndjson")
+		objects["runs/r1/logs.ndjson"] = r2Object{modified: runAt.Add(6 * time.Minute), body: "x"}
+	}
+	s, identity := runLogsService(t, fake)
+	// A budget below the object sizes makes every read ranged, so the shrunk object fails its range.
+	b := r2Backend(t, s, identity, 20)
+	result, err := b.search(context.Background(), api.TimeRange{From: runAt, To: runAt.Add(time.Hour)}, policy.LogFilter{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fake.gets, []string{"runs/r2/logs.ndjson", "runs/r1/logs.ndjson", "runs/r1/status.json"}) {
+		t.Errorf("gets = %q", fake.gets)
+	}
+	if !result.totalLowerBound || len(result.streams) != 1 || result.streams[0].Labels["key"] != "r1/status.json" {
+		t.Errorf("lower bound %v, streams %+v", result.totalLowerBound, result.streams)
 	}
 }
 

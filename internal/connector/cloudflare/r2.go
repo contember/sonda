@@ -28,6 +28,9 @@ const (
 	MaxR2ObjectBytes = 8 << 20
 	// MaxR2Objects bounds the objects one listing returns, ten list calls.
 	MaxR2Objects = 10_000
+	// maxR2ListPages bounds the list calls of one listing, whatever their keys; R2 returns up
+	// to 1000 keys a page.
+	maxR2ListPages = 20
 )
 
 // r2API is the part of the S3 client the R2 reads use.
@@ -67,7 +70,10 @@ func (c *Client) R2Objects(ctx context.Context, scope authz.R2LogScope, prefix s
 	}
 	input := &s3.ListObjectsV2Input{Bucket: sdkaws.String(scope.Bucket()), Prefix: sdkaws.String(prefix)}
 	var objects []R2Object
-	for {
+	for page := 1; ; page++ {
+		if page > maxR2ListPages {
+			return nil, apierr.New(api.CodeLimitExceeded, "more than %d list pages under %s; narrow the prefix, or expire old objects with a lifecycle rule", maxR2ListPages, prefix)
+		}
 		out, err := c.r2.ListObjectsV2(ctx, input)
 		if err != nil {
 			return nil, c.r2Error("ListObjectsV2", err)
@@ -113,43 +119,64 @@ func (c *Client) R2Stat(ctx context.Context, scope authz.R2LogScope, key string)
 	return R2Object{Key: key, Size: sdkaws.ToInt64(o.Size), LastModified: sdkaws.ToTime(o.LastModified)}, nil
 }
 
-// R2Read reads an object under the scope's prefix: all of it, or its last MaxR2ObjectBytes
-// from the first whole line on, with cut true.
-func (c *Client) R2Read(ctx context.Context, scope authz.R2LogScope, object R2Object) ([]byte, bool, error) {
+// R2Content is what a read kept of an object: whole lines only. StartCut means the start of
+// the object is missing, EndCut its end (it grew after it was listed). Read counts the bytes
+// received, including the partial lines dropped.
+type R2Content struct {
+	Data     []byte
+	StartCut bool
+	EndCut   bool
+	Read     int64
+}
+
+// R2Read reads at most limit bytes, and never more than MaxR2ObjectBytes, of an object under
+// the scope's prefix: all of it, or its last bytes from the first whole line on. An object
+// deleted or shrunk since it was listed is not_found.
+func (c *Client) R2Read(ctx context.Context, scope authz.R2LogScope, object R2Object, limit int64) (R2Content, error) {
 	if err := c.r2Ready(scope); err != nil {
-		return nil, false, err
+		return R2Content{}, err
 	}
 	if err := c.checkR2Key(scope, object.Key); err != nil {
-		return nil, false, err
+		return R2Content{}, err
 	}
+	if limit <= 0 {
+		return R2Content{}, fmt.Errorf("source %s: R2 read of %s with no byte budget", c.source.Name, object.Key)
+	}
+	limit = min(limit, MaxR2ObjectBytes)
 	input := &s3.GetObjectInput{Bucket: sdkaws.String(scope.Bucket()), Key: sdkaws.String(object.Key)}
-	cut := object.Size > MaxR2ObjectBytes
-	if cut {
-		input.Range = sdkaws.String(fmt.Sprintf("bytes=%d-", object.Size-MaxR2ObjectBytes))
+	var content R2Content
+	content.StartCut = object.Size > limit
+	if content.StartCut {
+		input.Range = sdkaws.String(fmt.Sprintf("bytes=%d-", object.Size-limit))
 	}
 	out, err := c.r2.GetObject(ctx, input)
 	if err != nil {
-		return nil, false, c.r2Error("GetObject", err)
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidRange" {
+			return R2Content{}, apierr.NotFound("object %q shrank after it was listed", strings.TrimPrefix(object.Key, scope.Prefix()))
+		}
+		return R2Content{}, c.r2Error("GetObject", err)
 	}
 	defer out.Body.Close()
-	if cut && out.ContentRange == nil {
-		return nil, false, apierr.Upstream("source %s: R2 ignored the range of %s", c.source.Name, object.Key)
+	if content.StartCut && out.ContentRange == nil {
+		return R2Content{}, apierr.Upstream("source %s: R2 ignored the range of %s", c.source.Name, object.Key)
 	}
-	data, err := io.ReadAll(io.LimitReader(out.Body, MaxR2ObjectBytes+1))
+	data, err := io.ReadAll(io.LimitReader(out.Body, limit))
 	if err != nil {
-		return nil, false, c.r2Error("GetObject", err)
+		return R2Content{}, c.r2Error("GetObject", err)
 	}
-	if len(data) > MaxR2ObjectBytes {
-		// The object grew since it was listed; keep the bytes that fit.
-		data, cut = data[:MaxR2ObjectBytes], true
+	content.Read = int64(len(data))
+	// The object grew after it was listed when more bytes were sent than read.
+	content.EndCut = out.ContentLength != nil && *out.ContentLength > content.Read
+	// Drop the partial lines at a cut; a read inside one long line keeps it.
+	if i := bytes.IndexByte(data, '\n'); content.StartCut && i >= 0 {
+		data = data[i+1:]
 	}
-	if cut {
-		// The range starts inside a line; drop the partial line.
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			data = data[i+1:]
-		}
+	if i := bytes.LastIndexByte(data, '\n'); content.EndCut && i >= 0 {
+		data = data[:i+1]
 	}
-	return data, cut, nil
+	content.Data = data
+	return content, nil
 }
 
 func (c *Client) r2Ready(scope authz.R2LogScope) error {
