@@ -222,6 +222,13 @@ type Environment struct {
 	Alerts    *AlertBinding
 	Workflows *WorkflowBinding
 	Data      *DataBinding
+	Audit     *AccountBinding
+}
+
+// AccountBinding binds a capability that reads the whole AWS account of its source, in the
+// source's region, e.g. its GuardDuty findings and CloudTrail events.
+type AccountBinding struct {
+	Source *Source
 }
 
 // WorkflowBinding scopes a Cloudflare account to the Workflows whose Worker script is Script.
@@ -466,6 +473,9 @@ func (e *Environment) Capabilities() []api.Capability {
 	}
 	if e.Data != nil {
 		caps = append(caps, api.CapabilityData)
+	}
+	if e.Audit != nil {
+		caps = append(caps, api.CapabilityAudit)
 	}
 	return caps
 }

@@ -865,7 +865,7 @@ func TestParseExistingSourceRules(t *testing.T) {
 		{"prometheus with account", [2]string{"type: prometheus\n", "type: prometheus\n    account_id: acc\n"}, "sources.prom.account_id is allowed only for cloudflare sources"},
 		{"loki with region", [2]string{"type: loki\n", "type: loki\n    region: eu-west-1\n"}, "sources.loki.region is allowed only for aws sources"},
 		{"loki logs with script", [2]string{`logs: { source: loki, selector: '{app="api"}' }`, `logs: { source: loki, selector: '{app="api"}', script: w }`}, "logs.script is not allowed for loki sources"},
-		{"empty environment", [2]string{"            errors: { source: sentry, project: api, environment: production }\n            logs: { source: loki, selector: '{app=\"api\"}' }\n            metrics: { source: prom, selector: '{job=\"api\"}' }\n", "            {}\n"}, "at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows or data is required"},
+		{"empty environment", [2]string{"            errors: { source: sentry, project: api, environment: production }\n            logs: { source: loki, selector: '{app=\"api\"}' }\n            metrics: { source: prom, selector: '{job=\"api\"}' }\n", "            {}\n"}, "at least one of errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data or audit is required"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1702,5 +1702,37 @@ func TestParseR2AndWorkflowsRejections(t *testing.T) {
 				t.Fatalf("error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseAudit(t *testing.T) {
+	const base = `
+sources:
+  aws: { type: aws, region: eu-central-1 }
+  loki: { type: loki, url: "http://loki:3100" }
+projects:
+  platform:
+    services:
+      account:
+        environments:
+          production:
+            audit: AUDIT
+`
+	cfg, err := Parse([]byte(strings.Replace(base, "AUDIT", "{ source: aws }", 1)), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := cfg.Services["account"].Environments["production"]
+	if got := e.Capabilities(); !slices.Equal(got, []api.Capability{api.CapabilityAudit}) || e.Audit.Source.Name != "aws" {
+		t.Errorf("capabilities = %v, binding = %+v", got, e.Audit)
+	}
+	for binding, want := range map[string]string{
+		"{ source: loki }":                      "expected aws",
+		"{ source: aws, log_groups: [/a] }":     "field log_groups not found",
+		"{ source: aws, regions: [us-east-1] }": "field regions not found",
+	} {
+		if _, err := Parse([]byte(strings.Replace(base, "AUDIT", binding, 1)), env(nil)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v, want containing %q", binding, err, want)
+		}
 	}
 }

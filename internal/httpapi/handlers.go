@@ -149,6 +149,46 @@ func (s *Server) resources(r *http.Request) (any, error) {
 	return s.query.Resources(r.Context(), identityFrom(r.Context()), r.PathValue("service"), w, kinds)
 }
 
+// findings reads GuardDuty findings updated in the window.
+func (s *Server) findings(r *http.Request) (any, error) {
+	w, err := windowFromQuery(r)
+	if err != nil {
+		return nil, err
+	}
+	minSeverity, err := intParam(r, "min_severity", 0)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", 0)
+	if err != nil {
+		return nil, err
+	}
+	return s.query.Findings(r.Context(), identityFrom(r.Context()), r.PathValue("service"), api.FindingsRequest{Window: w, MinSeverity: minSeverity, Limit: limit})
+}
+
+// auditEvents reads CloudTrail events in the window; read_only=true includes read-only events.
+func (s *Server) auditEvents(r *http.Request) (any, error) {
+	w, err := windowFromQuery(r)
+	if err != nil {
+		return nil, err
+	}
+	readOnly, err := boolParam(r, "read_only", false)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", 0)
+	if err != nil {
+		return nil, err
+	}
+	params := r.URL.Query()
+	req := api.AuditEventsRequest{Window: w, User: params.Get("user"), Event: params.Get("event"), Resource: params.Get("resource"), ReadOnly: readOnly, Limit: limit}
+	return s.query.AuditEvents(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
+}
+
+func (s *Server) trails(r *http.Request) (any, error) {
+	return s.query.Trails(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))
+}
+
 // alerts takes only env: alerts are current state.
 func (s *Server) alerts(r *http.Request) (any, error) {
 	return s.query.Alerts(r.Context(), identityFrom(r.Context()), r.PathValue("service"), r.URL.Query().Get("env"))

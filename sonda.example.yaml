@@ -224,6 +224,12 @@ projects:
       #   # With CloudWatch metrics, a signal is a mapping with a metric name and a statistic.
       #   signals:
       #     cpu: { metric: CPUUtilization, stat: Average }
+      # A service that stands for the AWS account: GuardDuty findings, CloudTrail events and
+      # trails of the account of aws-prod. Only a grant naming audit opens it, never *.
+      # aws-account:
+      #   environments:
+      #     production:
+      #       audit: { source: aws-prod }
 
       # Web firewall logs hold end users' IP addresses and request headers. aggregate_fields
       # makes the binding aggregate-only: a query must aggregate with stats and may reference

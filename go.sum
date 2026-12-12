@@ -44,10 +44,16 @@ github.com/aws/aws-sdk-go-v2/service/acm v1.52.0 h1:jE6EjC+CeVPthk8lD0Z9H+D/hV8f
 github.com/aws/aws-sdk-go-v2/service/acm v1.52.0/go.mod h1:X+vU8ajhUQBywA7lCt6KDD+6jmOmYpWY/jIv/niZgRM=
 github.com/aws/aws-sdk-go-v2/service/autoscaling v1.83.1 h1:h1lWEDJsjmurRNYklOLquCojuyNTkgsLx1JqZMGWCxY=
 github.com/aws/aws-sdk-go-v2/service/autoscaling v1.83.1/go.mod h1:yGJDvrQt8eeFJhCaaJHBtBmCCce0FhKmQNs+/05AiH4=
+github.com/aws/aws-sdk-go-v2/service/budgets v1.55.0 h1:rjSgpDLuqDQ70UlWumAJj/TLrTPs33x93p6yT42HQYE=
+github.com/aws/aws-sdk-go-v2/service/budgets v1.55.0/go.mod h1:Y46uxp54fkQNEKIf41lGJ4S5gbn5YhKTe93lbBeAL6c=
+github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.66.1 h1:Dm8uo5BsSLGws9Zg8FwGhFylVi945Qw8SM+xFVMhh7I=
+github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.66.1/go.mod h1:TmXtZxs+XYr1ZxcqmtsIsHmrvuybp6xnCFS6RNvWEeA=
 github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.73.3 h1:VmR1+YQW2vc3Sy2fLGSFtijUq9bAOMzzFxNC1zmHiA0=
 github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.73.3/go.mod h1:Q6H59zrEAgECYo4bjSh3IAvr+A+KklmThMoZjqnXbHY=
 github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.89.3 h1:Ko7t4Gcbo6KG3EHz+aE7mNmkGeTnFOCweeqCM8v3k/o=
 github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.89.3/go.mod h1:EPgYb5ANskWf9TqjokpS+1yEMgClBO15HdGU29JiiSM=
+github.com/aws/aws-sdk-go-v2/service/costexplorer v1.77.0 h1:z5sugu0xUeGJq4HvUVY6evHnC2II6GnxUhvZ0KbKAM0=
+github.com/aws/aws-sdk-go-v2/service/costexplorer v1.77.0/go.mod h1:gIt53I1qDvJlI34H3975xOUibVAr4IEcAxzz5oAWyqg=
 github.com/aws/aws-sdk-go-v2/service/ec2 v1.354.0 h1:YD8ki6ntaY990KEz6ngGhhXAqgemXmtG7vLaTIIrspI=
 github.com/aws/aws-sdk-go-v2/service/ec2 v1.354.0/go.mod h1:3xbRIBGZ3YlC119xPhTAVlwJYjnk4soJbEXWAXkWZvQ=
 github.com/aws/aws-sdk-go-v2/service/ecr v1.69.0 h1:6O9n+vB3+aToEoMdK3/jx7t+U31wHot3Cj5S4sVFpp8=
@@ -60,6 +66,8 @@ github.com/aws/aws-sdk-go-v2/service/elasticache v1.66.0 h1:HP2jMQDmq6oQKCwImwXu
 github.com/aws/aws-sdk-go-v2/service/elasticache v1.66.0/go.mod h1:/Jz0HCKEypTWfASmtCsiANCWlpcQGjfBFaZRsrBqceU=
 github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2 v1.67.0 h1:dE4HhLYrAulIanErTJZsVYf47FWJpbN3mBvKdADqrNQ=
 github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2 v1.67.0/go.mod h1:9jg1T5hujDcoa2EAxK+Nn5sRXpqXsgK5FjzT1M+//Ak=
+github.com/aws/aws-sdk-go-v2/service/guardduty v1.103.0 h1:7A1lerZxWK3UP1TbOHwpwB3Rhd7+hNwmDl6G42zeQ6g=
+github.com/aws/aws-sdk-go-v2/service/guardduty v1.103.0/go.mod h1:q69kK/Dd8rZKEQPI1LaXrS2fVE0B350HVlb7MZhKlZM=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 h1:2jIfOe8ZuoStxOkRtVU45zxgvt/qeIRChhm2USOS6g8=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27/go.mod h1:LpMjYa8iT3kMkAxsVCGfyXkBDOOKsziY6S2wSpEvY70=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28 h1:Bqcy3mjd+odq9I2eupgD+ICrIPVY3v4q+n6pulp4Ds0=

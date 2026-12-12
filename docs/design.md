@@ -67,6 +67,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Alerts source | The Prometheus-compatible alerts API of Prometheus/Mimir (`/api/v1/alerts`) or of Grafana-managed alerting (a `grafana` source) | Alertmanager; Grafana's own alerting API | One response shape for both. Alertmanager holds only firing alerts, after grouping and silencing. |
 | Alerts scope | A Prometheus `selector` over the alert labels, applied by Sonda | Upstream filtering | The alerts API has no label filter; it returns every alert the token can read, and Sonda drops those that do not match. |
 | Resource configuration | Under `resources`, a binding list per kind (load balancers, parameter groups, EKS access entries, secrets, security groups, VPCs, ECR repositories, alarms, Auto Scaling groups), read only when listed; a VPC binding covers its NAT gateways, endpoints and Resolver settings; `kinds` selects lists | A capability per kind; reading them for every bound database or cluster; binding each VPC endpoint or NAT gateway | Same question as the other resources (how is it configured, what changed), so one grant. Reading a kind only when listed keeps a role without its describe actions working. Endpoints and NAT gateways are replaced without notice, while the VPC is the stable unit an operator names. A large binding exceeds the response limit, so a read can name the lists it needs. |
+| Audit capability | A capability `audit` on a service that stands for an AWS account: GuardDuty findings, CloudTrail events and trails; the `*` capability does not open it | Serving them under `resources` or `logs`; scoping events to a service's resources | Findings and events are account-wide; IAM cannot narrow `LookupEvents` or GuardDuty to a service. Events carry people's principals and addresses, so existing wildcard grants must not gain them. |
 | Alerts capability | A new capability `alerts` | Serve alerts under `metrics` | Alerts may come from another source than metrics (Grafana), and a grant should name it. |
 | Alerting and recording rules | `GET …/rules` under `alerts`, from the same rulers' Prometheus-compatible rules API (`/api/v1/rules`), with the same binding and selector | A capability of its own; under `metrics`; rules unscoped | The rules are the definitions behind the alerts a grant already shows; a second grant would not protect anything more. Every ruler returns the rules of all services, so the selector scopes them as it scopes alerts. |
 | Rule scope | A rule belongs to the service when its own labels match the selector (a missing label as the empty value), or, for an alerting rule, when one of its active alert instances matches. State and active count cover only those instances | Rule labels only; the ruler's state of the whole rule | Rules usually carry only static labels (`severity`), so the series labels of their instances often decide. A rule shared by services (`up == 0`) would otherwise show as firing for a service whose instances are fine. |
@@ -148,6 +149,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `workflows` | `cloudflare` | `script`: the Worker script whose Workflows the service sees |
   | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
+  | `audit` | `aws` | `source` only: the whole account of the source's credentials, in its region |
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
   `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `r2-object`, `logs-insights`,
@@ -165,7 +167,7 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Grant**: one `(project, environment, capability)`. It covers every service of the project
   that configures the capability in that environment, including services added to the project
   later. It never covers another environment or capability. Capabilities: `errors`, `logs`,
-  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `workflows`, `data`, and the
+  `metrics`, `traces`, `workloads`, `images`, `resources`, `alerts`, `workflows`, `data`, `audit`, and the
   server-wide `handshake` and `dashboards`, which name no project, service or environment and
   are each opened only by a grant of exactly that capability. `data` is never implied by another
   grant, and it is granted per service instead of per project: a `data` grant names one
@@ -176,8 +178,10 @@ Identity ──< Grant (projects × environments × capabilities)
 - **Wildcard grant**: `*` as the project, environment or capability of a project grant matches
   every value in that position, matched on each request, so it also covers projects,
   environments and capabilities configured later. Positions match independently: a wildcard
-  never widens another position. It never covers `data`, `handshake` or `dashboards`, and a `data` grant
-  takes no wildcard. `*` is reserved as a project and environment name.
+  never widens another position. It never covers `data`, `handshake` or `dashboards`, the `*`
+  capability never covers `audit` (a grant must name it, also with `*` as project or
+  environment), and a `data` grant takes no wildcard. `*` is reserved as a project and
+  environment name.
 - **Limits**: server defaults from the config plus per-identity overrides from the store. The
   overrides of the first limits are columns of `identities`; `max_metric_points`, added later,
   is in `identity_limit_overrides`, because the store has no migrations. An older Sonda ignores
@@ -865,6 +869,28 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - An unknown workflow or instance is `not_found`; other upstream failures map as for the
   other Cloudflare calls.
 
+### Audit specifics
+
+- An `audit` binding names only an `aws` source: the account of its credentials, in its
+  region. A service that carries it stands for the account, e.g. `aws-account` in a platform
+  project. Every query is recorded in the audit log like other reads.
+- Findings: `ListDetectors` (the region's detector), `ListFindings` with the criteria
+  `accountId` = the account of Sonda's credentials (an administrator detector also sees its
+  members' findings), `service.archived` = false, `updatedAt` in the range and an optional
+  minimum severity, newest first, then `GetFindings` in batches of 50. A finding of another
+  account or region fails the request with `internal`. Findings are grouped by type, the most
+  severe group first. Titles, descriptions and resource names are redacted and untrusted.
+- Events: `LookupEvents` accepts one lookup attribute, so the most selective filter (event
+  name, then user, then resource) goes to AWS and the others are applied by Sonda; without a
+  filter, `ReadOnly=false` excludes read-only events at the source. Sonda reads at most 500
+  events (LookupEvents allows two calls per second), counts them per event name and returns the
+  newest up to `limit`. Request parameters and response elements are never decoded or returned,
+  as they can hold values a caller sent; an event addressed to another account fails the
+  request. Event history covers management events of the last 90 days in the source's region;
+  global services (IAM, STS sign-in) are recorded in `us-east-1`.
+- Trails: `DescribeTrails` with shadow trails, and `GetTrailStatus` for the trails the account
+  owns; an organization trail of another account has no status.
+
 ### Alerts specifics
 
 - Endpoints used: Prometheus `GET /api/v1/alerts` and `/api/v1/rules` (for Mimir, the source
@@ -1535,6 +1561,9 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/workflows/{w}/instances/{id}` | `workflows` | One instance with its steps (name, type, status, times, duration, attempts, error), redacted and cut params and outputs. Takes only `env` |
 | `/v1/services/{s}/alerts` | `alerts` | Active alerts now: name, state, active since, value, labels, annotations. Takes only `env`. |
 | `/v1/services/{s}/rules` | `alerts` | The service's alerting and recording rules by group: query, `for`, labels, annotations, health, last error; for alerting rules the state and count of the service's active alerts. Takes only `env`. |
+| `/v1/services/{s}/audit/findings` | `audit` | Active GuardDuty findings of the account updated in the range (default 7d), grouped by type; `min_severity`, `limit` (default 50, at most 200) |
+| `/v1/services/{s}/audit/events` | `audit` | CloudTrail events of the account in the range (default 24h), newest first, with counts per event name; `user`, `event`, `resource` (exact), `read_only=true` to include read-only events, `limit` |
+| `/v1/services/{s}/audit/trails` | `audit` | The trails that apply to the region and, for the account's own trails, whether they log and their latest delivery. Takes only `env`. |
 | `/v1/services/{s}/data/schema` | `data` | Entities, fields with types, relations with target and cardinality, unique fields and enums, without denied fields and entities. `entity` (repeatable) selects entities; a schema above 3/4 of `max_response_bytes` comes back as entity names only, marked `truncated` |
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
@@ -1661,6 +1690,8 @@ sonda workflows deploy-runner
 sonda workflows deploy-runner --workflow deploy --status errored --since 2d
 sonda workflow deploy-runner deploy 0f3a9c2e-5d1b-4c8e-9a7f-2b6d4e8c1a03
 sonda logs query example-run-logs '{"prefix": "2026/12/"}'
+sonda audit events aws-account --since 6h --user deploy-bot
+sonda audit findings aws-account --min-severity 4
 sonda result res_8KcW --group 2
 sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
@@ -1930,6 +1961,11 @@ Rules:
   dashboards every granted identity may see. Sonda returns query text, never data: the agent runs a query through a service it is
   granted, which scopes it as usual. Use a Viewer service account; it cannot read datasource
   settings, so names may be missing. Sonda decodes only a datasource's UID, name and type.
+- **Audit.** For `audit`: `guardduty:ListDetectors`, `guardduty:ListFindings`,
+  `guardduty:GetFindings` (limitable to the detector ARN), `cloudtrail:LookupEvents`,
+  `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`. CloudTrail events name the
+  principals and source addresses of the people and systems that called AWS, so the `*`
+  capability does not open `audit`; grant it by name to the identities that investigate.
 - **Deny secret reads on the role.** Add an explicit `Deny` of `secretsmanager:GetSecretValue`,
   `ssm:GetParameter*`, `kms:Decrypt` and `s3:GetObject` to Sonda's role, so a later broad grant
   cannot open them. An explicit Deny wins over every Allow: if Sonda reads log groups encrypted

@@ -221,7 +221,7 @@ func subsumes(w, g identities.Grant) bool {
 	return w.Service == "" && g.Service == "" &&
 		(w.Project == identities.Wildcard || w.Project == g.Project) &&
 		(w.Environment == identities.Wildcard || w.Environment == g.Environment) &&
-		(w.Capability == identities.AnyCapability || w.Capability == g.Capability)
+		((w.Capability == identities.AnyCapability && !identities.NamedOnly(g.Capability)) || w.Capability == g.Capability)
 }
 
 // sortCapabilities orders capabilities as api.Capabilities does, with the wildcard last.

@@ -122,6 +122,8 @@ func backends(env *config.Environment, capabilities []api.Capability) map[api.Ca
 			result[capability] = api.BackendInfo{Source: string(env.Workflows.Source.Type)}
 		case api.CapabilityData:
 			result[capability] = api.BackendInfo{Source: string(env.Data.Source.Type), Dialect: env.Data.Dialect()}
+		case api.CapabilityAudit:
+			result[capability] = api.BackendInfo{Source: string(env.Audit.Source.Type)}
 		}
 	}
 	return result
@@ -302,6 +304,16 @@ func (a *Authorizer) WorkflowScope(identity *Identity, service, env string) (Clo
 		return CloudflareScope{}, err
 	}
 	return CloudflareScope{Target: target, source: environment.Workflows.Source, script: environment.Workflows.Script}, nil
+}
+
+// AuditScope opens the GuardDuty findings and CloudTrail events of the account of the
+// service's audit source.
+func (a *Authorizer) AuditScope(identity *Identity, service, env string) (AccountScope, error) {
+	target, environment, err := a.resolve(identity, service, env, api.CapabilityAudit)
+	if err != nil {
+		return AccountScope{}, err
+	}
+	return AccountScope{Target: target, source: environment.Audit.Source}, nil
 }
 
 func (a *Authorizer) DataScope(identity *Identity, service, env string) (DataScope, error) {
@@ -709,6 +721,15 @@ func (s ImageScope) Repositories() []string { return slices.Clone(s.repositories
 
 // Has reports whether repository is one of the scope's repositories.
 func (s ImageScope) Has(repository string) bool { return slices.Contains(s.repositories, repository) }
+
+// AccountScope opens one capability over the whole AWS account of its source, in the source's
+// region. The connector limits every read to that account, also where AWS could return others.
+type AccountScope struct {
+	Target
+	source *config.Source
+}
+
+func (s AccountScope) Source() *config.Source { return s.source }
 
 // ResourceScope restricts an AWS account to the service's managed resources: RDS clusters,
 // instances and parameter groups, ElastiCache replication groups, ACM certificates, Lambda

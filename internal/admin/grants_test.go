@@ -372,3 +372,13 @@ func TestAddFormOffersWhatTheProjectConfigures(t *testing.T) {
 func sameGrants(a, b []identities.Grant) bool {
 	return len(a) == len(b) && !slices.ContainsFunc(a, func(g identities.Grant) bool { return !slices.Contains(b, g) })
 }
+
+func TestWildcardCapabilityDoesNotSubsumeNamedOnly(t *testing.T) {
+	wildcard := identities.Grant{Project: "*", Environment: "*", Capability: identities.AnyCapability}
+	if subsumes(wildcard, identities.Grant{Project: "shop", Environment: "production", Capability: api.CapabilityAudit}) {
+		t.Error("the * capability must not cover audit")
+	}
+	if !subsumes(wildcard, identities.Grant{Project: "shop", Environment: "production", Capability: api.CapabilityLogs}) {
+		t.Error("the * capability must cover logs")
+	}
+}

@@ -532,6 +532,7 @@ sources:
   loki: { type: loki, url: "http://loki:3100" }
   prom: { type: prometheus, url: "http://prom:9090" }
   content: { type: contember, url: "http://engine", auth: { type: bearer, token: t } }
+  aws: { type: aws, region: eu-central-1 }
 projects:
   crm:
     services:
@@ -541,6 +542,7 @@ projects:
             logs: { source: loki, selector: '{app="crm-api", env="prod"}' }
             metrics: { source: prom, selector: '{job="crm-api", env="prod"}' }
             data: { source: content, project: crm }
+            audit: { source: aws }
           staging:
             logs: { source: loki, selector: '{app="crm-api", env="staging"}' }
             metrics: { source: prom, selector: '{job="crm-api", env="staging"}' }
@@ -604,10 +606,18 @@ func TestWildcardGrants(t *testing.T) {
 			{"shop-api", "production", api.CapabilityMetrics, false},
 			{"crm-api", "production", api.CapabilityLogs, false},
 		}},
-		{"everything except data", identities.Grant{Project: "*", Environment: "*", Capability: "*"}, []access{
+		{"everything except data and audit", identities.Grant{Project: "*", Environment: "*", Capability: "*"}, []access{
 			{"crm-api", "staging", api.CapabilityMetrics, true},
 			{"shop-api", "staging", api.CapabilityLogs, true},
 			{"crm-api", "production", api.CapabilityData, false},
+			{"crm-api", "production", api.CapabilityAudit, false},
+		}},
+		{"audit only where a grant names it", identities.Grant{Project: "crm", Environment: "production", Capability: api.CapabilityAudit}, []access{
+			{"crm-api", "production", api.CapabilityAudit, true},
+			{"crm-api", "production", api.CapabilityLogs, false},
+		}},
+		{"audit named in every project", identities.Grant{Project: "*", Environment: "*", Capability: api.CapabilityAudit}, []access{
+			{"crm-api", "production", api.CapabilityAudit, true},
 		}},
 		{"a wildcard data grant opens nothing", identities.Grant{Project: "*", Environment: "*", Capability: api.CapabilityData}, []access{
 			{"crm-api", "production", api.CapabilityData, false},

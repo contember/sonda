@@ -43,8 +43,12 @@ require (
 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.16 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 // indirect
 	github.com/aws/aws-sdk-go-v2/service/autoscaling v1.83.1 // indirect
+	github.com/aws/aws-sdk-go-v2/service/budgets v1.55.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.66.1 // indirect
+	github.com/aws/aws-sdk-go-v2/service/costexplorer v1.77.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.354.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2 v1.67.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/guardduty v1.103.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.16 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16 // indirect

@@ -99,6 +99,9 @@ const (
 	CapabilityAlerts    Capability = "alerts"
 	CapabilityWorkflows Capability = "workflows"
 	CapabilityData      Capability = "data"
+	// CapabilityAudit reads an AWS account's GuardDuty findings and CloudTrail events. They name
+	// people and their addresses, so only a grant naming it opens it, never the * capability.
+	CapabilityAudit Capability = "audit"
 	// CapabilityHandshake reads the TLS or SSH handshake or the JWKS of a public host. It
 	// belongs to no service, so it is not in Capabilities, and only a grant naming it opens it.
 	CapabilityHandshake Capability = "handshake"
@@ -108,13 +111,13 @@ const (
 )
 
 // Capabilities lists every capability in display order.
-var Capabilities = []Capability{CapabilityErrors, CapabilityLogs, CapabilityMetrics, CapabilityTraces, CapabilityWorkloads, CapabilityImages, CapabilityResources, CapabilityAlerts, CapabilityWorkflows, CapabilityData}
+var Capabilities = []Capability{CapabilityErrors, CapabilityLogs, CapabilityMetrics, CapabilityTraces, CapabilityWorkloads, CapabilityImages, CapabilityResources, CapabilityAlerts, CapabilityWorkflows, CapabilityData, CapabilityAudit}
 
 func ParseCapability(s string) (Capability, error) {
 	if c := Capability(s); slices.Contains(Capabilities, c) {
 		return c, nil
 	}
-	return "", fmt.Errorf("unknown capability %q (expected errors, logs, metrics, traces, workloads, images, resources, alerts, workflows or data)", s)
+	return "", fmt.Errorf("unknown capability %q (expected errors, logs, metrics, traces, workloads, images, resources, alerts, workflows, data or audit)", s)
 }
 
 // Dialect names the query language of a native query endpoint.
@@ -1667,4 +1670,104 @@ type DashboardTarget struct {
 	Fields []string `json:"fields,omitempty"`
 	// QueryType is the target's queryType when it has no query field, e.g. snapshot.
 	QueryType string `json:"queryType,omitempty"`
+}
+
+// FindingsRequest asks for the GuardDuty findings updated in the window.
+type FindingsRequest struct {
+	Window
+	// MinSeverity keeps findings of at least this severity (GuardDuty: low 1, medium 4, high 7).
+	MinSeverity int
+	Limit       int
+}
+
+// Findings are the active (not archived) GuardDuty findings of the account updated in the
+// range, grouped by finding type, the most severe group first.
+type Findings struct {
+	Detector string         `json:"detector,omitempty"`
+	Groups   []FindingGroup `json:"groups"`
+}
+
+type FindingGroup struct {
+	Type        string  `json:"type"`
+	MaxSeverity float64 `json:"maxSeverity"`
+	// Occurrences sums how often GuardDuty saw the activity of each finding.
+	Occurrences int       `json:"occurrences"`
+	Findings    []Finding `json:"findings"`
+}
+
+type Finding struct {
+	ID       string  `json:"id"`
+	Title    string  `json:"title"`
+	Severity float64 `json:"severity"`
+	// Resource names the affected resource, e.g. "AccessKey deploy-bot" or "Instance i-0abc".
+	Resource    string `json:"resource,omitempty"`
+	Count       int    `json:"count"`
+	FirstSeen   string `json:"firstSeen,omitempty"`
+	LastSeen    string `json:"lastSeen,omitempty"`
+	Updated     string `json:"updated"`
+	Description string `json:"description,omitempty"`
+}
+
+// AuditEventsRequest asks for CloudTrail management events in the window. User, Event and
+// Resource match exactly; read-only events are left out unless ReadOnly is set.
+type AuditEventsRequest struct {
+	Window
+	User     string
+	Event    string
+	Resource string
+	ReadOnly bool
+	Limit    int
+}
+
+// AuditEvents are the CloudTrail events of the account in the range, newest first, with
+// counts per event name over every matching event read.
+type AuditEvents struct {
+	Summary []AuditEventCount `json:"summary"`
+	Events  []AuditEvent      `json:"events"`
+}
+
+type AuditEventCount struct {
+	Source string `json:"source"`
+	Name   string `json:"name"`
+	Count  int    `json:"count"`
+	Errors int    `json:"errors,omitempty"`
+}
+
+// AuditEvent is one CloudTrail event without its request parameters and response elements.
+type AuditEvent struct {
+	Time          time.Time `json:"time"`
+	ID            string    `json:"id"`
+	Source        string    `json:"source"` // e.g. iam.amazonaws.com
+	Name          string    `json:"name"`
+	User          string    `json:"user,omitempty"`
+	Principal     string    `json:"principal,omitempty"`
+	PrincipalType string    `json:"principalType,omitempty"`
+	SourceIP      string    `json:"sourceIP,omitempty"`
+	UserAgent     string    `json:"userAgent,omitempty"`
+	ReadOnly      bool      `json:"readOnly"`
+	Error         string    `json:"error,omitempty"`
+	ErrorMessage  string    `json:"errorMessage,omitempty"`
+	Resources     []string  `json:"resources,omitempty"`
+}
+
+// Trails are the CloudTrail trails that apply to the source's region, with their logging state.
+type Trails struct {
+	Trails []Trail `json:"trails"`
+}
+
+type Trail struct {
+	Name              string `json:"name"`
+	ARN               string `json:"arn"`
+	HomeRegion        string `json:"homeRegion"`
+	MultiRegion       bool   `json:"multiRegion"`
+	Organization      bool   `json:"organization"`
+	GlobalEvents      bool   `json:"globalEvents"`
+	LogFileValidation bool   `json:"logFileValidation"`
+	Bucket            string `json:"bucket,omitempty"`
+	LogGroup          string `json:"logGroup,omitempty"`
+	// Logging and the delivery fields are read for trails of the account; a trail another
+	// account owns (an organization trail) has none.
+	Logging        *bool      `json:"logging,omitempty"`
+	LatestDelivery *time.Time `json:"latestDelivery,omitempty"`
+	DeliveryError  string     `json:"deliveryError,omitempty"`
 }

@@ -229,6 +229,9 @@ func bindings(env *config.Environment) []bindingView {
 	if b := env.Workflows; b != nil {
 		add("workflows", b.Source, "workflows of script "+b.Script)
 	}
+	if b := env.Audit; b != nil {
+		add("audit", b.Source, "GuardDuty findings, CloudTrail events and trails of the account")
+	}
 	if b := env.Data; b != nil {
 		scope := "project " + b.Project + ", stage " + b.Stage
 		if len(b.Entities) > 0 {
