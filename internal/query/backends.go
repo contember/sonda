@@ -58,6 +58,8 @@ type logSearch struct {
 	totalLowerBound bool
 	streams         []telemetry.LogStream
 	source          api.SourceRef
+	// truncated is true when the backend left lines out, e.g. cut a large object.
+	truncated bool
 }
 
 // logQuery holds the result of a native log query. series is non-nil exactly when the query
@@ -67,6 +69,8 @@ type logQuery struct {
 	streams []telemetry.LogStream
 	series  model.Matrix
 	source  api.SourceRef
+	// truncated is true when the backend left lines out, e.g. cut a large object.
+	truncated bool
 }
 
 // metricBackend runs metric use cases for one scope.
@@ -126,6 +130,9 @@ func (s *Service) logBackend(scope authz.LogScope, maxPoints int) (logBackend, e
 	}
 	if cf, ok := scope.Cloudflare(); ok {
 		return newCloudflareLogs(cf, s.connectors.Cloudflare[cf.Source().Name]), nil
+	}
+	if r2, ok := scope.R2(); ok {
+		return newR2Logs(r2, s.connectors.Cloudflare[r2.Source().Name]), nil
 	}
 	if alb, ok := scope.ALB(); ok {
 		return newALBLogs(alb, s.connectors.AWS[alb.Source().Name]), nil
