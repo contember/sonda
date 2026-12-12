@@ -481,9 +481,12 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     routes with a backend of kind `Service` (or no kind) in the namespace that is one of those
     Services, and of each route only those backends: its match rule, priority, middleware
     references, the IngressRoute's entry points and the names of its TLS secret and
-    certificate resolver. In the match rule the values of the header and query matchers
-    (`Header`, `HeaderRegexp`, `Query`, `QueryRegexp`, v2 `Headers`, `HeadersRegexp`) are
-    replaced by `[REDACTED]`, as they can be shared secrets, and other literals are redacted.
+    certificate resolver. In the match rule every argument after the first of the header and
+    query matchers (`Header`, `HeaderRegexp`, `Query`, `QueryRegexp`, v2 `Headers`,
+    `HeadersRegexp`) and the value of v2's ``Query(`key=value`)`` are replaced by `[REDACTED]`,
+    as they can be shared secrets; a value that is not a string literal hides the rest of its
+    matcher, and a comment or an unterminated literal the rest of the rule. Other literals are
+    redacted.
     The Middlewares of the namespace that those routes, or the kept Ingresses through the
     `traefik.ingress.kubernetes.io/router.middlewares` annotation, reference are listed with
     their types only (the keys of `spec`, e.g. `headers`, `ipAllowList`); their settings and
