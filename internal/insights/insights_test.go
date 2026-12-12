@@ -246,13 +246,13 @@ func TestParseStages(t *testing.T) {
 	}{
 		{
 			`stats count(*) by bin(5m), country`,
-			[]Stage{{Command: "stats", Fields: []string{"country"}}},
+			[]Stage{{Command: "stats", Fields: []string{"country"}, Functions: []string{"count", "bin"}}},
 		},
 		{
 			"filter action = \"BLOCK\" and `httpRequest.country` in [\"CZ\", \"SK\"] | stats count(*) as hits, pct(latency, 99) as p99 by labels.0.name | sort hits desc | limit 10",
 			[]Stage{
 				{Command: "filter", Fields: []string{"action", "httpRequest.country"}},
-				{Command: "stats", Fields: []string{"latency", "labels.0.name"}, Aliases: []string{"hits", "p99"}},
+				{Command: "stats", Fields: []string{"latency", "labels.0.name"}, Functions: []string{"count", "pct"}, Aliases: []string{"hits", "p99"}},
 				{Command: "sort", Fields: []string{"hits"}},
 				{Command: "limit"},
 			},
@@ -260,13 +260,13 @@ func TestParseStages(t *testing.T) {
 		{
 			"filter @`message` like /x/ and not ispresent(clientIp) | display @message",
 			[]Stage{
-				{Command: "filter", Fields: []string{"@message", "clientIp"}},
+				{Command: "filter", Fields: []string{"@message", "clientIp"}, Functions: []string{"ispresent"}},
 				{Command: "display", Fields: []string{"@message"}},
 			},
 		},
 		{
 			"stats count(*) as `my count` by Country",
-			[]Stage{{Command: "stats", Fields: []string{"Country"}, Aliases: []string{"my count"}}},
+			[]Stage{{Command: "stats", Fields: []string{"Country"}, Functions: []string{"count"}, Aliases: []string{"my count"}}},
 		},
 		// Keywords count as fields where they cannot be keywords.
 		{
@@ -283,13 +283,13 @@ func TestParseStages(t *testing.T) {
 		// Only a plain identifier before '(' is a function name.
 		{
 			`filter a.b(1) = 1 and @message(2) = 1 and f(x) = 1`,
-			[]Stage{{Command: "filter", Fields: []string{"a.b", "@message", "x"}}},
+			[]Stage{{Command: "filter", Fields: []string{"a.b", "@message", "x"}, Functions: []string{"f"}}},
 		},
 		// A word starting with a digit that is not a number or duration is a field.
 		{
 			`stats count(*) by bin(1.5h), bin(10m) | filter x > 1.5 and y < 5xx and z = 1e3`,
 			[]Stage{
-				{Command: "stats", Fields: []string{"1.5h"}},
+				{Command: "stats", Fields: []string{"1.5h"}, Functions: []string{"count", "bin", "bin"}},
 				{Command: "filter", Fields: []string{"x", "y", "5xx", "z", "1e3"}},
 			},
 		},
@@ -297,8 +297,24 @@ func TestParseStages(t *testing.T) {
 		{
 			`stats count(x as y) as z | filter a as b`,
 			[]Stage{
-				{Command: "stats", Fields: []string{"x", "as", "y"}, Aliases: []string{"z"}},
+				{Command: "stats", Fields: []string{"x", "as", "y"}, Functions: []string{"count"}, Aliases: []string{"z"}},
 				{Command: "filter", Fields: []string{"a", "as", "b"}},
+			},
+		},
+		// '*' is not a field only in count(*) and in a multiplication.
+		{
+			"stats count(*), COUNT( * ), sum(a * 2) by b | display c * `d`",
+			[]Stage{
+				{Command: "stats", Fields: []string{"a", "b"}, Functions: []string{"count", "count", "sum"}},
+				{Command: "display", Fields: []string{"c", "d"}},
+			},
+		},
+		{
+			"stats latest(*), count_distinct(*), count(* # c\n) by * | display * | filter a ** 2",
+			[]Stage{
+				{Command: "stats", Fields: []string{"*", "*", "*", "*"}, Functions: []string{"latest", "count_distinct", "count"}},
+				{Command: "display", Fields: []string{"*"}},
+				{Command: "filter", Fields: []string{"a", "*"}},
 			},
 		},
 		{
@@ -321,6 +337,7 @@ func TestParseStages(t *testing.T) {
 
 func sameStages(a, b []Stage) bool {
 	return slices.EqualFunc(a, b, func(x, y Stage) bool {
-		return x.Command == y.Command && slices.Equal(x.Fields, y.Fields) && slices.Equal(x.Aliases, y.Aliases) && x.Subquery == y.Subquery
+		return x.Command == y.Command && slices.Equal(x.Fields, y.Fields) && slices.Equal(x.Functions, y.Functions) &&
+			slices.Equal(x.Aliases, y.Aliases) && x.Subquery == y.Subquery
 	})
 }

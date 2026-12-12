@@ -908,7 +908,9 @@ drop the scope. Matchers combine with AND, so:
   on any value), must match the allowlist exactly, case included, or be `@timestamp` or an
   alias that `as` declares in an earlier `stats` stage. The lexer reports each stage's field
   references: bare words that are not keywords in their position, function names (a plain
-  identifier before `(`), numbers or durations, and backtick-quoted names. `and`, `or`,
+  identifier before `(`), numbers or durations, and backtick-quoted names. Functions must be
+  documented ones that read only their arguments (stats, string, number, date and IP
+  functions); `*` only `count(*)` or a multiplication, as elsewhere it may mean every field. `and`, `or`,
   `like`, `in` are keywords only after an operand, `by`/`as` only at the top level of
   `stats`, `asc`/`desc` only at the top level of `sort`; elsewhere they count as fields and
   are refused. `logs search` is refused, `logs fields` lists only allowed fields, and

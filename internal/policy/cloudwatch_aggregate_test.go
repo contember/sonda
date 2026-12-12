@@ -59,6 +59,7 @@ func TestScopeInsightsAggregateAllows(t *testing.T) {
 		`stats count(*) as hits by action | filter hits > 10 | sort hits desc`,
 		`sort @timestamp desc | limit 100 | stats count(*) by action`,
 		"stats count(*) as `blocked requests` by action | sort `blocked requests` desc",
+		`stats COUNT(*) as n, sum(httpRequest.country * 2) by action, isValidIpV4(action)`,
 	} {
 		q, err := ScopeInsights(scope, in)
 		if err != nil {
@@ -118,6 +119,20 @@ func TestScopeInsightsAggregateRefuses(t *testing.T) {
 		{`filterindex action = "BLOCK" | stats count(*)`, "command filterindex"},
 		{`stats count(*) by action | diff`, "command diff"},
 		{`stats count(*) by action | anomaly`, "command anomaly"},
+		// '*' may stand for every field.
+		{`stats latest(*) by action`, "* is allowed only"},
+		{`stats earliest(*) by action`, "* is allowed only"},
+		{`stats sortsFirst(*), count_distinct(*) by action`, "* is allowed only"},
+		{`display * | stats count(*) by action`, "* is allowed only"},
+		{`stats count(*) by *`, "* is allowed only"},
+		{`filter * | stats count(*)`, "* is allowed only"},
+		{"stats count(* # x\n) by action", "* is allowed only"},
+		// Only documented functions; an identifier before '(' may be a field.
+		{`stats count(*) by clientIp (1)`, "function clientip"},
+		{`stats count(*) by action, clientIp(action)`, "function clientip"},
+		{`stats count(*) by jsonParse(action)`, "function jsonparse"},
+		// A "*" segment matches only an array index.
+		{"stats count(*) by `labels.*.name`", "field labels.*.name"},
 		// Subqueries.
 		{`filter action in (filter httpRequest.clientIp = "192.0.2.1" | fields action) | stats count(*)`, "subqueries"},
 		{`filter action in (fields action) | stats count(*)`, "subqueries"},

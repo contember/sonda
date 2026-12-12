@@ -34,6 +34,11 @@ type Stage struct {
 	// backtick-quoted name (@`name` as @name). A word starting with a digit that is not a plain
 	// number or duration is a field too, so a caller with an allowlist refuses it.
 	Fields []string
+	// A "*" outside count(*) and multiplication is among them as "*", as it may stand for every
+	// field.
+	// Functions are the lower-cased names of the functions the stage calls: plain identifiers
+	// directly before '('.
+	Functions []string
 	// Aliases are the names that "as" declares in a stats stage; they are not among Fields.
 	Aliases []string
 	// Subquery is set when the stage has "in" followed by '(', the start of a subquery.
@@ -52,7 +57,7 @@ func (q Query) NestedCommands() []string { return append([]string(nil), q.nested
 func (q Query) Stages() []Stage {
 	out := make([]Stage, len(q.stages))
 	for i, stage := range q.stages {
-		out[i] = Stage{Command: stage.Command, Fields: slices.Clone(stage.Fields), Aliases: slices.Clone(stage.Aliases), Subquery: stage.Subquery}
+		out[i] = Stage{Command: stage.Command, Fields: slices.Clone(stage.Fields), Functions: slices.Clone(stage.Functions), Aliases: slices.Clone(stage.Aliases), Subquery: stage.Subquery}
 	}
 	return out
 }
@@ -221,7 +226,11 @@ func (l *lexer) next() error {
 		for l.pos < len(l.text) && isOperatorByte(l.text[l.pos]) {
 			l.pos++
 		}
-		l.push(token{kind: tokenOperator, text: l.text[start:l.pos]})
+		operator := l.text[start:l.pos]
+		if strings.Contains(operator, "*") && !l.starAllowed(operator) {
+			l.addField("*")
+		}
+		l.push(token{kind: tokenOperator, text: operator})
 		return nil
 	}
 	r, _ := utf8.DecodeRuneInString(l.text[l.pos:])
@@ -365,8 +374,33 @@ func (l *lexer) openParenthesis() {
 		stage.Subquery = true
 	case prev.kind == tokenWord && prev.field && functionName.MatchString(prev.text):
 		stage.Fields = stage.Fields[:len(stage.Fields)-1]
+		stage.Functions = append(stage.Functions, prev.text)
 		l.history[len(l.history)-1].field = false
 	}
+}
+
+// starAllowed reports whether a '*' operator, read but not pushed yet, is the sole argument of
+// count() or a multiplication between two operands. Anywhere else it may stand for every field.
+func (l *lexer) starAllowed(operator string) bool {
+	if operator != "*" {
+		return false
+	}
+	next := l.peek()
+	open, function := l.back(1), l.back(2)
+	if open.kind == tokenOpen && open.text == "(" && function.kind == tokenWord && function.text == "count" && !function.field {
+		return next == ')'
+	}
+	return l.back(1).operand && (isWordByte(next) || strings.IndexByte("`\"'(", next) >= 0)
+}
+
+// peek returns the next byte after spaces and line breaks, or 0 at the end.
+func (l *lexer) peek() byte {
+	for i := l.pos; i < len(l.text); i++ {
+		if c := l.text[i]; c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			return c
+		}
+	}
+	return 0
 }
 
 func (l *lexer) stage() *Stage {

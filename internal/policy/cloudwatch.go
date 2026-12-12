@@ -52,6 +52,23 @@ var insightsBannedWords = []string{"source", "unmask", "lookup", "cidrlookup", "
 // order rows, but cannot return, extract or reshape raw events.
 var aggregateCommands = []string{"filter", "stats", "sort", "limit", "display"}
 
+// aggregateFunctions are the documented Logs Insights functions an aggregate-only binding may
+// call, lower-cased. Each reads only its arguments, so an unknown name is refused rather than
+// trusted to be a function.
+var aggregateFunctions = []string{
+	// stats
+	"avg", "count", "count_distinct", "max", "min", "pct", "stddev", "sum",
+	"earliest", "latest", "sortsfirst", "sortslast",
+	// general, string and number
+	"ispresent", "coalesce", "isempty", "isblank", "concat", "ltrim", "rtrim", "trim", "strlen",
+	"toupper", "tolower", "substr", "replace", "strcontains",
+	"abs", "ceil", "floor", "greatest", "least", "log", "sqrt",
+	// date and time
+	"bin", "datefloor", "dateceil", "frommillis", "tomillis",
+	// IP address
+	"isvalidip", "isvalidipv4", "isvalidipv6", "isipinsubnet", "isipv4insubnet", "isipv6insubnet",
+}
+
 // ScopeInsights accepts a query whose stages use only allowed commands. The log groups come
 // only from the scope, which the connector passes to StartQuery. An aggregate-only scope also
 // needs a stats stage and limits the fields the query references.
@@ -103,7 +120,15 @@ func checkAggregate(parsed insights.Query, allowed []string) error {
 		if stage.Subquery {
 			return apierr.InvalidQuery("this log binding is aggregate-only: subqueries are not allowed")
 		}
+		for _, function := range stage.Functions {
+			if !slices.Contains(aggregateFunctions, function) {
+				return apierr.InvalidQuery("this log binding is aggregate-only: function %s is not allowed; allowed functions: %s", function, strings.Join(aggregateFunctions, ", "))
+			}
+		}
 		for _, field := range stage.Fields {
+			if field == "*" {
+				return apierr.InvalidQuery("this log binding is aggregate-only: * is allowed only in count(*) and as multiplication")
+			}
 			if !aliases[field] && !aggregateFieldAllowed(allowed, field) {
 				return apierr.InvalidQuery("this log binding is aggregate-only: field %s is not allowed; allowed fields: %s, @timestamp and aliases (as) of an earlier stats stage", field, strings.Join(allowed, ", "))
 			}
@@ -145,7 +170,7 @@ func aggregateFieldAllowed(allowed []string, name string) bool {
 			return false
 		}
 		for i, part := range patternParts {
-			if part != parts[i] && (part != "*" || !isArrayIndex(parts[i])) {
+			if part == "*" && !isArrayIndex(parts[i]) || part != "*" && part != parts[i] {
 				return false
 			}
 		}
