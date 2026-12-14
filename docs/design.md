@@ -1982,12 +1982,14 @@ Rules:
   `route53resolver:GetFirewallConfig`, `route53resolver:ListFirewallRuleGroupAssociations`,
   `route53resolver:ListResolverQueryLogConfigAssociations`,
   `route53resolver:GetResolverQueryLogConfig`; `ecr:DescribeRepositories`;
-  `cloudwatch:DescribeAlarms`, `cloudwatch:DescribeAlarmHistory` (limitable to the alarm
+  `cloudwatch:DescribeAlarms` (on `arn:aws:cloudwatch:<region>:<account>:alarm:*`: AWS
+  authorizes it against `alarm:*` even when the call names alarms, so a grant on the bound
+  alarm ARNs returns AccessDenied), `cloudwatch:DescribeAlarmHistory` (limitable to the alarm
   ARNs); `autoscaling:DescribeAutoScalingGroups`, `autoscaling:DescribeScalingActivities`. The
-  EC2, ELB and Auto Scaling describe actions support no resource-level permissions, so they read
-  the whole account and region; Sonda's scope is the binding. Nothing
-  else: no `acm:GetCertificate`/`ExportCertificate`, no `lambda:GetFunction` (it returns a code
-  download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
+  EC2, ELB and Auto Scaling describe actions support no resource-level permissions and
+  `DescribeAlarms` is authorized only against `alarm:*`, so they read the whole account and
+  region; Sonda's scope is the binding. Nothing else: no `acm:GetCertificate`/`ExportCertificate`,
+  no `lambda:GetFunction` (it returns a code download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
   environment variables, which often hold credentials, and IAM cannot exclude them; Sonda drops
   them in the connector (section 4, Resources specifics), so the role is trusted with them.
 - **Handshake reads** make Sonda open connections to hosts an agent names. They reach only
