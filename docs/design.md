@@ -1987,10 +1987,9 @@ Rules:
   alarm ARNs returns AccessDenied), `cloudwatch:DescribeAlarmHistory` (limitable to the alarm
   ARNs); `autoscaling:DescribeAutoScalingGroups`, `autoscaling:DescribeScalingActivities`. The
   EC2, ELB and Auto Scaling describe actions support no resource-level permissions and
-  `DescribeAlarms` takes only `alarm:*`, so they read the whole account and region; Sonda's
-  scope is the binding. Nothing
-  else: no `acm:GetCertificate`/`ExportCertificate`, no `lambda:GetFunction` (it returns a code
-  download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
+  `DescribeAlarms` is authorized only against `alarm:*`, so they read the whole account and
+  region; Sonda's scope is the binding. Nothing else: no `acm:GetCertificate`/`ExportCertificate`,
+  no `lambda:GetFunction` (it returns a code download URL). `lambda:GetFunctionConfiguration` returns the values of the function's
   environment variables, which often hold credentials, and IAM cannot exclude them; Sonda drops
   them in the connector (section 4, Resources specifics), so the role is trusted with them.
 - **Handshake reads** make Sonda open connections to hosts an agent names. They reach only
