@@ -172,16 +172,17 @@ parts that matter for security:
     running tasks are the service's workloads.
   - ECR `repositories`: 1 to 20 exact repository names (not ARNs or URIs) whose images the
     `images` capability reads.
-  - AWS resources: any of `rds_clusters`, `rds_instances`, `elasticache` (replication group
-    IDs), `certificates` (ACM certificate ARNs), `lambdas`, `eks_clusters`, `load_balancers`
-    (ARNs), `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster
-    names), `secrets` (names), `security_groups` and `vpcs` (IDs), `ecr_repositories`, `alarms`,
+  - AWS resources: any of `rds_clusters`, `rds_instances`, `elasticache` (replication group IDs),
+    `certificates` (ACM certificate ARNs), `lambdas`, `eks_clusters`, `load_balancers` (ARNs),
+    `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster names),
+    `secrets` (names), `security_groups` and `vpcs` (IDs), `ecr_repositories`, `alarms`,
     `autoscaling_groups`, `log_groups` (CloudWatch Logs log group names, e.g.
     `/aws/eks/prod/cluster`) and `s3_buckets` (bucket names in the source's region), exact
-    identifiers, at most 20 per kind (50 certificates and alarms). Sonda reads only their descriptions; it keeps the names of Lambda environment
-    variables and drops their values, never reads a secret's value, and reads a log group's
-    retention, size, KMS key, class and protection settings, never its events, and a bucket's
-    versioning and lifecycle rules, never its objects or their keys.
+    identifiers, at most 20 per kind (50 certificates and alarms). Sonda reads only their
+    descriptions; it keeps the names of Lambda environment variables and drops their values, never
+    reads a secret's value, and reads a log group's retention, size, KMS key, class and protection
+    settings, never its events, and a bucket's versioning and lifecycle rules, never its objects
+    or their keys.
   - Vercel `project` and `environment`: the project ID (`prj_…`, not the name) and the Vercel
     environment, e.g. `production` or `preview`.
   - Alerts `selector`: a Prometheus selector over the alert labels, with the same rule as above.
