@@ -1993,11 +1993,11 @@ Rules:
   and AWS authorizes such a call against `alarm:*` even when it names the alarm, so a grant on
   the bound alarm ARNs returns AccessDenied; an alarm read needs both);
   `autoscaling:DescribeAutoScalingGroups`,
-  `autoscaling:DescribeScalingActivities`; `logs:DescribeLogGroups` (authorized against
-  `arn:aws:logs:<region>:<account>:log-group:*`, so it cannot be limited to the bound log
-  groups). The EC2, ELB and Auto Scaling describe actions
-  support no resource-level permissions, and the alarm and log group reads are authorized only
-  against `alarm:*` and `log-group:*`, so they read the whole account and region; Sonda's scope is the binding. Nothing else: no
+  `autoscaling:DescribeScalingActivities`; `logs:DescribeLogGroups` (grant it on
+  `arn:aws:logs:<region>:<account>:log-group:*`; a grant on the bound log groups alone was not
+  verified to work). The EC2, ELB and Auto Scaling describe actions
+  support no resource-level permissions, and the alarm reads are authorized only
+  against `alarm:*`, so they read the whole account and region; Sonda's scope is the binding. Nothing else: no
   `acm:GetCertificate`/`ExportCertificate`, no `lambda:GetFunction` (it returns a code download
   URL). `lambda:GetFunctionConfiguration` returns the values of the function's environment
   variables, which often hold credentials, and IAM cannot exclude them; Sonda drops them in the
