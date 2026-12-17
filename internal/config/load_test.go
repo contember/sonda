@@ -1214,6 +1214,7 @@ projects:
               alarms: ['shop-prod order sync lag']
               autoscaling_groups: [shop-ci-runners, "shop ci spot"]
               log_groups: [/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]
+              s3_buckets: [shop-prod-logs]
 `
 
 func TestParseResources(t *testing.T) {
@@ -1236,7 +1237,8 @@ func TestParseResources(t *testing.T) {
 		!slices.Equal(b.Secrets, []string{"shop/db-password"}) || !slices.Equal(b.SecurityGroups, []string{"sg-0123456789abcdef0"}) ||
 		!slices.Equal(b.VPCs, []string{"vpc-0123456789abcdef0"}) || !slices.Equal(b.ECRRepositories, []string{"shop/api"}) ||
 		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners", "shop ci spot"}) ||
-		!slices.Equal(b.LogGroups, []string{"/aws/eks/shop-prod/cluster", "/aws/lambda/shop-resize"}) {
+		!slices.Equal(b.LogGroups, []string{"/aws/eks/shop-prod/cluster", "/aws/lambda/shop-resize"}) ||
+		!slices.Equal(b.S3Buckets, []string{"shop-prod-logs"}) {
 		t.Errorf("binding = %+v", b)
 	}
 }
@@ -1271,6 +1273,8 @@ func TestParseResourcesErrors(t *testing.T) {
 		{"log group ARN", [2]string{"[/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]", "['arn:aws:logs:eu-central-1:123456789012:log-group:/aws/eks/shop-prod/cluster']"}, "must be a CloudWatch Logs log group name (not an ARN or pattern)"},
 		{"log group pattern", [2]string{"[/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]", "['/aws/eks/*']"}, "must be a CloudWatch Logs log group name"},
 		{"duplicate log group", [2]string{"[/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]", "[/aws/eks/shop-prod/cluster, /aws/eks/shop-prod/cluster]"}, `"/aws/eks/shop-prod/cluster" is listed twice`},
+		{"bucket ARN", [2]string{"[shop-prod-logs]", "['arn:aws:s3:::shop-prod-logs']"}, "must be an S3 bucket name (not an ARN)"},
+		{"bucket pattern", [2]string{"[shop-prod-logs]", "['shop-*']"}, "must be an S3 bucket name"},
 		{"another source type", [2]string{"aws: { type: aws, region: eu-central-1 }", "aws: { type: tempo, url: https://tempo.example }"}, "expected aws"},
 	}
 	for _, tt := range tests {

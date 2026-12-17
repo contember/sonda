@@ -26,9 +26,10 @@ func (a *app) resourcesCmd() *cobra.Command {
 			"EKS clusters with their support dates and add-on versions; and, where bound, load balancer\n" +
 			"listeners with TLS policies and certificates, RDS parameter values, EKS access entries, secret\n" +
 			"metadata (never values), security groups, VPC NAT gateways, endpoints and Resolver settings,\n" +
-			"ECR repository settings, CloudWatch alarms, Auto Scaling groups and CloudWatch Logs log group\n" +
-			"metadata (retention, size, encryption; never events). Database events, alarm state changes and\n" +
-			"scaling activities are those in the range.",
+			"ECR repository settings, CloudWatch alarms, Auto Scaling groups, CloudWatch Logs log group\n" +
+			"metadata (retention, size, encryption; never events) and S3 bucket versioning and lifecycle\n" +
+			"rules (never objects). Database events, alarm state changes and scaling activities are those\n" +
+			"in the range.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := window.query()
@@ -163,7 +164,7 @@ func writeHealth(w io.Writer, indent string, issues []api.HealthIssue) {
 
 // renderConfiguration writes the kinds a binding names explicitly: load balancers, parameter
 // groups, access entries, secrets, security groups, networks, repositories, alarms, Auto
-// Scaling groups and log groups.
+// Scaling groups, log groups and S3 buckets.
 func renderConfiguration(w io.Writer, d api.Resources) {
 	for _, lb := range d.LoadBalancers {
 		fmt.Fprintf(w, "\nload balancer %s  %s %s  %s  %s\n", lb.Name, lb.Type, lb.Scheme, valueOrDash(lb.State), lb.DNSName)
@@ -280,4 +281,55 @@ func renderConfiguration(w io.Writer, d api.Resources) {
 		fmt.Fprintf(w, "\nlog group %s  retention=%s  stored=%d bytes  class=%s  created %s\n", g.Name, retention, g.StoredBytes, valueOrDash(g.Class), formatTime(g.Created))
 		fmt.Fprintf(w, "  kms=%s  data protection=%s  deletion protection=%t\n", valueOrDash(g.KMSKey), valueOrDash(g.DataProtection), g.DeletionProtection)
 	}
+	for _, b := range d.Buckets {
+		fmt.Fprintf(w, "\nbucket %s  versioning=%s  mfa delete=%s  %d lifecycle rules  transition minimum=%s\n",
+			b.Name, valueOrDash(b.Versioning), valueOrDash(b.MFADelete), len(b.Lifecycle), valueOrDash(b.TransitionMinimumSize))
+		for _, r := range b.Lifecycle {
+			fmt.Fprintf(w, "  rule %s  enabled=%t  prefix=%s%s\n", valueOrDash(r.ID), r.Enabled, valueOrDash(r.Prefix), lifecycleActions(r))
+		}
+	}
+}
+
+// lifecycleActions writes the actions of a lifecycle rule that are set, each as key=value.
+func lifecycleActions(r api.LifecycleRule) string {
+	var out strings.Builder
+	add := func(key string, value *int) {
+		if value != nil {
+			fmt.Fprintf(&out, "  %s=%d", key, *value)
+		}
+	}
+	if len(r.Tags) > 0 {
+		fmt.Fprintf(&out, "  tags=%d", len(r.Tags))
+	}
+	if r.ObjectSizeGreaterThan != nil {
+		fmt.Fprintf(&out, "  size>%d bytes", *r.ObjectSizeGreaterThan)
+	}
+	if r.ObjectSizeLessThan != nil {
+		fmt.Fprintf(&out, "  size<%d bytes", *r.ObjectSizeLessThan)
+	}
+	add("expire days", r.ExpirationDays)
+	if r.ExpirationDate != nil {
+		fmt.Fprintf(&out, "  expire on=%s", formatTime(r.ExpirationDate))
+	}
+	if r.ExpiredObjectDeleteMarker {
+		out.WriteString("  expired delete markers=removed")
+	}
+	add("noncurrent expire days", r.NoncurrentExpirationDays)
+	add("newer noncurrent kept", r.NewerNoncurrentVersions)
+	for _, t := range r.Transitions {
+		prefix := "to"
+		if t.Noncurrent {
+			prefix = "noncurrent to"
+		}
+		if t.Date != nil {
+			fmt.Fprintf(&out, "  %s %s on %s", prefix, t.StorageClass, formatTime(t.Date))
+		} else if t.Days != nil {
+			fmt.Fprintf(&out, "  %s %s after %d days", prefix, t.StorageClass, *t.Days)
+		}
+		if t.NewerNoncurrentVersions != nil {
+			fmt.Fprintf(&out, " keeping %d newer", *t.NewerNoncurrentVersions)
+		}
+	}
+	add("abort multipart days", r.AbortMultipartUploadDays)
+	return out.String()
 }

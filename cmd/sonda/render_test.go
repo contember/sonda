@@ -245,6 +245,29 @@ func TestRenderLogGroupRetention(t *testing.T) {
 	}
 }
 
+func TestRenderBucketLifecycle(t *testing.T) {
+	days, kept := 400, 2
+	big := int64(1 << 20)
+	resp := api.Response[api.Resources]{Data: api.Resources{Buckets: []api.Bucket{
+		{Name: "shop-logs", Versioning: "Enabled", Lifecycle: []api.LifecycleRule{{
+			ID: "expire", Enabled: true, Prefix: "logs/", ExpirationDays: &days, NewerNoncurrentVersions: &kept, ObjectSizeGreaterThan: &big,
+			Transitions: []api.LifecycleTransition{{StorageClass: "GLACIER_IR", Days: &days, Noncurrent: true, NewerNoncurrentVersions: &kept}},
+		}}, TransitionMinimumSize: "all_storage_classes_128K"},
+		{Name: "shop-assets", Lifecycle: []api.LifecycleRule{}},
+	}}}
+	var out bytes.Buffer
+	renderResources(&out, resp)
+	for _, want := range []string{
+		"bucket shop-logs  versioning=Enabled  mfa delete=-  1 lifecycle rules  transition minimum=all_storage_classes_128K",
+		"rule expire  enabled=true  prefix=logs/  size>1048576 bytes  expire days=400  newer noncurrent kept=2  noncurrent to GLACIER_IR after 400 days keeping 2 newer",
+		"bucket shop-assets  versioning=-  mfa delete=-  0 lifecycle rules  transition minimum=-",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestRenderEmptyOverviewSaysWhy(t *testing.T) {
 	var out bytes.Buffer
 	renderOverview(&out, api.Response[api.Overview]{})

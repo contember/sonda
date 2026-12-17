@@ -163,6 +163,7 @@ type rawResourceBinding struct {
 	Alarms                    []string `yaml:"alarms"`
 	AutoScalingGroups         []string `yaml:"autoscaling_groups"`
 	LogGroups                 []string `yaml:"log_groups"`
+	S3Buckets                 []string `yaml:"s3_buckets"`
 }
 
 type rawDataBinding struct {
@@ -1269,6 +1270,7 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		{"alarms", raw.Alarms, notARN(alarmName.MatchString), "a CloudWatch alarm name (not an ARN or pattern)", maxBoundAlarms},
 		{"autoscaling_groups", raw.AutoScalingGroups, notARN(autoScalingGroup.MatchString), "an Auto Scaling group name (not an ARN)", maxBoundResources},
 		{"log_groups", raw.LogGroups, logGroupName.MatchString, "a CloudWatch Logs log group name (not an ARN or pattern)", maxBoundResources},
+		{"s3_buckets", raw.S3Buckets, bucketName.MatchString, "an S3 bucket name (not an ARN)", maxBoundResources},
 	}
 	total := 0
 	for _, list := range lists {
@@ -1326,6 +1328,7 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		Alarms:                    raw.Alarms,
 		AutoScalingGroups:         raw.AutoScalingGroups,
 		LogGroups:                 raw.LogGroups,
+		S3Buckets:                 raw.S3Buckets,
 	}
 }
 

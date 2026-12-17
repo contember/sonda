@@ -431,6 +431,8 @@ type ResourceBinding struct {
 	AutoScalingGroups []string
 	// LogGroups names CloudWatch Logs log groups whose metadata (never their events) is read.
 	LogGroups []string
+	// S3Buckets names S3 buckets whose versioning and lifecycle (never their objects) are read.
+	S3Buckets []string
 }
 
 // DataBinding scopes a Contember source to one project stage. Entities is an optional allow

@@ -240,6 +240,11 @@ func (f fakeResourceReader) LogGroups(_ context.Context, _ authz.ResourceScope, 
 	return groups, nil
 }
 
+// Bucket returns a lifecycle rule whose ID, prefix and tag value carry leak.
+func (f fakeResourceReader) Bucket(_ context.Context, _ authz.ResourceScope, name string) (api.Bucket, error) {
+	return api.Bucket{Name: name, Lifecycle: []api.LifecycleRule{{ID: leak, Prefix: leak, Tags: map[string]string{"k": leak}}}}, nil
+}
+
 func readResources(t *testing.T, reader resourceReader, binding string, kinds ...string) (api.Resources, bool) {
 	t.Helper()
 	redactor, err := shape.NewRedactor(nil)
@@ -383,7 +388,8 @@ const configurationBinding = `{ source: aws, rds_clusters: [shop-db],
   load_balancers: [arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188],
   rds_cluster_parameter_groups: [shop-db-params], rds_parameter_groups: [shop-params], eks_access_entries: [shop-prod],
   secrets: [shop/db], security_groups: [sg-0123456789abcdef0], vpcs: [vpc-0123456789abcdef0], ecr_repositories: [shop/api],
-  alarms: [shop-lag], autoscaling_groups: [shop-runners], log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize] }`
+  alarms: [shop-lag], autoscaling_groups: [shop-runners], log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize],
+  s3_buckets: [shop-logs] }`
 
 func TestResourcesConfigurationKinds(t *testing.T) {
 	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding)
@@ -392,7 +398,7 @@ func TestResourcesConfigurationKinds(t *testing.T) {
 	}
 	if len(data.LoadBalancers) != 1 || len(data.ParameterGroups) != 2 || data.ParameterGroups[0].Kind != "cluster" || data.ParameterGroups[1].Kind != "instance" ||
 		len(data.ClusterAccess) != 1 || data.ClusterAccess[0].Cluster != "shop-prod" || len(data.Secrets) != 1 || len(data.SecurityGroups) != 1 ||
-		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 {
+		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 || len(data.Buckets) != 1 {
 		t.Fatalf("resources = %+v", data)
 	}
 	encoded, err := json.Marshal(data)
@@ -444,6 +450,24 @@ func TestResourcesKindLogGroups(t *testing.T) {
 	}
 	ref := resourcesSourceRef(scope, []string{"log_groups"}, "q")
 	if ref.URL != "https://eu-central-1.console.aws.amazon.com/cloudwatch/home?region=eu-central-1#logsV2:log-groups/log-group/$252Faws$252Feks$252Fprod$252Fcluster" {
+		t.Errorf("url = %s", ref.URL)
+	}
+}
+
+func TestResourcesKindS3Buckets(t *testing.T) {
+	data, _ := readResources(t, fakeResourceReader{}, configurationBinding, "s3_buckets")
+	if len(data.Buckets) != 1 || data.Buckets[0].Name != "shop-logs" || len(data.LogGroups) != 0 || len(data.Databases) != 0 {
+		t.Fatalf("resources = %+v", data)
+	}
+	if data, _ := readResources(t, fakeResourceReader{}, configurationBinding, "log_groups"); len(data.Buckets) != 0 {
+		t.Errorf("unselected buckets are read: %+v", data.Buckets)
+	}
+	scope := testResourceScope(t, configurationBinding)
+	if got := resourcesQuery(scope, []string{"s3_buckets"}); got != "s3_buckets=shop-logs" {
+		t.Errorf("query = %q", got)
+	}
+	ref := resourcesSourceRef(scope, []string{"s3_buckets"}, "q")
+	if ref.URL != "https://console.aws.amazon.com/s3/buckets/shop-logs?region=eu-central-1&tab=management" {
 		t.Errorf("url = %s", ref.URL)
 	}
 }

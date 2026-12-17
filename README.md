@@ -20,7 +20,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **AWS Application Load Balancer** access logs in S3 | logs |
 | **AWS ECS** running tasks, deployments, service events and task definitions (variable names only) | workloads |
 | **AWS ECR** images and their scan findings | images |
-| **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry; load balancer listeners and TLS policies, RDS parameters, EKS access entries, secret metadata, security groups, VPC NAT/endpoints/Resolver, ECR repository settings, CloudWatch alarms, Auto Scaling activity, log group retention and encryption | resources |
+| **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry; load balancer listeners and TLS policies, RDS parameters, EKS access entries, secret metadata, security groups, VPC NAT/endpoints/Resolver, ECR repository settings, CloudWatch alarms, Auto Scaling activity, log group retention and encryption, S3 bucket versioning and lifecycle rules | resources |
 | **Grafana Tempo** | traces |
 | **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, Traefik IngressRoutes and Middlewares, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
 | **Grafana** managed alerting; dashboard panels and queries, never their data | alerts and rules; dashboards (server-wide grant) |
@@ -172,15 +172,17 @@ parts that matter for security:
     running tasks are the service's workloads.
   - ECR `repositories`: 1 to 20 exact repository names (not ARNs or URIs) whose images the
     `images` capability reads.
-  - AWS resources: any of `rds_clusters`, `rds_instances`, `elasticache` (replication group
-    IDs), `certificates` (ACM certificate ARNs), `lambdas`, `eks_clusters`, `load_balancers`
-    (ARNs), `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster
-    names), `secrets` (names), `security_groups` and `vpcs` (IDs), `ecr_repositories`, `alarms`,
-    `autoscaling_groups` and `log_groups` (CloudWatch Logs log group names, e.g.
-    `/aws/eks/prod/cluster`), exact identifiers, at most 20 per kind (50 certificates and
-    alarms). Sonda reads only their descriptions; it keeps the names of Lambda environment
-    variables and drops their values, never reads a secret's value, and reads a log group's
-    retention, size, KMS key, class and protection settings, never its events.
+  - AWS resources: any of `rds_clusters`, `rds_instances`, `elasticache` (replication group IDs),
+    `certificates` (ACM certificate ARNs), `lambdas`, `eks_clusters`, `load_balancers` (ARNs),
+    `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster names),
+    `secrets` (names), `security_groups` and `vpcs` (IDs), `ecr_repositories`, `alarms`,
+    `autoscaling_groups`, `log_groups` (CloudWatch Logs log group names, e.g.
+    `/aws/eks/prod/cluster`) and `s3_buckets` (bucket names in the source's region), exact
+    identifiers, at most 20 per kind (50 certificates and alarms). Sonda reads only their
+    descriptions; it keeps the names of Lambda environment variables and drops their values, never
+    reads a secret's value, and reads a log group's retention, size, KMS key, class and protection
+    settings, never its events, and a bucket's versioning and lifecycle rules, never its objects
+    or their keys.
   - Vercel `project` and `environment`: the project ID (`prj_…`, not the name) and the Vercel
     environment, e.g. `production` or `preview`.
   - Alerts `selector`: a Prometheus selector over the alert labels, with the same rule as above.
