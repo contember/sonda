@@ -24,6 +24,7 @@ import (
 // piAPI is the part of the Performance Insights client the connector uses.
 type piAPI interface {
 	GetResourceMetrics(ctx context.Context, in *pi.GetResourceMetricsInput, opts ...func(*pi.Options)) (*pi.GetResourceMetricsOutput, error)
+	DescribeDimensionKeys(ctx context.Context, in *pi.DescribeDimensionKeysInput, opts ...func(*pi.Options)) (*pi.DescribeDimensionKeysOutput, error)
 }
 
 // piPeriods are the periods Performance Insights accepts besides one second.
@@ -34,6 +35,9 @@ var piPeriods = []time.Duration{time.Minute, 5 * time.Minute, time.Hour, 24 * ti
 // returns the period it used. Instances are resolved to their resource IDs with
 // DescribeDBInstances.
 func (c *Client) PerformanceInsights(ctx context.Context, q policy.PerformanceInsightsQuery, r api.TimeRange, step time.Duration) (model.Matrix, time.Duration, error) {
+	if telemetry.IsPerformanceInsightsSQLStat(q.Metric()) {
+		return c.sqlStats(ctx, q, r)
+	}
 	used := piPeriods[len(piPeriods)-1]
 	for _, p := range piPeriods {
 		if p >= step {
@@ -87,6 +91,68 @@ func (c *Client) PerformanceInsights(ctx context.Context, q policy.PerformanceIn
 		}
 	}
 	return matrix, used, nil
+}
+
+// sqlStats reads a statistic of the top statements by load with DescribeDimensionKeys, the only
+// call that serves them without Database Insights' advanced mode. Each statement is one series
+// with one point: the average over the range, at its aligned start; the period is the range.
+func (c *Client) sqlStats(ctx context.Context, q policy.PerformanceInsightsQuery, r api.TimeRange) (model.Matrix, time.Duration, error) {
+	matrix := model.Matrix{}
+	var period time.Duration
+	for _, instance := range q.Instances() {
+		resourceID, err := c.piResourceID(ctx, instance)
+		if err != nil {
+			return nil, 0, err
+		}
+		input := &pi.DescribeDimensionKeysInput{
+			ServiceType: pitypes.ServiceTypeRds,
+			Identifier:  sdkaws.String(resourceID),
+			StartTime:   sdkaws.Time(r.From),
+			EndTime:     sdkaws.Time(r.To),
+			Metric:      sdkaws.String("db.load.avg"),
+			GroupBy: &pitypes.DimensionGroup{
+				Group:      sdkaws.String(q.Group()),
+				Dimensions: slices.Clone(telemetry.PerformanceInsightsGroups[q.Group()]),
+				Limit:      sdkaws.Int32(int32(q.Limit())),
+			},
+			AdditionalMetrics: []string{q.Metric()},
+			MaxResults:        sdkaws.Int32(int32(q.Limit())),
+		}
+		paginator := pi.NewDescribeDimensionKeysPaginator(c.pi, input)
+		returned, keys := 0, 0
+		for paginator.HasMorePages() && keys < q.Limit() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return nil, 0, c.apiError("DescribeDimensionKeys", err)
+			}
+			start := r.From
+			if page.AlignedStartTime != nil && page.AlignedEndTime != nil {
+				start, period = *page.AlignedStartTime, page.AlignedEndTime.Sub(*page.AlignedStartTime)
+			}
+			returned += len(page.Keys)
+			for _, key := range page.Keys {
+				value, ok := key.AdditionalMetrics[q.Metric()]
+				if !ok || keys >= q.Limit() {
+					continue
+				}
+				keys++
+				metric := model.Metric{"DBInstanceIdentifier": model.LabelValue(instance), "metric": model.LabelValue(q.Metric())}
+				for name, v := range key.Dimensions {
+					metric[model.LabelName(name)] = model.LabelValue(v)
+				}
+				matrix = append(matrix, &model.SampleStream{Metric: metric, Values: []model.SamplePair{{Timestamp: model.TimeFromUnixNano(start.UnixNano()), Value: model.SampleValue(value)}}})
+			}
+		}
+		// Statements without the statistic still count toward the limit; none with it means the
+		// engine serves no statistics per statement, which an empty result would hide.
+		if returned > 0 && keys == 0 {
+			return nil, 0, apierr.InvalidQuery("DB instance %s returned no %s for its top statements; its engine may not serve statistics per statement", instance, q.Metric())
+		}
+	}
+	if period == 0 {
+		period = r.To.Sub(r.From)
+	}
+	return matrix, period, nil
 }
 
 func piStream(instance string, item pitypes.MetricKeyDataPoints) *model.SampleStream {

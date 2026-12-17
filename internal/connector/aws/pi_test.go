@@ -15,6 +15,7 @@ import (
 	pitypes "github.com/aws/aws-sdk-go-v2/service/pi/types"
 	rdstypes "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/aws/smithy-go"
+	"github.com/prometheus/common/model"
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
@@ -94,8 +95,29 @@ func TestMetricNamesOfEveryInstance(t *testing.T) {
 type fakePI struct {
 	inputs []pi.GetResourceMetricsInput
 	// pages are the responses by resource ID, chained with NextToken.
-	pages map[string][]pi.GetResourceMetricsOutput
-	err   error
+	pages     map[string][]pi.GetResourceMetricsOutput
+	keyInputs []pi.DescribeDimensionKeysInput
+	keyPages  []pi.DescribeDimensionKeysOutput
+	err       error
+}
+
+func (f *fakePI) DescribeDimensionKeys(_ context.Context, in *pi.DescribeDimensionKeysInput, _ ...func(*pi.Options)) (*pi.DescribeDimensionKeysOutput, error) {
+	f.keyInputs = append(f.keyInputs, *in)
+	if f.err != nil {
+		return nil, f.err
+	}
+	page := 0
+	if in.NextToken != nil {
+		page, _ = strconv.Atoi(*in.NextToken)
+	}
+	if page >= len(f.keyPages) {
+		return &pi.DescribeDimensionKeysOutput{}, nil
+	}
+	out := f.keyPages[page]
+	if page+1 < len(f.keyPages) {
+		out.NextToken = sdkaws.String(strconv.Itoa(page + 1))
+	}
+	return &out, nil
 }
 
 func (f *fakePI) GetResourceMetrics(_ context.Context, in *pi.GetResourceMetricsInput, _ ...func(*pi.Options)) (*pi.GetResourceMetricsOutput, error) {
@@ -246,5 +268,61 @@ func TestPerformanceInsightsInstancesAndPages(t *testing.T) {
 	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
 	if e, ok := apierr.As(err); !ok || e.Code != api.CodeUpstreamError || !strings.Contains(e.Message, "db-2 not found") {
 		t.Errorf("missing instance: err = %v", err)
+	}
+}
+
+// Statistics per statement come from DescribeDimensionKeys as averages over the range: one
+// series per statement with one point, capped at the limit across pages.
+func TestPerformanceInsightsSQLStats(t *testing.T) {
+	cfg, scope := instancesScope(t)
+	stat := "db.sql_tokenized.stats.rows_per_sec.avg"
+	key := func(id string, v float64) pitypes.DimensionKeyDescription {
+		return pitypes.DimensionKeyDescription{
+			Dimensions:        map[string]string{"db.sql_tokenized.id": id, "db.sql_tokenized.statement": "INSERT INTO t VALUES (?)"},
+			AdditionalMetrics: map[string]float64{stat: v},
+		}
+	}
+	fake := &fakePI{keyPages: []pi.DescribeDimensionKeysOutput{
+		{AlignedStartTime: sdkaws.Time(at(0)), AlignedEndTime: sdkaws.Time(at(60)), Keys: []pitypes.DimensionKeyDescription{key("A1", 4.5), {Dimensions: map[string]string{"db.sql_tokenized.id": "NONE"}}}},
+		{AlignedStartTime: sdkaws.Time(at(0)), AlignedEndTime: sdkaws.Time(at(60)), Keys: []pitypes.DimensionKeyDescription{key("A2", 1), key("A3", 0.5)}},
+	}}
+	c := testClient(cfg, nil, nil)
+	c.pi = fake
+	c.rds = &fakeResources{instances: []rdstypes.DBInstance{
+		{DBInstanceIdentifier: sdkaws.String("db-1"), DbiResourceId: sdkaws.String("db-RES1"), PerformanceInsightsEnabled: sdkaws.Bool(true)},
+	}}
+	q, err := policy.ScopePerformanceInsights(scope, `{"metric":"`+stat+`","by":"db.sql_tokenized","limit":2,"dimensions":{"DBInstanceIdentifier":"db-1"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrix, period, err := c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.inputs) != 0 || len(fake.keyInputs) != 2 {
+		t.Fatalf("GetResourceMetrics calls = %d, DescribeDimensionKeys calls = %d", len(fake.inputs), len(fake.keyInputs))
+	}
+	in := fake.keyInputs[0]
+	if *in.Identifier != "db-RES1" || *in.Metric != "db.load.avg" || *in.GroupBy.Group != "db.sql_tokenized" || *in.GroupBy.Limit != 2 || *in.MaxResults != 2 ||
+		!in.StartTime.Equal(testRange.From) || !in.EndTime.Equal(testRange.To) ||
+		!slices.Equal(in.GroupBy.Dimensions, []string{"db.sql_tokenized.id", "db.sql_tokenized.statement"}) || !slices.Equal(in.AdditionalMetrics, []string{stat}) {
+		t.Errorf("input = %+v", in)
+	}
+	if period != time.Hour || len(matrix) != 2 || matrix[0].Metric["db.sql_tokenized.id"] != "A1" || matrix[0].Metric["metric"] != model.LabelValue(stat) ||
+		matrix[0].Metric["DBInstanceIdentifier"] != "db-1" || len(matrix[0].Values) != 1 || matrix[0].Values[0].Value != 4.5 ||
+		matrix[0].Values[0].Timestamp != model.TimeFromUnixNano(at(0).UnixNano()) || matrix[1].Metric["db.sql_tokenized.id"] != "A2" {
+		t.Errorf("period = %s, matrix = %v", period, matrix)
+	}
+
+	fake.keyPages = []pi.DescribeDimensionKeysOutput{{Keys: []pitypes.DimensionKeyDescription{{Dimensions: map[string]string{"db.sql_tokenized.id": "A1"}}}}}
+	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery || !strings.Contains(e.Message, "no "+stat) {
+		t.Errorf("no statistic: err = %v", err)
+	}
+
+	fake.err = &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "denied"}
+	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeUpstreamError || !strings.Contains(e.Message, "DescribeDimensionKeys") {
+		t.Errorf("API error: err = %v", err)
 	}
 }

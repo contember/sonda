@@ -35,6 +35,12 @@ func TestDecodeCloudWatchMetricQuery(t *testing.T) {
 		{`{"metric":"CPUUtilization","stat":"Median"}`, `unknown stat "Median"`},
 		{`{"metric":"CPUUtilization","stat":"p"}`, `unknown stat "p"`},
 		{`{"metric":"CPUUtilization","stat":"Sum","namespace":"AWS/EC2"}`, "unknown field"},
+		{`{"metric":"db.sql_tokenized.stats.rows_per_sec.avg","by":"db.sql_tokenized","limit":5}`, ""},
+		{`{"metric":"db.sql_tokenized.stats.rows_per_sec.avg"}`, "takes by db.sql_tokenized"},
+		{`{"metric":"db.sql_tokenized.stats.rows_per_sec.avg","by":"db.wait_event"}`, "takes by db.sql_tokenized"},
+		{`{"metric":"db.sql_tokenized.stats.rows_per_sec.sum","by":"db.sql_tokenized"}`, "unknown statistic"},
+		{`{"metric":"db.sql_tokenized.stats.query.avg","by":"db.sql_tokenized"}`, "unknown statistic"},
+		{`{"metric":"db.SQL.tup_inserted.avg","by":"db.sql_tokenized"}`, "by applies only to db.load metrics"},
 	}
 	for _, tt := range tests {
 		_, err := DecodeCloudWatchMetricQuery(tt.in)

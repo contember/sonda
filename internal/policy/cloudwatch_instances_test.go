@@ -95,24 +95,29 @@ func TestScopePerformanceInsights(t *testing.T) {
 	if err != nil || q.Limit() != 3 || q.Group() != "db.wait_event" || len(q.Instances()) != 1 || q.Instances()[0] != "db-2" {
 		t.Errorf("narrowed = %v, %v", q, err)
 	}
+	q, err = ScopePerformanceInsights(scope, `{"metric":"db.sql_tokenized.stats.calls_per_sec.avg","by":"db.sql_tokenized","dimensions":{"DBInstanceIdentifier":"db-2"}}`)
+	if want := `{"metric":"db.sql_tokenized.stats.calls_per_sec.avg","by":"db.sql_tokenized","limit":10,"instances":["db-2"]}`; err != nil || q.String() != want {
+		t.Errorf("sql stats: q = %s, err = %v", q, err)
+	}
 	q, err = ScopePerformanceInsights(scope, `{"metric":"db.load.avg","by":"db","dimensions":{"DBInstanceIdentifier":"db-1"}}`)
 	if want := `{"metric":"db.load.avg","by":"db","limit":10,"instances":["db-1"]}`; err != nil || q.String() != want {
 		t.Errorf("by database = %s, %v, want %s", q, err, want)
 	}
 
 	for text, want := range map[string]string{
-		`{"metric":"db.load.avg","by":"db.sql"}`:                             "unknown group",
-		`{"metric":"db.load.avg","by":"db.host"}`:                            "unknown group",
-		`{"metric":"db.load.avg","by":"db.user"}`:                            "unknown group",
-		`{"metric":"db.load.avg","by":"db.application"}`:                     "unknown group",
-		`{"metric":"db.load.avg","by":"db.name"}`:                            "unknown group",
-		`{"metric":"db.load.avg","by":"db.sql_tokenized"}`:                   "reads one DB instance",
-		`{"metric":"db.load.avg","stat":"Average"}`:                          "is not a Performance Insights metric",
-		`{"metric":"db.load.avg","by":"db.wait_event","limit":26}`:           "limit must be 1 to 25",
-		`{"metric":"os.cpuUtilization.total.avg","by":"db.wait_event"}`:      "only to db.load",
-		`{"metric":"db.load.avg","dimensions":{"Role":"WRITER"}}`:            "only the dimension DBInstanceIdentifier",
-		`{"metric":"db.load.avg","dimensions":{"DBInstanceIdentifier":"x"}}`: "must be one of",
-		`{"metric":"CPUUtilization","stat":"Average","by":"db.wait_event"}`:  "only to Performance Insights",
+		`{"metric":"db.load.avg","by":"db.sql"}`:                                        "unknown group",
+		`{"metric":"db.load.avg","by":"db.host"}`:                                       "unknown group",
+		`{"metric":"db.load.avg","by":"db.user"}`:                                       "unknown group",
+		`{"metric":"db.load.avg","by":"db.application"}`:                                "unknown group",
+		`{"metric":"db.load.avg","by":"db.name"}`:                                       "unknown group",
+		`{"metric":"db.load.avg","by":"db.sql_tokenized"}`:                              "reads one DB instance",
+		`{"metric":"db.sql_tokenized.stats.calls_per_sec.avg","by":"db.sql_tokenized"}`: "reads one DB instance",
+		`{"metric":"db.load.avg","stat":"Average"}`:                                     "is not a Performance Insights metric",
+		`{"metric":"db.load.avg","by":"db.wait_event","limit":26}`:                      "limit must be 1 to 25",
+		`{"metric":"os.cpuUtilization.total.avg","by":"db.wait_event"}`:                 "only to db.load",
+		`{"metric":"db.load.avg","dimensions":{"Role":"WRITER"}}`:                       "only the dimension DBInstanceIdentifier",
+		`{"metric":"db.load.avg","dimensions":{"DBInstanceIdentifier":"x"}}`:            "must be one of",
+		`{"metric":"CPUUtilization","stat":"Average","by":"db.wait_event"}`:             "only to Performance Insights",
 	} {
 		_, err := ScopePerformanceInsights(scope, text)
 		if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery || !strings.Contains(e.Message, want) {

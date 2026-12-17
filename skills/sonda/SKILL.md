@@ -264,7 +264,15 @@ write the service name, selector, script, log group or namespace yourself.
   `{"metric":"db.load.avg","by":"db.sql_tokenized","limit":10,"dimensions":{…}}` gives the top
   SQL (normalized, with placeholders for values), `"by":"db.wait_event"` the top wait events,
   `"by":"db.wait_event_type"` their types and `"by":"db"` the databases. The step is
-  1 minute, 5 minutes, 1 hour or 1 day.
+  1 minute, 5 minutes, 1 hour or 1 day. Statistics per statement (from pg_stat_statements) of
+  the top SQL by load: `{"metric":"db.sql_tokenized.stats.rows_per_sec.avg","by":"db.sql_tokenized","dimensions":{…}}`,
+  also `calls_per_sec`, `total_time_per_sec`, `rows_per_call`, `avg_latency_per_call` and the
+  `shared_blks_*`, `local_blks_*`, `temp_blks_*` and `blk_*_time` rates `_per_sec` or
+  `_per_call`. Each statement is one point: the average over the range. The statements are the
+  top by load, but the series come sorted by statement ID, and statements without the
+  statistic are left out, so there can be fewer than `limit`; rank them by load with the
+  `db.load.avg` query by `db.sql_tokenized`. Counters such as
+  `db.SQL.tup_inserted.avg` are per instance and take no `by`.
 - `traceql` needs a `{ … }` filter at the start and after every grouping `(`. Pipeline stages
   such as `| count() > 1`, `| by(…)` and `| select(…)` are fine. `rootName`, `parent` and
   comments are rejected. TraceQL metrics (`| rate()`) are not supported.
