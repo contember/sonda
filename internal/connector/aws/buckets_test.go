@@ -2,6 +2,8 @@ package aws
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,11 +22,13 @@ type fakeBuckets struct {
 	rules        []s3types.LifecycleRule
 	lifecycleErr error
 	versionErr   error
-	requested    []string
+	minimumSize  s3types.TransitionDefaultMinimumObjectSize
+	// requested records each call as "operation bucket".
+	requested []string
 }
 
 func (f *fakeBuckets) GetBucketVersioning(_ context.Context, in *s3.GetBucketVersioningInput, _ ...func(*s3.Options)) (*s3.GetBucketVersioningOutput, error) {
-	f.requested = append(f.requested, *in.Bucket)
+	f.requested = append(f.requested, "versioning "+*in.Bucket)
 	if f.versionErr != nil {
 		return nil, f.versionErr
 	}
@@ -32,10 +36,11 @@ func (f *fakeBuckets) GetBucketVersioning(_ context.Context, in *s3.GetBucketVer
 }
 
 func (f *fakeBuckets) GetBucketLifecycleConfiguration(_ context.Context, in *s3.GetBucketLifecycleConfigurationInput, _ ...func(*s3.Options)) (*s3.GetBucketLifecycleConfigurationOutput, error) {
+	f.requested = append(f.requested, "lifecycle "+*in.Bucket)
 	if f.lifecycleErr != nil {
 		return nil, f.lifecycleErr
 	}
-	return &s3.GetBucketLifecycleConfigurationOutput{Rules: f.rules}, nil
+	return &s3.GetBucketLifecycleConfigurationOutput{Rules: f.rules, TransitionDefaultMinimumObjectSize: f.minimumSize}, nil
 }
 
 func bucketsClient(t *testing.T, fake *fakeBuckets) *Client {
@@ -67,13 +72,24 @@ func TestBucketLifecycle(t *testing.T) {
 			},
 			// The legacy rule-level prefix, a dated expiration and a disabled rule.
 			{Prefix: sdkaws.String("tmp/"), Status: s3types.ExpirationStatusDisabled, Expiration: &s3types.LifecycleExpiration{Date: &date}},
+			// A filter without And: prefix, one tag and a size bound.
+			{
+				Status: s3types.ExpirationStatusEnabled,
+				Filter: &s3types.LifecycleRuleFilter{
+					Prefix:                sdkaws.String("big/"),
+					Tag:                   &s3types.Tag{Key: sdkaws.String("tier"), Value: sdkaws.String("cold")},
+					ObjectSizeGreaterThan: sdkaws.Int64(1 << 20),
+				},
+				Expiration: &s3types.LifecycleExpiration{ExpiredObjectDeleteMarker: sdkaws.Bool(true)},
+			},
 		},
+		minimumSize: s3types.TransitionDefaultMinimumObjectSizeAllStorageClasses128k,
 	}
 	bucket, err := bucketsClient(t, fake).Bucket(context.Background(), scope, "shop-logs")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bucket.Name != "shop-logs" || bucket.Versioning != "Enabled" || len(bucket.Lifecycle) != 2 {
+	if bucket.Name != "shop-logs" || bucket.Versioning != "Enabled" || len(bucket.Lifecycle) != 3 || bucket.TransitionMinimumSize != "all_storage_classes_128K" {
 		t.Fatalf("bucket = %+v", bucket)
 	}
 	r := bucket.Lifecycle[0]
@@ -88,6 +104,14 @@ func TestBucketLifecycle(t *testing.T) {
 	legacy := bucket.Lifecycle[1]
 	if legacy.Enabled || legacy.Prefix != "tmp/" || legacy.ExpirationDays != nil || !legacy.ExpirationDate.Equal(date) {
 		t.Errorf("legacy rule = %+v", legacy)
+	}
+	plain := bucket.Lifecycle[2]
+	if !plain.Enabled || plain.Prefix != "big/" || plain.Tags["tier"] != "cold" || plain.ObjectSizeGreaterThan == nil || *plain.ObjectSizeGreaterThan != 1<<20 ||
+		plain.ObjectSizeLessThan != nil || !plain.ExpiredObjectDeleteMarker || plain.ExpirationDays != nil {
+		t.Errorf("filter rule = %+v", plain)
+	}
+	if want := []string{"versioning shop-logs", "lifecycle shop-logs"}; !slices.Equal(fake.requested, want) {
+		t.Errorf("requested = %v, want %v", fake.requested, want)
 	}
 }
 
@@ -112,12 +136,20 @@ func TestBucketFailures(t *testing.T) {
 	if len(fake.requested) != 0 {
 		t.Errorf("an unbound bucket reached AWS: %v", fake.requested)
 	}
-	for name, fake := range map[string]*fakeBuckets{
-		"missing":          {versionErr: &smithy.GenericAPIError{Code: "NoSuchBucket"}},
-		"denied":           {versionErr: &smithy.GenericAPIError{Code: "AccessDenied"}},
-		"lifecycle denied": {lifecycleErr: &smithy.GenericAPIError{Code: "AccessDenied"}},
+	for name, tt := range map[string]struct {
+		fake *fakeBuckets
+		want string
+	}{
+		"missing":           {&fakeBuckets{versionErr: &smithy.GenericAPIError{Code: "NoSuchBucket"}}, "S3 bucket shop-logs not found"},
+		"missing lifecycle": {&fakeBuckets{lifecycleErr: &smithy.GenericAPIError{Code: "NoSuchBucket"}}, "S3 bucket shop-logs not found"},
+		"other region":      {&fakeBuckets{versionErr: &smithy.GenericAPIError{Code: "PermanentRedirect"}}, "S3 bucket shop-logs is not in region eu-central-1"},
+		"denied":            {&fakeBuckets{versionErr: &smithy.GenericAPIError{Code: "AccessDenied"}}, "AWS denied GetBucketVersioning"},
+		"lifecycle denied":  {&fakeBuckets{lifecycleErr: &smithy.GenericAPIError{Code: "AccessDenied"}}, "AWS denied GetBucketLifecycleConfiguration"},
 	} {
-		_, err := bucketsClient(t, fake).Bucket(context.Background(), scope, "shop-logs")
+		_, err := bucketsClient(t, tt.fake).Bucket(context.Background(), scope, "shop-logs")
 		wantCode(t, name, err, api.CodeUpstreamError)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, tt.want)
+		}
 	}
 }

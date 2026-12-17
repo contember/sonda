@@ -796,14 +796,17 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     No log events are read.
   - S3 buckets: `GetBucketVersioning` (status, MFA delete) and `GetBucketLifecycleConfiguration`
     (per rule: ID, status, prefix, tags and size filter, expiration, noncurrent version
-    expiration, transitions, incomplete multipart upload abort). A bucket without a lifecycle
-    configuration has an empty rule list. No object is listed or read; size and object counts
-    come from the `AWS/S3` metrics `BucketSizeBytes` and `NumberOfObjects` of a `metrics` binding.
+    expiration, transitions, incomplete multipart upload abort; the bucket's default minimum
+    object size for transitions). A bucket without a lifecycle configuration has an empty rule
+    list. A bucket outside the source's region fails the read with a region error. No object is
+    listed or read; size and object counts come from the `AWS/S3` metrics `BucketSizeBytes` and
+    `NumberOfObjects` of a `metrics` binding.
   - ElastiCache also reports `transitEncryptionMode` (`preferred` still accepts plain connections).
 - Event messages, maintenance descriptions, health issue messages, Lambda state reasons,
   parameter values, security group descriptions, alarm reasons and history, scaling activity
-  texts, NAT gateway failures and lifecycle rule IDs, prefixes and tag values are redacted and marked untrusted. The source link opens the
-  first database in the RDS console, or else the first bound resource in its console.
+  texts, NAT gateway failures and lifecycle rule IDs, prefixes and tag values are redacted and
+  marked untrusted. The source link opens the first database in the RDS console, or else the
+  first bound resource in its console.
 
 ### Sonda's identity and EKS
 
@@ -2001,9 +2004,10 @@ Rules:
   `autoscaling:DescribeScalingActivities`; `logs:DescribeLogGroups` (grant it on
   `arn:aws:logs:<region>:<account>:log-group:*`; a grant on the bound log groups alone was not
   verified to work); `s3:GetBucketVersioning`, `s3:GetLifecycleConfiguration` on the bound
-  buckets (`arn:aws:s3:::<bucket>`), without `s3:ListBucket` or `s3:GetObject`. The EC2, ELB and Auto Scaling describe actions
-  support no resource-level permissions, and the alarm reads are authorized only
-  against `alarm:*`, so they read the whole account and region; Sonda's scope is the binding. Nothing else: no
+  buckets (`arn:aws:s3:::<bucket>`), without `s3:ListBucket` or `s3:GetObject`. The EC2, ELB
+  and Auto Scaling describe actions support no resource-level permissions, and the alarm reads
+  are authorized only against `alarm:*`, so they read the whole account and region; Sonda's
+  scope is the binding. Nothing else: no
   `acm:GetCertificate`/`ExportCertificate`, no `lambda:GetFunction` (it returns a code download
   URL). `lambda:GetFunctionConfiguration` returns the values of the function's environment
   variables, which often hold credentials, and IAM cannot exclude them; Sonda drops them in the

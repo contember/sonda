@@ -282,7 +282,8 @@ func renderConfiguration(w io.Writer, d api.Resources) {
 		fmt.Fprintf(w, "  kms=%s  data protection=%s  deletion protection=%t\n", valueOrDash(g.KMSKey), valueOrDash(g.DataProtection), g.DeletionProtection)
 	}
 	for _, b := range d.Buckets {
-		fmt.Fprintf(w, "\nbucket %s  versioning=%s  mfa delete=%s  %d lifecycle rules\n", b.Name, valueOrDash(b.Versioning), valueOrDash(b.MFADelete), len(b.Lifecycle))
+		fmt.Fprintf(w, "\nbucket %s  versioning=%s  mfa delete=%s  %d lifecycle rules  transition minimum=%s\n",
+			b.Name, valueOrDash(b.Versioning), valueOrDash(b.MFADelete), len(b.Lifecycle), valueOrDash(b.TransitionMinimumSize))
 		for _, r := range b.Lifecycle {
 			fmt.Fprintf(w, "  rule %s  enabled=%t  prefix=%s%s\n", valueOrDash(r.ID), r.Enabled, valueOrDash(r.Prefix), lifecycleActions(r))
 		}
@@ -299,6 +300,12 @@ func lifecycleActions(r api.LifecycleRule) string {
 	}
 	if len(r.Tags) > 0 {
 		fmt.Fprintf(&out, "  tags=%d", len(r.Tags))
+	}
+	if r.ObjectSizeGreaterThan != nil {
+		fmt.Fprintf(&out, "  size>%d bytes", *r.ObjectSizeGreaterThan)
+	}
+	if r.ObjectSizeLessThan != nil {
+		fmt.Fprintf(&out, "  size<%d bytes", *r.ObjectSizeLessThan)
 	}
 	add("expire days", r.ExpirationDays)
 	if r.ExpirationDate != nil {
@@ -318,6 +325,9 @@ func lifecycleActions(r api.LifecycleRule) string {
 			fmt.Fprintf(&out, "  %s %s on %s", prefix, t.StorageClass, formatTime(t.Date))
 		} else if t.Days != nil {
 			fmt.Fprintf(&out, "  %s %s after %d days", prefix, t.StorageClass, *t.Days)
+		}
+		if t.NewerNoncurrentVersions != nil {
+			fmt.Fprintf(&out, " keeping %d newer", *t.NewerNoncurrentVersions)
 		}
 	}
 	add("abort multipart days", r.AbortMultipartUploadDays)

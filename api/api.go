@@ -1087,6 +1087,9 @@ type Bucket struct {
 	MFADelete  string `json:"mfaDelete,omitempty"`
 	// Lifecycle is empty when the bucket has no lifecycle configuration: objects never expire.
 	Lifecycle []LifecycleRule `json:"lifecycle"`
+	// TransitionMinimumSize is the bucket's default minimum object size for transitions, e.g.
+	// all_storage_classes_128K (smaller objects never transition); empty without a configuration.
+	TransitionMinimumSize string `json:"transitionMinimumSize,omitempty"`
 }
 
 // LifecycleRule is one rule of a bucket's lifecycle configuration. The filter fields are empty

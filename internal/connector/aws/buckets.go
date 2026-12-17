@@ -34,6 +34,7 @@ func (c *Client) Bucket(ctx context.Context, scope authz.ResourceScope, name str
 	if err != nil {
 		return api.Bucket{}, c.bucketError(name, "GetBucketLifecycleConfiguration", err)
 	}
+	bucket.TransitionMinimumSize = string(lifecycle.TransitionDefaultMinimumObjectSize)
 	for _, r := range lifecycle.Rules {
 		bucket.Lifecycle = append(bucket.Lifecycle, lifecycleRule(r))
 	}
@@ -43,6 +44,10 @@ func (c *Client) Bucket(ctx context.Context, scope authz.ResourceScope, name str
 func (c *Client) bucketError(name, operation string, err error) error {
 	if isCode(err, "NoSuchBucket") {
 		return apierr.Upstream("source %s: S3 bucket %s not found", c.source.Name, name)
+	}
+	// S3 answers a request signed for another region with a redirect or a region mismatch.
+	if isCode(err, "PermanentRedirect") || isCode(err, "AuthorizationHeaderMalformed") {
+		return apierr.Upstream("source %s: S3 bucket %s is not in region %s", c.source.Name, name, c.source.AWS.Region)
 	}
 	return c.apiError(operation, err)
 }
