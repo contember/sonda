@@ -53,8 +53,8 @@ func TestLogGroupsExactNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := requested(); !slices.Equal(got, []string{eksLogGroup, lambdaLogGroup}) {
-		t.Errorf("requested = %v", got)
+	if got := requested(); !slices.Equal(got, []string{eksLogGroup, lambdaLogGroup}) || len(fake.described) != 1 || *fake.described[0].Limit != 50 {
+		t.Errorf("requested = %v in %d calls", got, len(fake.described))
 	}
 	if len(groups) != 2 || groups[0].Name != eksLogGroup || groups[1].Name != lambdaLogGroup {
 		t.Fatalf("groups = %+v", groups)

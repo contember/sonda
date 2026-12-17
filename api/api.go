@@ -1070,7 +1070,7 @@ type CloudWatchLogGroup struct {
 	StoredBytes   int64 `json:"storedBytes"`
 	// KMSKey is the ARN of the key that encrypts the events; empty means AWS-owned encryption.
 	KMSKey string `json:"kmsKey,omitempty"`
-	Class  string `json:"class,omitempty"` // STANDARD, INFREQUENT_ACCESS, DELIVERY
+	Class  string `json:"class,omitempty"` // e.g. STANDARD, INFREQUENT_ACCESS
 	// DataProtection is the status of a data protection policy, e.g. ACTIVATED; empty means none.
 	DataProtection     string `json:"dataProtection,omitempty"`
 	DeletionProtection bool   `json:"deletionProtection"`
