@@ -92,7 +92,8 @@ type CloudflareMetricQuery struct {
 
 // CloudWatchMetricQuery is the native metrics query of AWS sources, and the form of a
 // CloudWatch signal given as a YAML mapping. A db.* or os.* metric without a stat is a
-// Performance Insights metric of RDS, and db.load.* can be grouped by a dimension group.
+// Performance Insights metric of RDS; db.load.* can be grouped by a dimension group, and
+// db.sql_tokenized.stats.* must be grouped by db.sql_tokenized.
 type CloudWatchMetricQuery struct {
 	Metric     string            `json:"metric"`
 	Stat       string            `json:"stat,omitempty"`
@@ -122,6 +123,28 @@ var PerformanceInsightsGroups = map[string][]string{
 	"db.sql_tokenized":   {"db.sql_tokenized.id", "db.sql_tokenized.statement"},
 	"db.wait_event":      {"db.wait_event.name", "db.wait_event.type"},
 	"db.wait_event_type": {"db.wait_event_type.name"},
+}
+
+const sqlStatPrefix = "db.sql_tokenized.stats."
+
+// PerformanceInsightsSQLStats are the statistics per tokenized statement (pg_stat_statements
+// columns) that Performance Insights returns next to the top SQL by load, as
+// db.sql_tokenized.stats.<name>.avg: averages over the range, not time series.
+var PerformanceInsightsSQLStats = []string{
+	"calls_per_sec", "rows_per_sec", "total_time_per_sec",
+	"shared_blks_hit_per_sec", "shared_blks_read_per_sec", "shared_blks_dirtied_per_sec", "shared_blks_written_per_sec",
+	"local_blks_hit_per_sec", "local_blks_read_per_sec", "local_blks_dirtied_per_sec", "local_blks_written_per_sec",
+	"temp_blks_read_per_sec", "temp_blks_written_per_sec", "blk_read_time_per_sec", "blk_write_time_per_sec",
+	"rows_per_call", "avg_latency_per_call",
+	"shared_blks_hit_per_call", "shared_blks_read_per_call", "shared_blks_dirtied_per_call", "shared_blks_written_per_call",
+	"local_blks_hit_per_call", "local_blks_read_per_call", "local_blks_dirtied_per_call", "local_blks_written_per_call",
+	"temp_blks_read_per_call", "temp_blks_written_per_call", "blk_read_time_per_call", "blk_write_time_per_call",
+}
+
+// IsPerformanceInsightsSQLStat reports whether the metric is a statistic per tokenized
+// statement, which Performance Insights serves only next to the top SQL by load.
+func IsPerformanceInsightsSQLStat(name string) bool {
+	return strings.HasPrefix(name, sqlStatPrefix)
 }
 
 // MaxPerformanceInsightsLimit is the most groups Performance Insights returns per metric.
@@ -173,14 +196,22 @@ func DecodeCloudWatchMetricQuery(text string) (CloudWatchMetricQuery, error) {
 }
 
 func checkPerformanceInsightsQuery(q CloudWatchMetricQuery) error {
+	if IsPerformanceInsightsSQLStat(q.Metric) && q.By != "db.sql_tokenized" {
+		return fmt.Errorf("%s is a statistic per statement and takes by db.sql_tokenized", q.Metric)
+	}
 	if q.By == "" {
 		if q.Limit != 0 {
 			return errors.New("limit applies only with by")
 		}
 		return nil
 	}
-	if !strings.HasPrefix(q.Metric, "db.load.") {
-		return fmt.Errorf("by applies only to db.load metrics, e.g. db.load.avg")
+	if IsPerformanceInsightsSQLStat(q.Metric) {
+		name, avg := strings.CutSuffix(strings.TrimPrefix(q.Metric, sqlStatPrefix), ".avg")
+		if !avg || !slices.Contains(PerformanceInsightsSQLStats, name) {
+			return fmt.Errorf("unknown statistic %q, expected db.sql_tokenized.stats.<name>.avg with a name of %v", q.Metric, PerformanceInsightsSQLStats)
+		}
+	} else if !strings.HasPrefix(q.Metric, "db.load.") {
+		return fmt.Errorf("by applies only to db.load metrics, e.g. db.load.avg, and to db.sql_tokenized.stats.* metrics")
 	}
 	if _, ok := PerformanceInsightsGroups[q.By]; !ok {
 		return fmt.Errorf("unknown group %q, expected one of %v", q.By, slices.Sorted(maps.Keys(PerformanceInsightsGroups)))
