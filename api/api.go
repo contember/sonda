@@ -938,15 +938,16 @@ type Resources struct {
 	Events []ResourceEvent `json:"events"`
 
 	// The kinds below are present only when the binding names them.
-	LoadBalancers     []LoadBalancer     `json:"loadBalancers,omitempty"`
-	ParameterGroups   []ParameterGroup   `json:"parameterGroups,omitempty"`
-	ClusterAccess     []ClusterAccess    `json:"clusterAccess,omitempty"`
-	Secrets           []Secret           `json:"secrets,omitempty"`
-	SecurityGroups    []SecurityGroup    `json:"securityGroups,omitempty"`
-	Networks          []Network          `json:"networks,omitempty"`
-	Repositories      []Repository       `json:"repositories,omitempty"`
-	Alarms            []Alarm            `json:"alarms,omitempty"`
-	AutoScalingGroups []AutoScalingGroup `json:"autoScalingGroups,omitempty"`
+	LoadBalancers     []LoadBalancer       `json:"loadBalancers,omitempty"`
+	ParameterGroups   []ParameterGroup     `json:"parameterGroups,omitempty"`
+	ClusterAccess     []ClusterAccess      `json:"clusterAccess,omitempty"`
+	Secrets           []Secret             `json:"secrets,omitempty"`
+	SecurityGroups    []SecurityGroup      `json:"securityGroups,omitempty"`
+	Networks          []Network            `json:"networks,omitempty"`
+	Repositories      []Repository         `json:"repositories,omitempty"`
+	Alarms            []Alarm              `json:"alarms,omitempty"`
+	AutoScalingGroups []AutoScalingGroup   `json:"autoScalingGroups,omitempty"`
+	LogGroups         []CloudWatchLogGroup `json:"logGroups,omitempty"`
 }
 
 // ResourceKinds are the binding lists of a resources binding, in the order the response lists
@@ -954,7 +955,7 @@ type Resources struct {
 var ResourceKinds = []string{
 	"rds_clusters", "rds_instances", "elasticache", "certificates", "lambdas", "eks_clusters",
 	"load_balancers", "rds_cluster_parameter_groups", "rds_parameter_groups", "eks_access_entries",
-	"secrets", "security_groups", "vpcs", "ecr_repositories", "alarms", "autoscaling_groups",
+	"secrets", "security_groups", "vpcs", "ecr_repositories", "alarms", "autoscaling_groups", "log_groups",
 }
 
 // LoadBalancer is an Application or Network Load Balancer with its listeners.
@@ -1058,6 +1059,21 @@ type Secret struct {
 type SecretReplica struct {
 	Region string `json:"region"`
 	Status string `json:"status"`
+}
+
+// CloudWatchLogGroup is the metadata of a CloudWatch Logs log group; it holds no events.
+type CloudWatchLogGroup struct {
+	Name    string     `json:"name"`
+	Created *time.Time `json:"created,omitempty"`
+	// RetentionDays is how long events are kept; null means they never expire.
+	RetentionDays *int  `json:"retentionDays"`
+	StoredBytes   int64 `json:"storedBytes"`
+	// KMSKey is the ARN of the key that encrypts the events; empty means AWS-owned encryption.
+	KMSKey string `json:"kmsKey,omitempty"`
+	Class  string `json:"class,omitempty"` // STANDARD, INFREQUENT_ACCESS, DELIVERY
+	// DataProtection is the status of a data protection policy, e.g. ACTIVATED; empty means none.
+	DataProtection     string `json:"dataProtection,omitempty"`
+	DeletionProtection bool   `json:"deletionProtection"`
 }
 
 type SecurityGroup struct {

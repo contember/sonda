@@ -429,6 +429,8 @@ type ResourceBinding struct {
 	ECRRepositories   []string
 	Alarms            []string
 	AutoScalingGroups []string
+	// LogGroups names CloudWatch Logs log groups whose metadata (never their events) is read.
+	LogGroups []string
 }
 
 // DataBinding scopes a Contember source to one project stage. Entities is an optional allow

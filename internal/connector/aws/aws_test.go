@@ -90,6 +90,10 @@ type fakeLogs struct {
 	stopCtxErr error
 	listed     int
 	fieldCalls []*cloudwatchlogs.GetLogGroupFieldsInput
+	// groups answers DescribeLogGroups, which records its inputs in described.
+	groups      []types.LogGroup
+	describeErr error
+	described   []*cloudwatchlogs.DescribeLogGroupsInput
 }
 
 func (f *fakeLogs) StartQuery(_ context.Context, in *cloudwatchlogs.StartQueryInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.StartQueryOutput, error) {
@@ -150,6 +154,16 @@ func (f *fakeLogs) GetLogGroupFields(_ context.Context, in *cloudwatchlogs.GetLo
 	defer f.mu.Unlock()
 	f.fieldCalls = append(f.fieldCalls, in)
 	return &cloudwatchlogs.GetLogGroupFieldsOutput{LogGroupFields: f.fields[*in.LogGroupIdentifier]}, nil
+}
+
+func (f *fakeLogs) DescribeLogGroups(_ context.Context, in *cloudwatchlogs.DescribeLogGroupsInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.DescribeLogGroupsOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.described = append(f.described, in)
+	if f.describeErr != nil {
+		return nil, f.describeErr
+	}
+	return &cloudwatchlogs.DescribeLogGroupsOutput{LogGroups: f.groups}, nil
 }
 
 const account = "123456789012"

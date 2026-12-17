@@ -1,8 +1,9 @@
 // Package aws queries CloudWatch Logs Insights, CloudWatch Metrics, RDS Performance Insights,
 // load balancer access logs in S3, the tasks of ECS services, ECR images with their scan
 // findings, and the configuration of RDS, ElastiCache, ACM, Lambda, EKS, load balancer, Secrets
-// Manager (metadata only), VPC, ECR repository, CloudWatch alarm and Auto Scaling resources,
-// and an account's GuardDuty findings, CloudTrail events, costs and budgets.
+// Manager (metadata only), VPC, ECR repository, CloudWatch alarm, Auto Scaling and CloudWatch
+// Logs log group (metadata only) resources, and an account's GuardDuty findings, CloudTrail
+// events, costs and budgets.
 package aws
 
 import (
@@ -50,6 +51,7 @@ type logsAPI interface {
 	StopQuery(ctx context.Context, in *cloudwatchlogs.StopQueryInput, opts ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.StopQueryOutput, error)
 	ListLogGroupsForQuery(ctx context.Context, in *cloudwatchlogs.ListLogGroupsForQueryInput, opts ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.ListLogGroupsForQueryOutput, error)
 	GetLogGroupFields(ctx context.Context, in *cloudwatchlogs.GetLogGroupFieldsInput, opts ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogGroupFieldsOutput, error)
+	DescribeLogGroups(ctx context.Context, in *cloudwatchlogs.DescribeLogGroupsInput, opts ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.DescribeLogGroupsOutput, error)
 }
 
 // identityAPI resolves the account of Sonda's credentials.

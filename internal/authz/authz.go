@@ -745,8 +745,8 @@ func (s AccountScope) Source() *config.Source { return s.source }
 // ResourceScope restricts an AWS account to the service's managed resources: RDS clusters,
 // instances and parameter groups, ElastiCache replication groups, ACM certificates, Lambda
 // functions, EKS clusters and their access entries, load balancers, secrets (metadata only),
-// security groups, VPCs, ECR repositories, CloudWatch alarms and Auto Scaling groups.
-// Accessors return copies, so callers cannot change the scope.
+// security groups, VPCs, ECR repositories, CloudWatch alarms, Auto Scaling groups and
+// CloudWatch Logs log groups (metadata only). Accessors return copies, so callers cannot change the scope.
 type ResourceScope struct {
 	Target
 	binding *config.ResourceBinding
@@ -793,6 +793,7 @@ func (s ResourceScope) VPCs() []string              { return slices.Clone(s.bind
 func (s ResourceScope) ECRRepositories() []string   { return slices.Clone(s.binding.ECRRepositories) }
 func (s ResourceScope) Alarms() []string            { return slices.Clone(s.binding.Alarms) }
 func (s ResourceScope) AutoScalingGroups() []string { return slices.Clone(s.binding.AutoScalingGroups) }
+func (s ResourceScope) LogGroups() []string         { return slices.Clone(s.binding.LogGroups) }
 
 func (s ResourceScope) HasLoadBalancer(arn string) bool {
 	return slices.Contains(s.binding.LoadBalancers, arn)
@@ -823,6 +824,9 @@ func (s ResourceScope) HasAlarm(name string) bool {
 }
 func (s ResourceScope) HasAutoScalingGroup(name string) bool {
 	return slices.Contains(s.binding.AutoScalingGroups, name)
+}
+func (s ResourceScope) HasLogGroup(name string) bool {
+	return slices.Contains(s.binding.LogGroups, name)
 }
 
 // LogGroupScope restricts an AWS account to the service's CloudWatch log groups.

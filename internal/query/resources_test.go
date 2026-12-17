@@ -227,6 +227,19 @@ func (f fakeResourceReader) AutoScalingGroup(_ context.Context, _ authz.Resource
 	return api.AutoScalingGroup{Name: name, Activities: []api.ScalingActivity{{Description: leak, Cause: leak, Message: leak}}}, false, nil
 }
 
+// LogGroups keeps the first log group's retention unset: its events never expire.
+func (f fakeResourceReader) LogGroups(_ context.Context, _ authz.ResourceScope, names []string) ([]api.CloudWatchLogGroup, error) {
+	groups := make([]api.CloudWatchLogGroup, len(names))
+	for i, name := range names {
+		groups[i] = api.CloudWatchLogGroup{Name: name}
+		if i > 0 {
+			days := 30
+			groups[i].RetentionDays = &days
+		}
+	}
+	return groups, nil
+}
+
 func readResources(t *testing.T, reader resourceReader, binding string, kinds ...string) (api.Resources, bool) {
 	t.Helper()
 	redactor, err := shape.NewRedactor(nil)
@@ -370,7 +383,7 @@ const configurationBinding = `{ source: aws, rds_clusters: [shop-db],
   load_balancers: [arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188],
   rds_cluster_parameter_groups: [shop-db-params], rds_parameter_groups: [shop-params], eks_access_entries: [shop-prod],
   secrets: [shop/db], security_groups: [sg-0123456789abcdef0], vpcs: [vpc-0123456789abcdef0], ecr_repositories: [shop/api],
-  alarms: [shop-lag], autoscaling_groups: [shop-runners] }`
+  alarms: [shop-lag], autoscaling_groups: [shop-runners], log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize] }`
 
 func TestResourcesConfigurationKinds(t *testing.T) {
 	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding)
@@ -379,7 +392,7 @@ func TestResourcesConfigurationKinds(t *testing.T) {
 	}
 	if len(data.LoadBalancers) != 1 || len(data.ParameterGroups) != 2 || data.ParameterGroups[0].Kind != "cluster" || data.ParameterGroups[1].Kind != "instance" ||
 		len(data.ClusterAccess) != 1 || data.ClusterAccess[0].Cluster != "shop-prod" || len(data.Secrets) != 1 || len(data.SecurityGroups) != 1 ||
-		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 {
+		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 {
 		t.Fatalf("resources = %+v", data)
 	}
 	encoded, err := json.Marshal(data)
@@ -406,6 +419,32 @@ func TestResourcesKindsSelectBindingLists(t *testing.T) {
 	scope := testResourceScope(t, configurationBinding)
 	if got := resourcesQuery(scope, []string{"alarms"}); got != "alarms=shop-lag" {
 		t.Errorf("query = %q", got)
+	}
+}
+
+func TestResourcesKindLogGroups(t *testing.T) {
+	data, _ := readResources(t, fakeResourceReader{}, configurationBinding, "log_groups")
+	if len(data.LogGroups) != 2 || data.LogGroups[0].Name != "/aws/eks/prod/cluster" || len(data.Databases) != 0 || len(data.Secrets) != 0 || len(data.Alarms) != 0 {
+		t.Fatalf("resources = %+v", data)
+	}
+	encoded, err := json.Marshal(data.LogGroups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A log group whose events never expire says so with an explicit null.
+	if !strings.Contains(string(encoded), `"name":"/aws/eks/prod/cluster","retentionDays":null`) || !strings.Contains(string(encoded), `"retentionDays":30`) {
+		t.Errorf("log groups = %s", encoded)
+	}
+	if data, _ := readResources(t, fakeResourceReader{}, configurationBinding, "secrets"); data.LogGroups != nil {
+		t.Errorf("unselected log groups are read: %+v", data.LogGroups)
+	}
+	scope := testResourceScope(t, configurationBinding)
+	if got := resourcesQuery(scope, []string{"log_groups"}); got != "log_groups=/aws/eks/prod/cluster,/aws/lambda/shop-resize" {
+		t.Errorf("query = %q", got)
+	}
+	ref := resourcesSourceRef(scope, []string{"log_groups"}, "q")
+	if ref.URL != "https://eu-central-1.console.aws.amazon.com/cloudwatch/home?region=eu-central-1#logsV2:log-groups/log-group/$252Faws$252Feks$252Fprod$252Fcluster" {
+		t.Errorf("url = %s", ref.URL)
 	}
 }
 

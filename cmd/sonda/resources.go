@@ -26,8 +26,9 @@ func (a *app) resourcesCmd() *cobra.Command {
 			"EKS clusters with their support dates and add-on versions; and, where bound, load balancer\n" +
 			"listeners with TLS policies and certificates, RDS parameter values, EKS access entries, secret\n" +
 			"metadata (never values), security groups, VPC NAT gateways, endpoints and Resolver settings,\n" +
-			"ECR repository settings, CloudWatch alarms and Auto Scaling groups. Database events, alarm\n" +
-			"state changes and scaling activities are those in the range.",
+			"ECR repository settings, CloudWatch alarms, Auto Scaling groups and CloudWatch Logs log group\n" +
+			"metadata (retention, size, encryption; never events). Database events, alarm state changes and\n" +
+			"scaling activities are those in the range.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := window.query()
@@ -161,8 +162,8 @@ func writeHealth(w io.Writer, indent string, issues []api.HealthIssue) {
 }
 
 // renderConfiguration writes the kinds a binding names explicitly: load balancers, parameter
-// groups, access entries, secrets, security groups, networks, repositories, alarms and Auto
-// Scaling groups.
+// groups, access entries, secrets, security groups, networks, repositories, alarms, Auto
+// Scaling groups and log groups.
 func renderConfiguration(w io.Writer, d api.Resources) {
 	for _, lb := range d.LoadBalancers {
 		fmt.Fprintf(w, "\nload balancer %s  %s %s  %s  %s\n", lb.Name, lb.Type, lb.Scheme, valueOrDash(lb.State), lb.DNSName)
@@ -270,5 +271,13 @@ func renderConfiguration(w io.Writer, d api.Resources) {
 				fmt.Fprintf(w, "    cause: %s\n", a.Cause)
 			}
 		}
+	}
+	for _, g := range d.LogGroups {
+		retention := "never expires"
+		if g.RetentionDays != nil {
+			retention = fmt.Sprintf("%d days", *g.RetentionDays)
+		}
+		fmt.Fprintf(w, "\nlog group %s  retention=%s  stored=%d bytes  class=%s  created %s\n", g.Name, retention, g.StoredBytes, valueOrDash(g.Class), formatTime(g.Created))
+		fmt.Fprintf(w, "  kms=%s  data protection=%s  deletion protection=%t\n", valueOrDash(g.KMSKey), valueOrDash(g.DataProtection), g.DeletionProtection)
 	}
 }
