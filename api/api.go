@@ -948,6 +948,7 @@ type Resources struct {
 	Alarms            []Alarm              `json:"alarms,omitempty"`
 	AutoScalingGroups []AutoScalingGroup   `json:"autoScalingGroups,omitempty"`
 	LogGroups         []CloudWatchLogGroup `json:"logGroups,omitempty"`
+	Buckets           []Bucket             `json:"buckets,omitempty"`
 }
 
 // ResourceKinds are the binding lists of a resources binding, in the order the response lists
@@ -956,6 +957,7 @@ var ResourceKinds = []string{
 	"rds_clusters", "rds_instances", "elasticache", "certificates", "lambdas", "eks_clusters",
 	"load_balancers", "rds_cluster_parameter_groups", "rds_parameter_groups", "eks_access_entries",
 	"secrets", "security_groups", "vpcs", "ecr_repositories", "alarms", "autoscaling_groups", "log_groups",
+	"s3_buckets",
 }
 
 // LoadBalancer is an Application or Network Load Balancer with its listeners.
@@ -1074,6 +1076,49 @@ type CloudWatchLogGroup struct {
 	// DataProtection is the status of a data protection policy, e.g. ACTIVATED; empty means none.
 	DataProtection     string `json:"dataProtection,omitempty"`
 	DeletionProtection bool   `json:"deletionProtection"`
+}
+
+// Bucket is the versioning and lifecycle configuration of an S3 bucket; it holds no object keys
+// or contents.
+type Bucket struct {
+	Name string `json:"name"`
+	// Versioning is Enabled or Suspended; empty means versioning was never enabled.
+	Versioning string `json:"versioning,omitempty"`
+	MFADelete  string `json:"mfaDelete,omitempty"`
+	// Lifecycle is empty when the bucket has no lifecycle configuration: objects never expire.
+	Lifecycle []LifecycleRule `json:"lifecycle"`
+}
+
+// LifecycleRule is one rule of a bucket's lifecycle configuration. The filter fields are empty
+// when the rule applies to every object.
+type LifecycleRule struct {
+	ID      string `json:"id,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Prefix  string `json:"prefix,omitempty"`
+	// Tags are the tags an object must carry for the rule to apply.
+	Tags                  map[string]string `json:"tags,omitempty"`
+	ObjectSizeGreaterThan *int64            `json:"objectSizeGreaterThan,omitempty"`
+	ObjectSizeLessThan    *int64            `json:"objectSizeLessThan,omitempty"`
+	// ExpirationDays and ExpirationDate expire current versions; ExpiredObjectDeleteMarker
+	// removes delete markers without noncurrent versions.
+	ExpirationDays            *int       `json:"expirationDays,omitempty"`
+	ExpirationDate            *time.Time `json:"expirationDate,omitempty"`
+	ExpiredObjectDeleteMarker bool       `json:"expiredObjectDeleteMarker,omitempty"`
+	// NoncurrentExpirationDays expires noncurrent versions, keeping NewerNoncurrentVersions of them.
+	NoncurrentExpirationDays *int                  `json:"noncurrentExpirationDays,omitempty"`
+	NewerNoncurrentVersions  *int                  `json:"newerNoncurrentVersions,omitempty"`
+	Transitions              []LifecycleTransition `json:"transitions,omitempty"`
+	AbortMultipartUploadDays *int                  `json:"abortMultipartUploadDays,omitempty"`
+}
+
+// LifecycleTransition moves objects to another storage class; Noncurrent marks a transition of
+// noncurrent versions, whose Days count from when they became noncurrent.
+type LifecycleTransition struct {
+	StorageClass            string     `json:"storageClass"`
+	Days                    *int       `json:"days,omitempty"`
+	Date                    *time.Time `json:"date,omitempty"`
+	Noncurrent              bool       `json:"noncurrent,omitempty"`
+	NewerNoncurrentVersions *int       `json:"newerNoncurrentVersions,omitempty"`
 }
 
 type SecurityGroup struct {

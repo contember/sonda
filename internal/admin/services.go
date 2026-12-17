@@ -212,7 +212,7 @@ func bindings(env *config.Environment) []bindingView {
 			{"RDS parameter groups", b.RDSParameterGroups}, {"EKS access entries of", b.EKSAccessEntries},
 			{"secrets (metadata)", b.Secrets}, {"security groups", b.SecurityGroups}, {"VPCs", b.VPCs},
 			{"ECR repositories", b.ECRRepositories}, {"alarms", b.Alarms}, {"Auto Scaling groups", b.AutoScalingGroups},
-			{"log groups (metadata)", b.LogGroups},
+			{"log groups (metadata)", b.LogGroups}, {"S3 buckets (lifecycle)", b.S3Buckets},
 		} {
 			if len(kind.items) > 0 {
 				parts = append(parts, kind.name+" "+strings.Join(kind.items, ", "))

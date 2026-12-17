@@ -57,6 +57,10 @@ var resourcesUntrusted = []string{
 	"data.autoScalingGroups[].activities[].cause",
 	"data.autoScalingGroups[].activities[].message",
 	"data.networks[].natGateways[].failure",
+	// Lifecycle rule IDs and filters are chosen by whoever configures the bucket.
+	"data.buckets[].lifecycle[].id",
+	"data.buckets[].lifecycle[].prefix",
+	"data.buckets[].lifecycle[].tags",
 }
 
 // resourceReader is the part of the AWS connector the resources use case reads through. Every
@@ -92,6 +96,7 @@ type resourceReader interface {
 	Alarm(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.Alarm, bool, error)
 	AutoScalingGroup(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.AutoScalingGroup, bool, error)
 	LogGroups(ctx context.Context, scope authz.ResourceScope, names []string) ([]api.CloudWatchLogGroup, error)
+	Bucket(ctx context.Context, scope authz.ResourceScope, name string) (api.Bucket, error)
 }
 
 // Resources returns the configuration state of the service's managed resources, and the
@@ -162,6 +167,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	securityGroups, vpcs := b.selected("security_groups", b.scope.SecurityGroups()), b.selected("vpcs", b.scope.VPCs())
 	repositories, alarms := b.selected("ecr_repositories", b.scope.ECRRepositories()), b.selected("alarms", b.scope.Alarms())
 	groups, logGroups := b.selected("autoscaling_groups", b.scope.AutoScalingGroups()), b.selected("log_groups", b.scope.LogGroups())
+	buckets := b.selected("s3_buckets", b.scope.S3Buckets())
 	data := api.Resources{
 		Databases:         make([]api.Database, len(clusters)+len(instances)),
 		Caches:            make([]api.Cache, len(caches)),
@@ -177,6 +183,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 		Repositories:      make([]api.Repository, len(repositories)),
 		Alarms:            make([]api.Alarm, len(alarms)),
 		AutoScalingGroups: make([]api.AutoScalingGroup, len(groups)),
+		Buckets:           make([]api.Bucket, len(buckets)),
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(resourceReads)
@@ -278,6 +285,20 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	if len(logGroups) > 0 {
 		// One call describes every bound log group.
 		g.Go(func() (err error) { data.LogGroups, err = b.reader.LogGroups(ctx, b.scope, logGroups); return err })
+	}
+	for i, name := range buckets {
+		g.Go(func() error {
+			bucket, err := b.reader.Bucket(ctx, b.scope, name)
+			for j := range bucket.Lifecycle {
+				r := &bucket.Lifecycle[j]
+				r.ID, r.Prefix = b.redactor.Redact(r.ID), b.redactor.Redact(r.Prefix)
+				for key, value := range r.Tags {
+					r.Tags[key] = b.redactor.Redact(value)
+				}
+			}
+			data.Buckets[i] = bucket
+			return err
+		})
 	}
 	if err := g.Wait(); err != nil {
 		return api.Resources{}, false, err
@@ -872,7 +893,7 @@ func resourcesQuery(scope authz.ResourceScope, kinds []string) string {
 		{"rds_parameter_groups", scope.RDSParameterGroups()}, {"eks_access_entries", scope.EKSAccessEntries()},
 		{"secrets", scope.Secrets()}, {"security_groups", scope.SecurityGroups()}, {"vpcs", scope.VPCs()},
 		{"ecr_repositories", scope.ECRRepositories()}, {"alarms", scope.Alarms()}, {"autoscaling_groups", scope.AutoScalingGroups()},
-		{"log_groups", scope.LogGroups()},
+		{"log_groups", scope.LogGroups()}, {"s3_buckets", scope.S3Buckets()},
 	} {
 		if len(kind.items) > 0 && (len(kinds) == 0 || slices.Contains(kinds, kind.name)) {
 			parts = append(parts, kind.name+"="+strings.Join(kind.items, ","))
@@ -933,6 +954,8 @@ func resourcesSourceRef(scope authz.ResourceScope, kinds []string, query string)
 		ref.URL = console + "/ec2/home" + q + "#AutoScalingGroupDetails:id=" + url.QueryEscape(scope.AutoScalingGroups()[0])
 	case on("log_groups", scope.LogGroups()):
 		ref.URL = console + "/cloudwatch/home" + q + "#logsV2:log-groups/log-group/" + consoleLogGroup(scope.LogGroups()[0])
+	case on("s3_buckets", scope.S3Buckets()):
+		ref.URL = "https://console.aws.amazon.com/s3/buckets/" + url.PathEscape(scope.S3Buckets()[0]) + q + "&tab=management"
 	}
 	return ref
 }
