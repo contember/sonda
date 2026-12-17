@@ -91,6 +91,7 @@ type resourceReader interface {
 	Repository(ctx context.Context, scope authz.ResourceScope, name string) (api.Repository, error)
 	Alarm(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.Alarm, bool, error)
 	AutoScalingGroup(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.AutoScalingGroup, bool, error)
+	LogGroups(ctx context.Context, scope authz.ResourceScope, names []string) ([]api.CloudWatchLogGroup, error)
 }
 
 // Resources returns the configuration state of the service's managed resources, and the
@@ -160,7 +161,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	accessClusters, secrets := b.selected("eks_access_entries", b.scope.EKSAccessEntries()), b.selected("secrets", b.scope.Secrets())
 	securityGroups, vpcs := b.selected("security_groups", b.scope.SecurityGroups()), b.selected("vpcs", b.scope.VPCs())
 	repositories, alarms := b.selected("ecr_repositories", b.scope.ECRRepositories()), b.selected("alarms", b.scope.Alarms())
-	groups := b.selected("autoscaling_groups", b.scope.AutoScalingGroups())
+	groups, logGroups := b.selected("autoscaling_groups", b.scope.AutoScalingGroups()), b.selected("log_groups", b.scope.LogGroups())
 	data := api.Resources{
 		Databases:         make([]api.Database, len(clusters)+len(instances)),
 		Caches:            make([]api.Cache, len(caches)),
@@ -273,6 +274,10 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 			b.markTruncated(cut)
 			return err
 		})
+	}
+	if len(logGroups) > 0 {
+		// One call describes every bound log group.
+		g.Go(func() (err error) { data.LogGroups, err = b.reader.LogGroups(ctx, b.scope, logGroups); return err })
 	}
 	if err := g.Wait(); err != nil {
 		return api.Resources{}, false, err
@@ -867,12 +872,19 @@ func resourcesQuery(scope authz.ResourceScope, kinds []string) string {
 		{"rds_parameter_groups", scope.RDSParameterGroups()}, {"eks_access_entries", scope.EKSAccessEntries()},
 		{"secrets", scope.Secrets()}, {"security_groups", scope.SecurityGroups()}, {"vpcs", scope.VPCs()},
 		{"ecr_repositories", scope.ECRRepositories()}, {"alarms", scope.Alarms()}, {"autoscaling_groups", scope.AutoScalingGroups()},
+		{"log_groups", scope.LogGroups()},
 	} {
 		if len(kind.items) > 0 && (len(kinds) == 0 || slices.Contains(kinds, kind.name)) {
 			parts = append(parts, kind.name+"="+strings.Join(kind.items, ","))
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// consoleLogGroup escapes a log group name for the console fragment, which encodes it twice
+// with '$' standing for '%', e.g. "/aws/eks" becomes "$252Faws$252Feks".
+func consoleLogGroup(name string) string {
+	return strings.ReplaceAll(url.QueryEscape(url.QueryEscape(name)), "%", "$")
 }
 
 // resourcesSourceRef links to the console page of the first database, or else of the first
@@ -919,6 +931,8 @@ func resourcesSourceRef(scope authz.ResourceScope, kinds []string, query string)
 		ref.URL = console + "/cloudwatch/home" + q + "#alarmsV2:alarm/" + url.PathEscape(scope.Alarms()[0])
 	case on("autoscaling_groups", scope.AutoScalingGroups()):
 		ref.URL = console + "/ec2/home" + q + "#AutoScalingGroupDetails:id=" + url.QueryEscape(scope.AutoScalingGroups()[0])
+	case on("log_groups", scope.LogGroups()):
+		ref.URL = console + "/cloudwatch/home" + q + "#logsV2:log-groups/log-group/" + consoleLogGroup(scope.LogGroups()[0])
 	}
 	return ref
 }

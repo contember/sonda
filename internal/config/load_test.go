@@ -1213,6 +1213,7 @@ projects:
               ecr_repositories: [shop/api]
               alarms: ['shop-prod order sync lag']
               autoscaling_groups: [shop-ci-runners, "shop ci spot"]
+              log_groups: [/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]
 `
 
 func TestParseResources(t *testing.T) {
@@ -1234,7 +1235,8 @@ func TestParseResources(t *testing.T) {
 		!slices.Equal(b.RDSParameterGroups, []string{"default.postgres16"}) || !slices.Equal(b.EKSAccessEntries, []string{"shop-prod"}) ||
 		!slices.Equal(b.Secrets, []string{"shop/db-password"}) || !slices.Equal(b.SecurityGroups, []string{"sg-0123456789abcdef0"}) ||
 		!slices.Equal(b.VPCs, []string{"vpc-0123456789abcdef0"}) || !slices.Equal(b.ECRRepositories, []string{"shop/api"}) ||
-		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners", "shop ci spot"}) {
+		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners", "shop ci spot"}) ||
+		!slices.Equal(b.LogGroups, []string{"/aws/eks/shop-prod/cluster", "/aws/lambda/shop-resize"}) {
 		t.Errorf("binding = %+v", b)
 	}
 }
@@ -1266,6 +1268,9 @@ func TestParseResourcesErrors(t *testing.T) {
 		{"alarm ARN", [2]string{"['shop-prod order sync lag']", "['arn:aws:cloudwatch:eu-central-1:123456789012:alarm:lag']"}, "must be a CloudWatch alarm name"},
 		{"alarm with newline", [2]string{"['shop-prod order sync lag']", "[\"lag\\nother\"]"}, "must be a CloudWatch alarm name"},
 		{"autoscaling group with newline", [2]string{"[shop-ci-runners, \"shop ci spot\"]", "[\"ci\\nrunners\"]"}, "must be an Auto Scaling group name"},
+		{"log group ARN", [2]string{"[/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]", "['arn:aws:logs:eu-central-1:123456789012:log-group:/aws/eks/shop-prod/cluster']"}, "must be a CloudWatch Logs log group name (not an ARN or pattern)"},
+		{"log group pattern", [2]string{"[/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]", "['/aws/eks/*']"}, "must be a CloudWatch Logs log group name"},
+		{"duplicate log group", [2]string{"[/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]", "[/aws/eks/shop-prod/cluster, /aws/eks/shop-prod/cluster]"}, `"/aws/eks/shop-prod/cluster" is listed twice`},
 		{"another source type", [2]string{"aws: { type: aws, region: eu-central-1 }", "aws: { type: tempo, url: https://tempo.example }"}, "expected aws"},
 	}
 	for _, tt := range tests {

@@ -162,6 +162,7 @@ type rawResourceBinding struct {
 	ECRRepositories           []string `yaml:"ecr_repositories"`
 	Alarms                    []string `yaml:"alarms"`
 	AutoScalingGroups         []string `yaml:"autoscaling_groups"`
+	LogGroups                 []string `yaml:"log_groups"`
 }
 
 type rawDataBinding struct {
@@ -1230,6 +1231,8 @@ var (
 	alarmName = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,255}$`)
 	// autoScalingGroup is an Auto Scaling group name: any printable text, spaces included.
 	autoScalingGroup = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,255}$`)
+	// logGroupName is a CloudWatch Logs log group name; a colon, and so an ARN, is not allowed.
+	logGroupName = regexp.MustCompile(`^[.\-_/#A-Za-z0-9]{1,512}$`)
 )
 
 // resourceBinding requires at least one resource, each list unique and at most 20 entries long
@@ -1265,6 +1268,7 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		}, "an ECR repository name (not an ARN or URI)", maxBoundResources},
 		{"alarms", raw.Alarms, notARN(alarmName.MatchString), "a CloudWatch alarm name (not an ARN or pattern)", maxBoundAlarms},
 		{"autoscaling_groups", raw.AutoScalingGroups, notARN(autoScalingGroup.MatchString), "an Auto Scaling group name (not an ARN)", maxBoundResources},
+		{"log_groups", raw.LogGroups, logGroupName.MatchString, "a CloudWatch Logs log group name (not an ARN or pattern)", maxBoundResources},
 	}
 	total := 0
 	for _, list := range lists {
@@ -1321,6 +1325,7 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		ECRRepositories:           raw.ECRRepositories,
 		Alarms:                    raw.Alarms,
 		AutoScalingGroups:         raw.AutoScalingGroups,
+		LogGroups:                 raw.LogGroups,
 	}
 }
 

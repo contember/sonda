@@ -226,6 +226,25 @@ func TestRenderResources(t *testing.T) {
 	}
 }
 
+func TestRenderLogGroupRetention(t *testing.T) {
+	days := 90
+	resp := api.Response[api.Resources]{Data: api.Resources{LogGroups: []api.CloudWatchLogGroup{
+		{Name: "/aws/eks/prod/cluster", StoredBytes: 2048, Class: "STANDARD"},
+		{Name: "/aws/lambda/resize", RetentionDays: &days, DeletionProtection: true},
+	}}}
+	var out bytes.Buffer
+	renderResources(&out, resp)
+	for _, want := range []string{
+		"log group /aws/eks/prod/cluster  retention=never expires  stored=2048 bytes  class=STANDARD",
+		"log group /aws/lambda/resize  retention=90 days  stored=0 bytes  class=-",
+		"deletion protection=true",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestRenderEmptyOverviewSaysWhy(t *testing.T) {
 	var out bytes.Buffer
 	renderOverview(&out, api.Response[api.Overview]{})

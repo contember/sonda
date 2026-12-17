@@ -64,6 +64,7 @@ projects:
               ecr_repositories: [shop/api]
               alarms: [shop-lag]
               autoscaling_groups: [shop-runners]
+              log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize]
 `), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)
