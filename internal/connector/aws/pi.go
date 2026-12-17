@@ -119,16 +119,17 @@ func (c *Client) sqlStats(ctx context.Context, q policy.PerformanceInsightsQuery
 			MaxResults:        sdkaws.Int32(int32(q.Limit())),
 		}
 		paginator := pi.NewDescribeDimensionKeysPaginator(c.pi, input)
-		keys := 0
+		returned, keys := 0, 0
 		for paginator.HasMorePages() && keys < q.Limit() {
 			page, err := paginator.NextPage(ctx)
 			if err != nil {
 				return nil, 0, c.apiError("DescribeDimensionKeys", err)
 			}
-			start := sdkaws.ToTime(page.AlignedStartTime)
+			start := r.From
 			if page.AlignedStartTime != nil && page.AlignedEndTime != nil {
-				period = page.AlignedEndTime.Sub(start)
+				start, period = *page.AlignedStartTime, page.AlignedEndTime.Sub(*page.AlignedStartTime)
 			}
+			returned += len(page.Keys)
 			for _, key := range page.Keys {
 				value, ok := key.AdditionalMetrics[q.Metric()]
 				if !ok || keys >= q.Limit() {
@@ -141,6 +142,11 @@ func (c *Client) sqlStats(ctx context.Context, q policy.PerformanceInsightsQuery
 				}
 				matrix = append(matrix, &model.SampleStream{Metric: metric, Values: []model.SamplePair{{Timestamp: model.TimeFromUnixNano(start.UnixNano()), Value: model.SampleValue(value)}}})
 			}
+		}
+		// Statements without the statistic still count toward the limit; none with it means the
+		// engine serves no statistics per statement, which an empty result would hide.
+		if returned > 0 && keys == 0 {
+			return nil, 0, apierr.InvalidQuery("DB instance %s returned no %s for its top statements; its engine may not serve statistics per statement", instance, q.Metric())
 		}
 	}
 	if period == 0 {

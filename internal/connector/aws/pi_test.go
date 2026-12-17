@@ -303,7 +303,8 @@ func TestPerformanceInsightsSQLStats(t *testing.T) {
 		t.Fatalf("GetResourceMetrics calls = %d, DescribeDimensionKeys calls = %d", len(fake.inputs), len(fake.keyInputs))
 	}
 	in := fake.keyInputs[0]
-	if *in.Identifier != "db-RES1" || *in.Metric != "db.load.avg" || *in.GroupBy.Group != "db.sql_tokenized" || *in.GroupBy.Limit != 2 ||
+	if *in.Identifier != "db-RES1" || *in.Metric != "db.load.avg" || *in.GroupBy.Group != "db.sql_tokenized" || *in.GroupBy.Limit != 2 || *in.MaxResults != 2 ||
+		!in.StartTime.Equal(testRange.From) || !in.EndTime.Equal(testRange.To) ||
 		!slices.Equal(in.GroupBy.Dimensions, []string{"db.sql_tokenized.id", "db.sql_tokenized.statement"}) || !slices.Equal(in.AdditionalMetrics, []string{stat}) {
 		t.Errorf("input = %+v", in)
 	}
@@ -311,6 +312,12 @@ func TestPerformanceInsightsSQLStats(t *testing.T) {
 		matrix[0].Metric["DBInstanceIdentifier"] != "db-1" || len(matrix[0].Values) != 1 || matrix[0].Values[0].Value != 4.5 ||
 		matrix[0].Values[0].Timestamp != model.TimeFromUnixNano(at(0).UnixNano()) || matrix[1].Metric["db.sql_tokenized.id"] != "A2" {
 		t.Errorf("period = %s, matrix = %v", period, matrix)
+	}
+
+	fake.keyPages = []pi.DescribeDimensionKeysOutput{{Keys: []pitypes.DimensionKeyDescription{{Dimensions: map[string]string{"db.sql_tokenized.id": "A1"}}}}}
+	_, _, err = c.PerformanceInsights(context.Background(), q, testRange, time.Minute)
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeInvalidQuery || !strings.Contains(e.Message, "no "+stat) {
+		t.Errorf("no statistic: err = %v", err)
 	}
 
 	fake.err = &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "denied"}
