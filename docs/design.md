@@ -657,18 +657,22 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   destroyed ones, in one page; Sonda shapes at most 500, then `truncated`. An unknown app is
   `not_found`.
 - The response names no app, so the request path is the scope. Every Machine ID must have the
-  Machine ID form, or the request fails with `upstream_error`.
+  Machine ID form, or the request fails with `upstream_error`. The token reads every app of the
+  organization, so redirects are not followed (a 3xx is `upstream_error`), the source `url`
+  may not have a query, and an error answer is reported by its status only: its body could
+  echo the request or a Machine's config.
 - The connector decodes only ID, name, state, region, the image reference (registry,
   repository, tag, digest), timestamps, the process group from the config metadata, health
   check name, status and output, and per event its type, status, source, time and exit code,
-  OOM kill and requested stop. The rest of the config (environment variables, files, mounts,
+  OOM kill and requested stop (from `request.MonitorEvent.exit_event`, else
+  `request.exit_event`, as Fly's own client reads them). The rest of the config (environment variables, files, mounts,
   services), image labels and the requests of launch and update events, which carry the whole
   config, are never decoded.
 - The response has the shape of Kubernetes workloads:
   - a Machine is a pod with one container: its name, its state as the phase, the region as the
     node, `ProcessGroup/<group>` as the owner. It is ready when `started` and every health
-    check passes; the failing checks are its reason and their output, redacted and cut to 300
-    bytes, the container's message. The latest exit event is the container's last
+    check passes; the failing checks are its reason and their output, redacted and then cut to
+    300 bytes, the container's message. The latest exit event is the container's last
     termination: `OOMKilled`, `Completed` for a stop Fly asked for or exit code 0, `Error`
     otherwise;
   - the Machines that run one image digest are a rollout, newest first. Fly has no deployment
@@ -676,7 +680,9 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     when the image was deployed;
   - a Machine event in the range is an event of `Machine/<id>`; an exit with a non-zero code or
     an OOM kill that Fly did not ask for is a `Warning`.
-- A stopped or suspended Machine is not ready. Apps that stop idle Machines show them as such.
+- A stopped or suspended Machine is not ready. When its last exit, if any, was one Fly asked
+  for or a clean one, it is at rest (autostop, a standby, likewise a `created` one) and the
+  overview does not list it as a problem; one left stopped by a crash stays a problem.
 - Objects are not supported: a Machine's config holds its environment, which Sonda does not
   read.
 - Logs are not read. The source link opens the app's Machines in the Fly.io dashboard.

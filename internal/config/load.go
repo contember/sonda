@@ -492,6 +492,10 @@ func (v *validator) source(name string, raw rawSource) *Source {
 		if raw.Auth.Type != string(AuthBearer) {
 			v.fail("%s.auth must be bearer for fly sources (a read-only token)", path)
 		}
+		// The app's path is appended to the URL; a query would turn it into query text.
+		if strings.Contains(src.URL, "?") {
+			v.fail("%s.url must not have a query", path)
+		}
 	case SourceAWS:
 		src.AWS = v.awsSource(path, raw)
 		src.Auth = Auth{Type: AuthNone}

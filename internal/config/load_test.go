@@ -806,6 +806,7 @@ func TestParseFlyErrors(t *testing.T) {
 		{"app with uppercase", [2]string{"app: web-staging", "app: Web"}, "must be a Fly.io app name"},
 		{"with namespace", [2]string{"app: web-staging", "app: web-staging, namespace: web"}, "namespace, labels, nodes, cluster and service are not allowed for fly sources"},
 		{"with nodes", [2]string{"app: web-staging", "app: web-staging, nodes: true"}, "not allowed for fly sources"},
+		{"url with a query", [2]string{"type: fly\n", "type: fly\n    url: \"https://api.machines.dev/v1/apps/other/machines?x=\"\n"}, "sources.fly.url must not have a query"},
 		{"app on kubernetes", [2]string{"source: fly, app: web-staging", "source: k8s, namespace: web, labels: { app: web }, app: web-staging"}, "app is allowed for fly sources only"},
 	}
 	for _, tt := range tests {

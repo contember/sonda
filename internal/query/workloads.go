@@ -147,11 +147,28 @@ func podProblem(pod api.Pod, r api.TimeRange) string {
 			reasons = append(reasons, fmt.Sprintf("%s restarted after %s (exit %d)", c.Name, t.Reason, t.ExitCode))
 		}
 	}
-	if len(reasons) == 0 && !pod.Ready {
+	if len(reasons) == 0 && !pod.Ready && !idleMachine(pod) {
 		reasons = append(reasons, "not ready, "+strings.ToLower(pod.Phase))
 		if pod.Reason != "" {
 			reasons[0] += " (" + pod.Reason + ")"
 		}
 	}
 	return strings.Join(reasons, "; ")
+}
+
+// idleMachines are the states of a Fly.io Machine that autostop or a standby leaves it in.
+var idleMachines = map[string]bool{"stopped": true, "suspended": true, "created": true}
+
+// idleMachine reports whether pod is a Fly.io Machine at rest: idle, and its last exit, if
+// any, one Fly asked for or a clean one. A crash shows through its termination instead.
+func idleMachine(pod api.Pod) bool {
+	if !idleMachines[pod.Phase] {
+		return false
+	}
+	for _, c := range pod.Containers {
+		if c.LastTermination != nil && c.LastTermination.Reason != "Completed" {
+			return false
+		}
+	}
+	return true
 }

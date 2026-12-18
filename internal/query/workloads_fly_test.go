@@ -32,7 +32,9 @@ var flyMachines = strings.NewReplacer("{digest}", flyDigest,
               "metadata": {"fly_process_group": "app"}},
    "checks": [{"name": "http", "status": "passing", "output": "OK"}],
    "events": [{"type": "start", "status": "started", "source": "flyd", "timestamp": {before},
-               "request": {"config": {"env": {"DATABASE_URL": "postgres://event-secret@db"}}}}]},
+               "request": {"config": {"env": {"DATABASE_URL": "postgres://event-secret@db"}}}},
+              {"type": "update", "status": "replaced", "source": "user", "timestamp": {in},
+               "request": {"config": {"env": {"DATABASE_URL": "postgres://update-secret@db"}}}}]},
   {"id": "3d8d413b29d089", "name": "web-2", "state": "started", "region": "fra",
    "image_ref": {"registry": "registry.fly.io", "repository": "web", "tag": "deployment-01", "digest": "{digest}"},
    "created_at": "2026-10-20T10:00:00Z", "updated_at": "2026-10-26T08:05:00Z",
@@ -50,6 +52,9 @@ func fakeFlyService(t *testing.T, status int, body string) (*Service, *authz.Ide
 	var requests []*http.Request
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r)
+		if status >= 300 && status < 400 {
+			w.Header().Set("Location", "/v1/apps/other-app/machines")
+		}
 		if status != 0 {
 			w.WriteHeader(status)
 		}
@@ -123,8 +128,9 @@ func TestFlyMachinesAsWorkloads(t *testing.T) {
 	if len(data.Rollouts) != 1 || data.Rollouts[0].Replicas != 2 || data.Rollouts[0].ReadyReplicas != 1 || data.Rollouts[0].Name != flyDigest {
 		t.Errorf("rollouts = %+v", data.Rollouts)
 	}
-	// The start of web-1 is before the range; the exit and start of web-2 are in it.
-	if len(data.Events) != 2 || data.Events[0].Object != "Machine/3d8d413b29d089" {
+	// The start of web-1 is before the range; its update and the exit and start of web-2 are
+	// in it, ordered by Machine on equal times.
+	if len(data.Events) != 3 || data.Events[0].Object != "Machine/3d8d413b29d089" || data.Events[2].Object != "Machine/e2865013d1e183" {
 		t.Fatalf("events = %+v", data.Events)
 	}
 	var warning *api.WorkloadEvent
@@ -151,7 +157,7 @@ func TestFlyNeverReturnsMachineConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"env-secret", "event-secret", "file-secret", "label-secret", "DATABASE_URL"} {
+	for _, secret := range []string{"env-secret", "event-secret", "update-secret", "file-secret", "label-secret", "DATABASE_URL"} {
 		if strings.Contains(string(out), secret) {
 			t.Errorf("output contains %q: %s", secret, out)
 		}
@@ -168,14 +174,72 @@ func TestFlyErrors(t *testing.T) {
 		{"unknown app", http.StatusNotFound, `{"error":"app not found"}`, api.CodeNotFound},
 		{"rejected token", http.StatusUnauthorized, `{"error":"unauthorized"}`, api.CodeUpstreamError},
 		{"not a machine list", 0, `[{"id": "../other"}]`, api.CodeUpstreamError},
+		// The token covers every app of the organization: a redirect is not followed.
+		{"redirect to another app", http.StatusFound, flyMachines, api.CodeUpstreamError},
+		{"error echoing the request", http.StatusBadRequest, `{"error":"bad request","headers":{"Authorization":"Bearer FlyV1 fm2_test"},"env":"env-secret"}`, api.CodeUpstreamError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, identity, _ := fakeFlyService(t, tc.status, tc.body)
+			s, identity, requests := fakeFlyService(t, tc.status, tc.body)
 			_, err := s.Workloads(context.Background(), identity, "web", api.Window{Environment: "staging", Since: "1h"})
 			if !isCode(err, tc.code) {
 				t.Errorf("err = %v, want %s", err, tc.code)
 			}
+			if len(*requests) != 1 {
+				t.Errorf("requests = %d, want 1", len(*requests))
+			}
+			if err != nil && (strings.Contains(err.Error(), "fm2_test") || strings.Contains(err.Error(), "env-secret")) {
+				t.Errorf("error carries the response body: %v", err)
+			}
 		})
+	}
+}
+
+func TestFlyExitUnderMonitorEvent(t *testing.T) {
+	body := strings.Replace(flyMachines, `"request": {"exit_event": {"exit_code": 137, "oom_killed": true, "requested_stop": false}}`,
+		`"request": {"MonitorEvent": {"exit_event": {"exit_code": 137, "oom_killed": true}}}`, 1)
+	if body == flyMachines {
+		t.Fatal("fixture has no exit_event to move")
+	}
+	s, identity, _ := fakeFlyService(t, 0, body)
+	resp, err := s.Workloads(context.Background(), identity, "web", api.Window{Environment: "staging", Since: "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if term := resp.Data.Pods[1].Containers[0].LastTermination; term == nil || term.Reason != "OOMKilled" || term.ExitCode != 137 {
+		t.Errorf("termination = %+v", term)
+	}
+}
+
+func TestFlyRedactsCheckOutputBeforeCut(t *testing.T) {
+	// The URL credentials cross the cut: cut first, the "@" would be gone and the rule miss them.
+	output := strings.Repeat("x", maxCheckOutput-40) + " postgres://app:check-secret-long-value@db:5432/app refused"
+	body := strings.Replace(flyMachines, `"output": "token=abc connection refused"`, `"output": "`+output+`"`, 1)
+	s, identity, _ := fakeFlyService(t, 0, body)
+	resp, err := s.Workloads(context.Background(), identity, "web", api.Window{Environment: "staging", Since: "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg := resp.Data.Pods[1].Containers[0].Message; strings.Contains(msg, "check-secret") || len(msg) > maxCheckOutput+len("…") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
+func TestFlyIdleMachineIsNoProblem(t *testing.T) {
+	stopped := func(reason string) api.Pod {
+		pod := api.Pod{Name: "web-1", Phase: "stopped", Containers: []api.Container{{Name: "app", State: "terminated"}}}
+		if reason != "" {
+			pod.Containers[0].LastTermination = &api.Termination{Reason: reason, Finished: workloadRange.From.Add(-time.Hour)}
+		}
+		return pod
+	}
+	for _, pod := range []api.Pod{stopped(""), stopped("Completed"), {Name: "web-2", Phase: "suspended"}, {Name: "web-3", Phase: "created"}} {
+		if problem := podProblem(pod, workloadRange); problem != "" {
+			t.Errorf("%s %s: problem = %q", pod.Name, pod.Phase, problem)
+		}
+	}
+	// A Machine left stopped by a crash before the range stays a problem.
+	if problem := podProblem(stopped("Error"), workloadRange); problem == "" {
+		t.Error("crashed machine: no problem")
 	}
 }
 

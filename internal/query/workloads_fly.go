@@ -38,10 +38,12 @@ func (b flyWorkloads) workloads(ctx context.Context, r api.TimeRange) (workloadS
 	var events []api.WorkloadEvent
 	for _, m := range machines {
 		pods = append(pods, b.shapeMachine(m))
-		events = append(events, flyEvents(m, r)...)
+		events = append(events, b.flyEvents(m, r)...)
 	}
 	slices.SortFunc(pods, func(a, b api.Pod) int { return cmp.Compare(a.Name, b.Name) })
-	slices.SortStableFunc(events, func(a, b api.WorkloadEvent) int { return b.LastSeen.Compare(a.LastSeen) })
+	slices.SortFunc(events, func(a, b api.WorkloadEvent) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), cmp.Compare(a.Object, b.Object), cmp.Compare(a.Reason, b.Reason))
+	})
 	if events == nil {
 		events = []api.WorkloadEvent{}
 	}
@@ -91,7 +93,8 @@ func (b flyWorkloads) shapeMachine(m fly.Machine) api.Pod {
 	if len(failing) > 0 {
 		pod.Reason = b.redactor.Redact("checks " + strings.Join(failing, ", "))
 		container.Reason = pod.Reason
-		container.Message = b.redactor.Redact(upstream.Truncate(strings.Join(outputs, "; "), maxCheckOutput))
+		// Redacted before the cut, which could split a secret past what a pattern recognizes.
+		container.Message = upstream.Truncate(b.redactor.Redact(strings.Join(outputs, "; ")), maxCheckOutput)
 	}
 	switch m.State {
 	case "started":
@@ -107,7 +110,7 @@ func (b flyWorkloads) shapeMachine(m fly.Machine) api.Pod {
 		case e.Type == "start" && e.Status == "started" && (pod.Started == nil || e.Time().After(*pod.Started)):
 			started := e.Time()
 			pod.Started = &started
-		case e.Type == "exit" && e.Request.ExitEvent != nil && (container.LastTermination == nil || e.Time().After(container.LastTermination.Finished)):
+		case e.Type == "exit" && e.Exit() != nil && (container.LastTermination == nil || e.Time().After(container.LastTermination.Finished)):
 			container.LastTermination = flyTermination(e)
 		}
 	}
@@ -116,7 +119,7 @@ func (b flyWorkloads) shapeMachine(m fly.Machine) api.Pod {
 }
 
 func flyTermination(e fly.Event) *api.Termination {
-	exit := e.Request.ExitEvent
+	exit := e.Exit()
 	reason := "Error"
 	switch {
 	case exit.OOMKilled:
@@ -177,7 +180,7 @@ func flyRollouts(machines []fly.Machine, pods []api.Pod) []api.Rollout {
 
 // flyEvents returns the Machine's lifecycle events in the range. An exit that Fly did not ask
 // for with a non-zero code or an OOM kill is a Warning.
-func flyEvents(m fly.Machine, r api.TimeRange) []api.WorkloadEvent {
+func (b flyWorkloads) flyEvents(m fly.Machine, r api.TimeRange) []api.WorkloadEvent {
 	var events []api.WorkloadEvent
 	for _, e := range m.Events {
 		at := e.Time()
@@ -186,14 +189,14 @@ func flyEvents(m fly.Machine, r api.TimeRange) []api.WorkloadEvent {
 		}
 		event := api.WorkloadEvent{
 			Type:      "Normal",
-			Reason:    e.Type,
+			Reason:    b.redactor.Redact(e.Type),
 			Object:    "Machine/" + m.ID,
-			Message:   strings.TrimSpace(e.Status + " (" + e.Source + ")"),
+			Message:   b.redactor.Redact(strings.TrimSpace(e.Status + " (" + e.Source + ")")),
 			Count:     1,
 			FirstSeen: at,
 			LastSeen:  at,
 		}
-		if exit := e.Request.ExitEvent; e.Type == "exit" && exit != nil {
+		if exit := e.Exit(); e.Type == "exit" && exit != nil {
 			event.Message += fmt.Sprintf(", exit code %d", exit.ExitCode)
 			if exit.OOMKilled {
 				event.Message += ", OOM killed"

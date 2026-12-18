@@ -2,7 +2,9 @@
 package fly
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -56,12 +58,21 @@ type Event struct {
 	Source    string `json:"source"`
 	Timestamp int64  `json:"timestamp"` // milliseconds since the epoch
 	Request   struct {
-		ExitEvent *ExitEvent `json:"exit_event"`
+		ExitEvent    *ExitEvent `json:"exit_event"`
+		MonitorEvent struct {
+			ExitEvent *ExitEvent `json:"exit_event"`
+		} `json:"MonitorEvent"`
 	} `json:"request"`
 }
 
 // Time returns the event's timestamp.
 func (e Event) Time() time.Time { return time.UnixMilli(e.Timestamp).UTC() }
+
+// Exit returns the exit details of the event, or nil. Fly reports them under MonitorEvent or
+// at the top of the request; its own client prefers MonitorEvent.
+func (e Event) Exit() *ExitEvent {
+	return cmp.Or(e.Request.MonitorEvent.ExitEvent, e.Request.ExitEvent)
+}
 
 type ExitEvent struct {
 	ExitCode      int  `json:"exit_code"`
@@ -81,8 +92,12 @@ type Client struct {
 	http   *http.Client
 }
 
+// New refuses redirects: the token covers every app of the organization, so a redirect to
+// another app's path would read outside the scope.
 func New(src *config.Source, client *http.Client) *Client {
-	return &Client{source: src, http: client}
+	noRedirects := *client
+	noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{source: src, http: &noRedirects}
 }
 
 // Machines returns the Machines of the scope's app, up to maxMachines, and whether more exist.
@@ -93,6 +108,11 @@ func (c *Client) Machines(ctx context.Context, scope authz.FlyScope) ([]Machine,
 	if err := upstream.GetJSON(ctx, c.http, c.source.Name, target, &machines); err != nil {
 		if upstream.IsNotFound(err) {
 			return nil, false, apierr.NotFound("app %s is not on source %s", scope.App(), c.source.Name)
+		}
+		// The body of an error may echo the request or a Machine's config: keep only the status.
+		var status *upstream.StatusError
+		if errors.As(err, &status) {
+			return nil, false, apierr.Upstream("source %s answered HTTP %d", c.source.Name, status.Status)
 		}
 		return nil, false, upstream.Wrap(c.source.Name, err)
 	}
