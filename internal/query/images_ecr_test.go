@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -71,6 +72,14 @@ func fakeRegistry(t *testing.T) *httptest.Server {
 			notFound("ImageNotFoundException")
 		case strings.HasSuffix(target, ".DescribeImages"):
 			json.NewEncoder(w).Encode(map[string]any{"imageDetails": repo})
+		case strings.HasSuffix(target, ".BatchGetImage"):
+			manifest := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+			  "annotations": {"org.nodejs.version": "v22.12.0", "build.args": "token=hunter2"}}`
+			json.NewEncoder(w).Encode(map[string]any{"images": []any{map[string]any{
+				"repositoryName": in.RepositoryName,
+				"imageId":        map[string]any{"imageDigest": in.ImageIds[0].ImageDigest},
+				"imageManifest":  manifest,
+			}}})
 		case strings.HasSuffix(target, ".DescribeImageScanFindings"):
 			if in.RepositoryName != "shop-worker" {
 				notFound("ScanNotFoundException")
@@ -180,6 +189,11 @@ func TestImageDetailThroughECR(t *testing.T) {
 	if scan := resp.Data.Scan; err != nil || scan == nil || scan.Status != "COMPLETE" || scan.Counts["HIGH"] != 1 {
 		t.Errorf("scanned: scan = %+v, err = %v", scan, err)
 	}
+	// Annotations come from the image manifest, values redacted, and are marked untrusted.
+	want := map[string]string{"org.nodejs.version": "v22.12.0", "build.args": "token=[REDACTED]"}
+	if !maps.Equal(resp.Data.Annotations, want) || !slices.Contains(resp.Meta.Untrusted, "data.annotations") {
+		t.Errorf("annotations = %v, untrusted = %v", resp.Data.Annotations, resp.Meta.Untrusted)
+	}
 
 	_, err = s.Image(context.Background(), identity, "web", fmt.Sprintf("sha256:%064d", 7), api.ImagesRequest{})
 	if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeNotFound {
@@ -255,6 +269,16 @@ func recordedIndexRegistry(t *testing.T) (*httptest.Server, *[]string) {
 			record("BatchGetImage " + in.ImageIds[0].ImageDigest)
 			if !slices.Contains(in.AcceptedMediaTypes, "application/vnd.oci.image.index.v1+json") {
 				t.Errorf("accepted media types = %v", in.AcceptedMediaTypes)
+			}
+			if in.ImageIds[0].ImageDigest == platformDigest {
+				// Not recorded: the image manifest of the platform, with an annotation buildx wrote.
+				manifest := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "annotations": {"org.nodejs.version": "v22.12.0"}}`
+				json.NewEncoder(w).Encode(map[string]any{"images": []any{map[string]any{
+					"repositoryName": "shop",
+					"imageId":        map[string]any{"imageDigest": platformDigest},
+					"imageManifest":  manifest,
+				}}})
+				return
 			}
 			w.Write(fixture("batch-get-image.json"))
 		case strings.HasSuffix(target, ".DescribeImageScanFindings"):
@@ -382,8 +406,14 @@ func TestImageDetailOfIndex(t *testing.T) {
 	if detail.Findings == nil || len(detail.Findings) != 0 || resp.Meta.Truncated {
 		t.Errorf("findings = %#v, truncated = %v", detail.Findings, resp.Meta.Truncated)
 	}
+	if len(detail.Annotations) != 0 || detail.Platforms[0].Annotations["org.nodejs.version"] != "v22.12.0" {
+		t.Errorf("annotations: index = %v, platform = %v", detail.Annotations, detail.Platforms[0].Annotations)
+	}
 	// The index itself is never asked for a scan, and the attestation manifest is not read.
-	want := []string{"DescribeImages " + indexDigest, "BatchGetImage " + indexDigest, "DescribeImageScanFindings " + platformDigest}
+	want := []string{
+		"DescribeImages " + indexDigest, "BatchGetImage " + indexDigest, "BatchGetImage " + indexDigest,
+		"DescribeImageScanFindings " + platformDigest, "BatchGetImage " + platformDigest,
+	}
 	if !slices.Equal(*calls, want) {
 		t.Errorf("calls = %v, want %v", *calls, want)
 	}

@@ -357,8 +357,8 @@ func TestRenderImageOfIndex(t *testing.T) {
 	resp := api.Response[api.ImageDetail]{
 		Meta: api.Meta{Service: "web", Environment: "production"},
 		Data: api.ImageDetail{
-			Image: api.Image{Repository: "shop", Digest: "sha256:a1", Tags: []string{"v1"}, Platforms: []api.ImagePlatform{
-				{Digest: "sha256:b2", Platform: "linux/amd64", Scan: &api.ImageScan{Status: "COMPLETE", Counts: map[string]int{"HIGH": 1}}},
+			Image: api.Image{Repository: "shop", Digest: "sha256:a1", Tags: []string{"v1"}, Annotations: map[string]string{"org.opencontainers.image.revision": "4fceab0"}, Platforms: []api.ImagePlatform{
+				{Digest: "sha256:b2", Platform: "linux/amd64", Scan: &api.ImageScan{Status: "COMPLETE", Counts: map[string]int{"HIGH": 1}}, Annotations: map[string]string{"org.nodejs.version": "v22.12.0", "a.first": "x"}},
 				{Digest: "sha256:c3", Platform: "linux/arm64"},
 			}},
 			Findings: []api.ImageFinding{{ID: "CVE-1", Severity: "HIGH", Package: "openssl", Version: "3.1.0", Platform: "linux/amd64"}},
@@ -367,8 +367,11 @@ func TestRenderImageOfIndex(t *testing.T) {
 	want := []string{
 		"# web/production now",
 		"shop@sha256:a1  tags=v1  pushed=-",
+		"  annotation org.opencontainers.image.revision=4fceab0",
 		"index of 2 platform image(s), each scanned on its own:",
 		"  linux/amd64 sha256:b2  scan: complete high=1  completed=-  database=-",
+		"    annotation a.first=x",
+		"    annotation org.nodejs.version=v22.12.0",
 		"  linux/arm64 sha256:c3  scan: not scanned",
 		"  linux/amd64  HIGH  CVE-1  openssl  3.1.0",
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ type fakeECR struct {
 	completedAt *time.Time                // the completion time of the scan
 	throttled   int                       // DescribeImageScanFindings throttles this many calls first
 	scanned     []string                  // the digests DescribeImageScanFindings was called with
+	accepted    []string                  // the media types the last BatchGetImage accepted
 }
 
 func (f *fakeECR) repo() string {
@@ -133,6 +135,7 @@ func (f *fakeECR) DescribeImageScanFindings(_ context.Context, in *ecr.DescribeI
 }
 
 func (f *fakeECR) BatchGetImage(_ context.Context, in *ecr.BatchGetImageInput, _ ...func(*ecr.Options)) (*ecr.BatchGetImageOutput, error) {
+	f.accepted = in.AcceptedMediaTypes
 	if f.failure != "" {
 		return &ecr.BatchGetImageOutput{Failures: []ecrtypes.ImageFailure{{ImageId: &in.ImageIds[0], FailureCode: f.failure, FailureReason: sdkaws.String("reason")}}}, nil
 	}
@@ -261,6 +264,10 @@ func TestECRPostChecks(t *testing.T) {
 			_, _, err := c.PlatformManifests(context.Background(), scope, "shop", testDigest)
 			return err
 		}},
+		{"annotations of another repository", &fakeECR{repoName: "other", index: `{}`}, func(c *Client) error {
+			_, _, err := c.Annotations(context.Background(), scope, "shop", testDigest)
+			return err
+		}},
 		{"index whose last tag entry names another digest", &fakeECR{tags: []string{"v1", "latest"}, lastOther: true, index: `{"manifests":[]}`}, func(c *Client) error {
 			_, _, err := c.PlatformManifests(context.Background(), scope, "shop", testDigest)
 			return err
@@ -337,5 +344,57 @@ func TestPlatformManifestsRejectBadIndex(t *testing.T) {
 				t.Errorf("error = %v", err)
 			}
 		})
+	}
+}
+
+func TestAnnotations(t *testing.T) {
+	cfg, scope := imageScope(t)
+	// An image manifest buildx pushed with --annotation, plus entries over the limits.
+	manifest := `{
+	  "schemaVersion": 2,
+	  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+	  "annotations": {
+	    "org.nodejs.version": "v22.12.0",
+	    "org.opencontainers.image.revision": "4fceab0",
+	    "long.key.` + strings.Repeat("k", maxAnnotationKey) + `": "x",
+	    "long.value": "` + strings.Repeat("v", maxAnnotationValue+1) + `",
+	    "escape": "v1\u001b[2J"
+	  }
+	}`
+	fake := &fakeECR{index: manifest}
+	annotations, skipped, err := ecrClient(cfg, fake).Annotations(context.Background(), scope, "shop", testDigest)
+	want := map[string]string{"org.nodejs.version": "v22.12.0", "org.opencontainers.image.revision": "4fceab0"}
+	if err != nil || !skipped || !maps.Equal(annotations, want) {
+		t.Errorf("annotations = %v, skipped = %v, err = %v", annotations, skipped, err)
+	}
+	// Both an index and an image manifest are read, whichever the digest names.
+	for _, mediaType := range slices.Concat(indexMediaTypes, imageMediaTypes) {
+		if !slices.Contains(fake.accepted, mediaType) {
+			t.Errorf("accepted media types %v miss %s", fake.accepted, mediaType)
+		}
+	}
+
+	many := make([]string, maxAnnotations+1)
+	for i := range many {
+		many[i] = fmt.Sprintf(`"key.%02d": "value"`, i)
+	}
+	annotations, skipped, err = ecrClient(cfg, &fakeECR{index: `{"annotations": {` + strings.Join(many, ",") + `}}`}).Annotations(context.Background(), scope, "shop", testDigest)
+	if err != nil || !skipped || len(annotations) != maxAnnotations || annotations["key.00"] != "value" {
+		t.Errorf("over the cap: annotations = %d, skipped = %v, err = %v", len(annotations), skipped, err)
+	}
+
+	annotations, skipped, err = ecrClient(cfg, &fakeECR{index: `{"schemaVersion": 2}`}).Annotations(context.Background(), scope, "shop", testDigest)
+	if err != nil || skipped || annotations == nil || len(annotations) != 0 {
+		t.Errorf("none: annotations = %#v, skipped = %v, err = %v", annotations, skipped, err)
+	}
+
+	annotations, _, err = ecrClient(cfg, &fakeECR{failure: ecrtypes.ImageFailureCodeImageNotFound}).Annotations(context.Background(), scope, "shop", testDigest)
+	if err != nil || annotations != nil {
+		t.Errorf("deleted manifest: annotations = %v, err = %v", annotations, err)
+	}
+
+	_, _, err = ecrClient(cfg, &fakeECR{index: "{"}).Annotations(context.Background(), scope, "shop", testDigest)
+	if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeUpstreamError {
+		t.Errorf("not JSON: error = %v", err)
 	}
 }
