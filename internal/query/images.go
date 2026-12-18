@@ -35,9 +35,11 @@ var (
 	imageDigestFormat = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	// Platforms come from the index manifest the pusher wrote.
 	imagesUntrusted = []string{"data[].tags", "data[].scan.description", "data[].platforms[].platform", "data[].platforms[].scan.description"}
-	// Package names, versions and URIs come from metadata inside the pushed image.
+	// Package names, versions and URIs come from metadata inside the pushed image; annotations
+	// from its manifests.
 	imageUntrusted = []string{
 		"data.tags", "data.scan.description", "data.platforms[].platform", "data.platforms[].scan.description",
+		"data.annotations", "data.platforms[].annotations",
 		"data.findings[].package", "data.findings[].version", "data.findings[].uri", "data.findings[].platform",
 	}
 )
@@ -163,7 +165,7 @@ func (s *Service) Image(ctx context.Context, identity *authz.Identity, service, 
 		if !found {
 			continue
 		}
-		detail, cut, err := imageFindings(ctx, client, scope, image)
+		detail, cut, err := s.imageFindings(ctx, client, scope, image)
 		if err != nil {
 			return api.Response[api.ImageDetail]{}, err
 		}
@@ -261,14 +263,20 @@ func scannedImage(ctx context.Context, client *aws.Client, scope authz.ImageScop
 	return result, cut, nil
 }
 
-// imageFindings shapes the image with all findings of its latest scan, or of the scans of its
-// platform manifests for an index, most severe first, and reports whether any were left unread.
-func imageFindings(ctx context.Context, client *aws.Client, scope authz.ImageScope, image ecrtypes.ImageDetail) (api.ImageDetail, bool, error) {
+// imageFindings shapes the image with its annotations and all findings of its latest scan, or
+// of the scans of its platform manifests for an index, most severe first, and reports whether
+// any findings, platforms or annotations were left out.
+func (s *Service) imageFindings(ctx context.Context, client *aws.Client, scope authz.ImageScope, image ecrtypes.ImageDetail) (api.ImageDetail, bool, error) {
 	detail := api.ImageDetail{Image: shapeImage(image), Findings: []api.ImageFinding{}}
 	if detail.Artifact != "" {
 		return detail, false, nil
 	}
 	repository := sdkaws.ToString(image.RepositoryName)
+	annotations, truncated, err := s.imageAnnotations(ctx, client, scope, repository, detail.Digest)
+	if err != nil {
+		return api.ImageDetail{}, false, err
+	}
+	detail.Annotations = annotations
 	if !aws.IsIndex(image) {
 		scan, cut, err := client.ScanFindings(ctx, scope, repository, detail.Digest)
 		if err != nil {
@@ -277,24 +285,41 @@ func imageFindings(ctx context.Context, client *aws.Client, scope authz.ImageSco
 		detail.Scan = shapeScan(scan)
 		detail.Findings = shapeFindings(scan, "")
 		sortFindings(detail.Findings)
-		return detail, cut, nil
+		return detail, truncated || cut, nil
 	}
-	manifests, truncated, err := client.PlatformManifests(ctx, scope, repository, detail.Digest)
+	manifests, cut, err := client.PlatformManifests(ctx, scope, repository, detail.Digest)
 	if err != nil {
 		return api.ImageDetail{}, false, err
 	}
+	truncated = truncated || cut
 	detail.Platforms = make([]api.ImagePlatform, len(manifests))
 	for i, m := range manifests {
 		scan, cut, err := client.ScanFindings(ctx, scope, repository, m.Digest)
 		if err != nil {
 			return api.ImageDetail{}, false, err
 		}
-		detail.Platforms[i] = api.ImagePlatform{Digest: m.Digest, Platform: m.Platform, Scan: shapeScan(scan)}
+		annotations, skipped, err := s.imageAnnotations(ctx, client, scope, repository, m.Digest)
+		if err != nil {
+			return api.ImageDetail{}, false, err
+		}
+		detail.Platforms[i] = api.ImagePlatform{Digest: m.Digest, Platform: m.Platform, Scan: shapeScan(scan), Annotations: annotations}
 		detail.Findings = append(detail.Findings, shapeFindings(scan, m.Platform)...)
-		truncated = truncated || cut
+		truncated = truncated || cut || skipped
 	}
 	sortFindings(detail.Findings)
 	return detail, truncated, nil
+}
+
+// imageAnnotations reads the annotations of one manifest with their values redacted, and
+// whether any were left out.
+func (s *Service) imageAnnotations(ctx context.Context, client *aws.Client, scope authz.ImageScope, repository, digest string) (map[string]string, bool, error) {
+	annotations, skipped, err := client.Annotations(ctx, scope, repository, digest)
+	for key, value := range annotations {
+		// Redacted alone (patterns may be anchored), then as key=value, so a key such as
+		// api-token hides its value; keys hold no "=" (aws.Annotations), so the key ends at the first.
+		_, annotations[key], _ = strings.Cut(s.redactor.Redact(key+"="+s.redactor.Redact(value)), "=")
+	}
+	return annotations, skipped, err
 }
 
 // shapeScan returns the status and counts of a scan, or nil for an image never scanned.

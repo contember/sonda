@@ -868,6 +868,9 @@ type Image struct {
 	Scan *ImageScan `json:"scan,omitempty"`
 	// Platforms is present for an index only, [] when it lists no image manifest.
 	Platforms []ImagePlatform `json:"platforms,omitzero"`
+	// Annotations are the OCI annotations the pusher wrote into this manifest, e.g. a runtime
+	// version passed with buildx --annotation; values are redacted. Only the image detail reads them.
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // ImagePlatform is an image manifest an index lists for one platform, attestations left out.
@@ -878,6 +881,9 @@ type ImagePlatform struct {
 	Platform string `json:"platform"`
 	// Scan is absent when the registry has no scan of the manifest.
 	Scan *ImageScan `json:"scan,omitempty"`
+	// Annotations are the OCI annotations the pusher wrote into this manifest, e.g. a runtime
+	// version passed with buildx --annotation; values are redacted. Only the image detail reads them.
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // ImageScan is the registry's vulnerability scan of an image.

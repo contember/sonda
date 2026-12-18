@@ -427,7 +427,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 | Client | Upstream calls | Input |
 |---|---|---|
 | `cloudflare` | `POST /accounts/{account}/workers/observability/telemetry/query` (events, calculations, invocations, traces), `…/telemetry/keys`, `POST /graphql`; `GET /accounts/{account}/workflows`, `…/workflows/{name}/instances`, `…/instances/{id}`; R2 S3 API `ListObjectsV2`, `GetObject` | `policy` Cloudflare query, `CloudflareScope`, `telemetry.CloudflareMetricQuery`, `policy.WorkflowName`, `policy.WorkflowInstanceID`, `R2LogScope` with a `policy` R2 key or prefix |
-| `aws` | Logs: `StartQuery`, `GetQueryResults`, `StopQuery`, `ListLogGroupsForQuery`, `GetLogGroupFields`. Load balancer access logs: S3 `ListObjectsV2`, `GetObject`. Metrics: `GetMetricData`, `ListMetrics`. ECS: `DescribeServices`, `ListTasks`, `DescribeTasks`, `DescribeTaskDefinition`. ECR: `DescribeImages`, `DescribeImageScanFindings`, `BatchGetImage` (index manifests only). RDS: `DescribeDBClusters`, `DescribeDBInstances`, `DescribeDBEngineVersions`, `DescribeDBMajorEngineVersions`, `DescribePendingMaintenanceActions`, `DescribeDBClusterSnapshots`, `DescribeDBSnapshots`, `DescribeEvents`. ElastiCache: `DescribeReplicationGroups`, `DescribeCacheClusters`, `DescribeCacheEngineVersions`, `DescribeUpdateActions`. ACM: `DescribeCertificate`. Lambda: `GetFunctionConfiguration`. EKS: `DescribeCluster`, `ListAddons`, `DescribeAddon`, `DescribeAddonVersions`, `DescribeClusterVersions`. STS: `GetCallerIdentity` | `policy` Insights query, access log query and CloudWatch metric, `LogGroupScope`, `ALBLogScope`, `CloudWatchMetricScope`, `ECSScope`, `ImageScope`, `ResourceScope` |
+| `aws` | Logs: `StartQuery`, `GetQueryResults`, `StopQuery`, `ListLogGroupsForQuery`, `GetLogGroupFields`. Load balancer access logs: S3 `ListObjectsV2`, `GetObject`. Metrics: `GetMetricData`, `ListMetrics`. ECS: `DescribeServices`, `ListTasks`, `DescribeTasks`, `DescribeTaskDefinition`. ECR: `DescribeImages`, `DescribeImageScanFindings`, `BatchGetImage` (manifests, never layers). RDS: `DescribeDBClusters`, `DescribeDBInstances`, `DescribeDBEngineVersions`, `DescribeDBMajorEngineVersions`, `DescribePendingMaintenanceActions`, `DescribeDBClusterSnapshots`, `DescribeDBSnapshots`, `DescribeEvents`. ElastiCache: `DescribeReplicationGroups`, `DescribeCacheClusters`, `DescribeCacheEngineVersions`, `DescribeUpdateActions`. ACM: `DescribeCertificate`. Lambda: `GetFunctionConfiguration`. EKS: `DescribeCluster`, `ListAddons`, `DescribeAddon`, `DescribeAddonVersions`, `DescribeClusterVersions`. STS: `GetCallerIdentity` | `policy` Insights query, access log query and CloudWatch metric, `LogGroupScope`, `ALBLogScope`, `CloudWatchMetricScope`, `ECSScope`, `ImageScope`, `ResourceScope` |
 | `tempo` | `GET /api/search`, `GET /api/v2/traces/{id}` | `policy` TraceQL, trace ID |
 | `vercel` | `POST /v1/observability/events` (event `vercel.log`) | `policy` Vercel query, `VercelScope` |
 | `contember` | `POST /content/{project}/{stage}`: introspection, and queries without variables | `ContemberScope`, `policy.ContemberGraphQL` |
@@ -676,6 +676,17 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   `truncated`. An index that lists no image manifest has `platforms: []`. The image detail of an index merges the
   findings of its platforms, each marked with its platform. The platform manifests and
   attestation manifests also appear in the list as untagged images of their own.
+- **The image detail shows manifest annotations.** A version the build records, e.g.
+  `buildx --annotation manifest:org.nodejs.version=…`, answers "which runtime does this image
+  carry" without running it or reading its layers. The detail reads the manifest at the
+  digest, and for an index each listed image manifest, with `BatchGetImage` and returns their
+  `annotations` (sorted by key, marked untrusted; each value redacted as `key=value`, so a key
+  such as `api-token` hides its value): up to 32 per manifest, keys of the OCI shape
+  (`[A-Za-z0-9._/-]`, up to 128 bytes), string values up to 256 bytes without control or
+  format characters. Other entries are left out and make the response `truncated`, as does a
+  manifest the registry will not hand out (e.g. an archived image) or that is not JSON: the
+  annotations are an extra and never fail the detail. The image config (environment, labels)
+  stays out: it is a blob, readable only with `GetDownloadUrlForLayer`.
 - **Manifests that are not images are labelled.** buildx pushes attestation manifests next to
   an image and can export its build cache to the same repository; ECR fails their scans as
   unsupported, which would read as broken scanning. By `artifactMediaType`
@@ -1963,9 +1974,10 @@ Rules:
   exclude; Sonda drops them; the action supports no resource-level permissions, so it needs
   `Resource: "*"` and reads every task definition of the account); for images
   `ecr:DescribeImages`, `ecr:DescribeImageScanFindings`, `ecr:BatchGetImage`. `BatchGetImage`
-  returns manifests, not layers; Sonda reads only the manifest of an index, to find the image
-  manifests the registry scanned, but IAM cannot limit the action by media type, so the role
-  can read every manifest of the bound repositories. ECR treats `BatchGetImage` as the first
+  returns manifests, not layers; Sonda reads the manifest of an index, to find the image
+  manifests the registry scanned, and in the image detail the annotations of the image's
+  manifests; IAM cannot limit the action by media type, so the role can read every manifest
+  of the bound repositories. ECR treats `BatchGetImage` as the first
   step of a pull, so a read may refresh the index's `lastRecordedPullTime` and keep it alive
   under lifecycle rules on time since the last pull. No `ecr:GetDownloadUrlForLayer`: Sonda
   never reads image contents.
