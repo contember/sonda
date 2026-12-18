@@ -655,8 +655,8 @@ func (s VercelScope) TeamID() string            { return s.source.VercelTeamID }
 func (s VercelScope) Project() string           { return s.project }
 func (s VercelScope) VercelEnvironment() string { return s.environment }
 
-// WorkloadScope restricts a workloads source to one service. Exactly one of Kubernetes, Nodes
-// and ECS reports true, by the binding's variant.
+// WorkloadScope restricts a workloads source to one service. Exactly one of Kubernetes, Nodes,
+// ECS and Fly reports true, by the binding's variant.
 type WorkloadScope struct {
 	Target
 	binding *config.WorkloadBinding
@@ -683,6 +683,13 @@ func (s WorkloadScope) ECS() (ECSScope, bool) {
 		return ECSScope{}, false
 	}
 	return ECSScope{Target: s.Target, source: s.binding.Source, cluster: s.binding.Cluster, service: s.binding.ECSService}, true
+}
+
+func (s WorkloadScope) Fly() (FlyScope, bool) {
+	if s.binding.Source.Type != config.SourceFly {
+		return FlyScope{}, false
+	}
+	return FlyScope{Target: s.Target, source: s.binding.Source, app: s.binding.FlyApp}, true
 }
 
 // KubernetesScope restricts a Kubernetes cluster to the objects of one namespace that carry
@@ -717,6 +724,16 @@ type ECSScope struct {
 func (s ECSScope) Source() *config.Source { return s.source }
 func (s ECSScope) Cluster() string        { return s.cluster }
 func (s ECSScope) ECSService() string     { return s.service }
+
+// FlyScope restricts a Fly.io organization to the Machines of one app.
+type FlyScope struct {
+	Target
+	source *config.Source
+	app    string
+}
+
+func (s FlyScope) Source() *config.Source { return s.source }
+func (s FlyScope) App() string            { return s.app }
 
 // ImageScope restricts an AWS account to the service's ECR repositories.
 type ImageScope struct {

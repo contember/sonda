@@ -56,6 +56,9 @@ func (s *Service) workloadBackend(scope authz.WorkloadScope) (workloadBackend, e
 	if tasks, ok := scope.ECS(); ok {
 		return ecsWorkloads{redactor: s.redactor, scope: tasks, client: s.connectors.AWS[tasks.Source().Name]}, nil
 	}
+	if machines, ok := scope.Fly(); ok {
+		return flyWorkloads{redactor: s.redactor, scope: machines, client: s.connectors.Fly[machines.Source().Name]}, nil
+	}
 	return nil, unsupported("workloads", scope.Source())
 }
 

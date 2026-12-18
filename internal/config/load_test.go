@@ -583,7 +583,7 @@ func TestParseBackendErrors(t *testing.T) {
 		replace [2]string
 		want    string
 	}{
-		{"unknown source type", [2]string{"type: tempo", "type: jaeger"}, "type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel, betterstack or contember"},
+		{"unknown source type", [2]string{"type: tempo", "type: jaeger"}, "type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel, betterstack, contember or fly"},
 
 		{"cloudflare without account", [2]string{`    account_id: "${CF_ACCOUNT_ID}"` + "\n", ""}, "sources.cf.account_id is required"},
 		{"cloudflare basic auth", [2]string{`{ type: bearer, token: "${CF_TOKEN}" }`, "{ type: basic, username: u, password: p }"}, "sources.cf.auth must be bearer"},
@@ -759,6 +759,62 @@ func TestParseVercelErrors(t *testing.T) {
 			}
 			input := strings.Replace(vercelConfig, tt.replace[0], tt.replace[1], 1)
 			_, err := Parse([]byte(input), env(map[string]string{"VERCEL_TOKEN": "secret"}))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+const flyConfig = `
+sources:
+  fly:
+    type: fly
+    auth: { type: bearer, token: "${FLY_TOKEN}" }
+  k8s: { type: kubernetes, url: "https://k8s.example", auth: { type: bearer, token: t } }
+projects:
+  web:
+    services:
+      web:
+        environments:
+          staging:
+            workloads: { source: fly, app: web-staging }
+`
+
+func TestParseFly(t *testing.T) {
+	cfg, err := Parse([]byte(flyConfig), env(map[string]string{"FLY_TOKEN": "FlyV1 secret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src := cfg.Sources["fly"]; src.URL != "https://api.machines.dev" || src.Auth.Token != "FlyV1 secret" {
+		t.Errorf("fly source = %+v", src)
+	}
+	if w := cfg.Services["web"].Environments["staging"].Workloads; w.FlyApp != "web-staging" || w.Namespace != "" || w.Cluster != "" {
+		t.Errorf("fly workloads = %+v", w)
+	}
+}
+
+func TestParseFlyErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace [2]string
+		want    string
+	}{
+		{"basic auth", [2]string{`{ type: bearer, token: "${FLY_TOKEN}" }`, "{ type: basic, username: u, password: p }"}, "sources.fly.auth must be bearer"},
+		{"without app", [2]string{", app: web-staging", ""}, `workloads.app "" must be a Fly.io app name`},
+		{"app with slash", [2]string{"app: web-staging", "app: web/other"}, `workloads.app "web/other" must be a Fly.io app name`},
+		{"app with uppercase", [2]string{"app: web-staging", "app: Web"}, "must be a Fly.io app name"},
+		{"with namespace", [2]string{"app: web-staging", "app: web-staging, namespace: web"}, "namespace, labels, nodes, cluster and service are not allowed for fly sources"},
+		{"with nodes", [2]string{"app: web-staging", "app: web-staging, nodes: true"}, "not allowed for fly sources"},
+		{"app on kubernetes", [2]string{"source: fly, app: web-staging", "source: k8s, namespace: web, labels: { app: web }, app: web-staging"}, "app is allowed for fly sources only"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !strings.Contains(flyConfig, tt.replace[0]) {
+				t.Fatalf("replacement %q not found", tt.replace[0])
+			}
+			input := strings.Replace(flyConfig, tt.replace[0], tt.replace[1], 1)
+			_, err := Parse([]byte(input), env(map[string]string{"FLY_TOKEN": "secret"}))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want containing %q", err, tt.want)
 			}
