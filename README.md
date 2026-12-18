@@ -68,7 +68,7 @@ export SONDA_ADMIN_TOKEN=$(openssl rand -hex 32)
 ./sonda overview engine-api -e production
 ```
 
-Requires Go 1.26.5 or newer. A container image builds from the `Dockerfile`.
+Requires Go 1.26.12 or newer. A container image builds from the `Dockerfile`.
 
 ### Credentials on a local machine
 
