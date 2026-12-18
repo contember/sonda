@@ -74,7 +74,7 @@ func fakeRegistry(t *testing.T) *httptest.Server {
 			json.NewEncoder(w).Encode(map[string]any{"imageDetails": repo})
 		case strings.HasSuffix(target, ".BatchGetImage"):
 			manifest := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
-			  "annotations": {"org.nodejs.version": "v22.12.0", "build.args": "token=hunter2", "org.example.api-token": "abc123", "bad": "\u001b[2J"}}`
+			  "annotations": {"org.nodejs.version": "v22.12.0", "build.args": "token=hunter2", "org.example.api-token": "abc123", "org.example.pat": "ghp_abc", "bad": "\u001b[2J"}}`
 			json.NewEncoder(w).Encode(map[string]any{"images": []any{map[string]any{
 				"repositoryName": in.RepositoryName,
 				"imageId":        map[string]any{"imageDigest": in.ImageIds[0].ImageDigest},
@@ -110,6 +110,7 @@ func registryServiceFor(t *testing.T, server *httptest.Server) (*Service, *authz
 	t.Helper()
 	t.Cleanup(server.Close)
 	cfg, err := config.Parse([]byte(`
+redact: ['^ghp_\w+']
 sources:
   aws: { type: aws, region: eu-central-1 }
 projects:
@@ -190,8 +191,9 @@ func TestImageDetailThroughECR(t *testing.T) {
 		t.Errorf("scanned: scan = %+v, err = %v", scan, err)
 	}
 	// Annotations come from the image manifest, values redacted, and are marked untrusted.
-	// A key that names a secret redacts its value; an entry left out marks the response truncated.
-	want := map[string]string{"org.nodejs.version": "v22.12.0", "build.args": "token=[REDACTED]", "org.example.api-token": "[REDACTED]"}
+	// A key that names a secret redacts its value, as does an anchored pattern of the
+	// configuration; an entry left out marks the response truncated.
+	want := map[string]string{"org.nodejs.version": "v22.12.0", "build.args": "token=[REDACTED]", "org.example.api-token": "[REDACTED]", "org.example.pat": "[REDACTED]"}
 	if !maps.Equal(resp.Data.Annotations, want) || !slices.Contains(resp.Meta.Untrusted, "data.annotations") || !resp.Meta.Truncated {
 		t.Errorf("annotations = %v, untrusted = %v, truncated = %v", resp.Data.Annotations, resp.Meta.Untrusted, resp.Meta.Truncated)
 	}

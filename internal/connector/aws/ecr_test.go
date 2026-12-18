@@ -363,6 +363,7 @@ func TestAnnotations(t *testing.T) {
 	    "a=b": "an ambiguous key",
 	    "a key": "a key with a space",
 	    "number": 1,
+	    "null": null,
 	    "escape": "v1\u001b[2J",
 	    "override": "v1\u202e2v"
 	  }

@@ -180,7 +180,7 @@ func (c *Client) Annotations(ctx context.Context, scope authz.ImageScope, reposi
 	for _, key := range slices.Sorted(maps.Keys(parsed.Annotations)) {
 		var value string
 		if len(result) == maxAnnotations || !annotationKey.MatchString(key) ||
-			json.Unmarshal(parsed.Annotations[key], &value) != nil || !plainAnnotation(value) {
+			string(parsed.Annotations[key]) == "null" || json.Unmarshal(parsed.Annotations[key], &value) != nil || !plainAnnotation(value) {
 			skipped = true
 			continue
 		}
