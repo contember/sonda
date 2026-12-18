@@ -35,10 +35,9 @@ const (
 	maxScanFindings = 5000
 	// maxPlatformManifests stops reading the image manifests of one index.
 	maxPlatformManifests = 16
-	// maxAnnotations, maxAnnotationKey and maxAnnotationValue (bytes) bound the annotations
-	// shown of one manifest; the pusher chose them.
+	// maxAnnotations and maxAnnotationValue (bytes) bound the annotations shown of one manifest;
+	// the pusher chose them. annotationKey bounds the keys.
 	maxAnnotations     = 32
-	maxAnnotationKey   = 128
 	maxAnnotationValue = 256
 )
 
@@ -56,6 +55,8 @@ var (
 	}
 	// platformPart bounds the os, architecture and variant the pusher wrote, e.g. linux, arm64, v8.
 	platformPart = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
+	// annotationKey is the reverse-domain shape of OCI annotation keys, up to 128 bytes.
+	annotationKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 )
 
 // PlatformManifest is the image manifest an index lists for one platform.
@@ -144,33 +145,42 @@ func ArtifactKind(image ecrtypes.ImageDetail) string {
 // to maxPlatformManifests, and whether more exist. Attestation manifests (buildx provenance and
 // SBOM) and nested indexes are left out: they are not images the registry scans.
 func (c *Client) PlatformManifests(ctx context.Context, scope authz.ImageScope, repository, digest string) ([]PlatformManifest, bool, error) {
-	manifest, found, err := c.manifest(ctx, scope, repository, digest, indexMediaTypes)
-	if err != nil || !found {
+	manifest, failure, err := c.manifest(ctx, scope, repository, digest, indexMediaTypes)
+	switch {
+	case err != nil || failure == ecrtypes.ImageFailureCodeImageNotFound:
 		return nil, false, err
+	case failure != "":
+		return nil, false, apierr.Upstream("source %s: BatchGetImage failed: %s", c.source.Name, failure)
 	}
 	return c.parseIndex(manifest)
 }
 
 // Annotations reads the manifest with digest, an index or an image manifest, and returns the
 // annotations its pusher wrote (e.g. buildx --annotation), up to maxAnnotations, and whether
-// any were left out: over the cap, too long, or holding control characters. A deleted manifest
-// returns none.
+// any were left out: over the cap, not a plain key or string, too long, or holding control
+// or format characters. A deleted manifest returns none. Annotations are an extra, so a
+// manifest the registry does not hand out (an archived image, an unsupported media type) or
+// cannot be parsed returns none, reported as left out, instead of an error.
 func (c *Client) Annotations(ctx context.Context, scope authz.ImageScope, repository, digest string) (map[string]string, bool, error) {
-	manifest, found, err := c.manifest(ctx, scope, repository, digest, slices.Concat(indexMediaTypes, imageMediaTypes))
-	if err != nil || !found {
+	manifest, failure, err := c.manifest(ctx, scope, repository, digest, slices.Concat(indexMediaTypes, imageMediaTypes))
+	switch {
+	case err != nil || failure == ecrtypes.ImageFailureCodeImageNotFound:
 		return nil, false, err
+	case failure != "":
+		return nil, true, nil
 	}
 	var parsed struct {
-		Annotations map[string]string `json:"annotations"`
+		Annotations map[string]json.RawMessage `json:"annotations"`
 	}
 	if err := json.Unmarshal([]byte(manifest), &parsed); err != nil {
-		return nil, false, apierr.Upstream("source %s: the manifest is not valid JSON", c.source.Name)
+		return nil, true, nil
 	}
 	result := map[string]string{}
 	skipped := false
 	for _, key := range slices.Sorted(maps.Keys(parsed.Annotations)) {
-		value := parsed.Annotations[key]
-		if len(result) == maxAnnotations || !plainAnnotation(key, maxAnnotationKey) || !plainAnnotation(value, maxAnnotationValue) {
+		var value string
+		if len(result) == maxAnnotations || !annotationKey.MatchString(key) ||
+			json.Unmarshal(parsed.Annotations[key], &value) != nil || !plainAnnotation(value) {
 			skipped = true
 			continue
 		}
@@ -179,16 +189,19 @@ func (c *Client) Annotations(ctx context.Context, scope authz.ImageScope, reposi
 	return result, skipped, nil
 }
 
-// plainAnnotation reports whether s fits in limit bytes and holds no control characters.
-func plainAnnotation(s string, limit int) bool {
-	return len(s) <= limit && !strings.ContainsFunc(s, unicode.IsControl)
+// plainAnnotation reports whether value fits in maxAnnotationValue bytes and holds no control
+// or format characters, which could rewrite or hide text in a terminal.
+func plainAnnotation(value string) bool {
+	return len(value) <= maxAnnotationValue && !strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
 }
 
-// manifest reads the manifest with digest in one of mediaTypes, or reports false when the
-// repository has none.
-func (c *Client) manifest(ctx context.Context, scope authz.ImageScope, repository, digest string, mediaTypes []string) (string, bool, error) {
+// manifest reads the manifest with digest in one of mediaTypes. A failure the registry reports
+// for the image, such as ImageNotFound, is returned as its code with no error.
+func (c *Client) manifest(ctx context.Context, scope authz.ImageScope, repository, digest string, mediaTypes []string) (string, ecrtypes.ImageFailureCode, error) {
 	if !scope.Has(repository) {
-		return "", false, c.outsideScope()
+		return "", "", c.outsideScope()
 	}
 	out, err := c.ecr.BatchGetImage(ctx, &ecr.BatchGetImageInput{
 		RepositoryName:     sdkaws.String(repository),
@@ -196,25 +209,21 @@ func (c *Client) manifest(ctx context.Context, scope authz.ImageScope, repositor
 		AcceptedMediaTypes: mediaTypes,
 	})
 	if err != nil {
-		return "", false, c.apiError("BatchGetImage", err)
+		return "", "", c.apiError("BatchGetImage", err)
 	}
 	if len(out.Failures) > 0 {
-		failure := out.Failures[0]
-		if failure.FailureCode == ecrtypes.ImageFailureCodeImageNotFound {
-			return "", false, nil
-		}
-		return "", false, apierr.Upstream("source %s: BatchGetImage failed: %s", c.source.Name, failure.FailureCode)
+		return "", out.Failures[0].FailureCode, nil
 	}
 	// Asked by digest, ECR returns the image once per tag; the digest pins one manifest.
 	if len(out.Images) == 0 {
-		return "", false, apierr.Upstream("source %s: BatchGetImage returned no manifest", c.source.Name)
+		return "", "", apierr.Upstream("source %s: BatchGetImage returned no manifest", c.source.Name)
 	}
 	for _, image := range out.Images {
 		if sdkaws.ToString(image.RepositoryName) != repository || image.ImageId == nil || sdkaws.ToString(image.ImageId.ImageDigest) != digest {
-			return "", false, c.outsideScope()
+			return "", "", c.outsideScope()
 		}
 	}
-	return sdkaws.ToString(out.Images[0].ImageManifest), true, nil
+	return sdkaws.ToString(out.Images[0].ImageManifest), "", nil
 }
 
 // parseIndex reads the image manifests of an index manifest, which the image's pusher wrote.

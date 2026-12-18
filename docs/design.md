@@ -680,10 +680,13 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   `buildx --annotation manifest:org.nodejs.version=…`, answers "which runtime does this image
   carry" without running it or reading its layers. The detail reads the manifest at the
   digest, and for an index each listed image manifest, with `BatchGetImage` and returns their
-  `annotations` (sorted by key, values redacted, marked untrusted): up to 32 per manifest,
-  keys up to 128 and values up to 256 bytes; longer entries, entries with control characters
-  and entries over the cap are left out and make the response `truncated`. The image config
-  (environment, labels) stays out: it is a blob, readable only with `GetDownloadUrlForLayer`.
+  `annotations` (sorted by key, marked untrusted; each value redacted as `key=value`, so a key
+  such as `api-token` hides its value): up to 32 per manifest, keys of the OCI shape
+  (`[A-Za-z0-9._/-]`, up to 128 bytes), string values up to 256 bytes without control or
+  format characters. Other entries are left out and make the response `truncated`, as does a
+  manifest the registry will not hand out (e.g. an archived image) or that is not JSON: the
+  annotations are an extra and never fail the detail. The image config (environment, labels)
+  stays out: it is a blob, readable only with `GetDownloadUrlForLayer`.
 - **Manifests that are not images are labelled.** buildx pushes attestation manifests next to
   an image and can export its build cache to the same repository; ECR fails their scans as
   unsupported, which would read as broken scanning. By `artifactMediaType`

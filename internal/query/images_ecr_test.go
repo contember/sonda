@@ -74,7 +74,7 @@ func fakeRegistry(t *testing.T) *httptest.Server {
 			json.NewEncoder(w).Encode(map[string]any{"imageDetails": repo})
 		case strings.HasSuffix(target, ".BatchGetImage"):
 			manifest := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
-			  "annotations": {"org.nodejs.version": "v22.12.0", "build.args": "token=hunter2"}}`
+			  "annotations": {"org.nodejs.version": "v22.12.0", "build.args": "token=hunter2", "org.example.api-token": "abc123", "bad": "\u001b[2J"}}`
 			json.NewEncoder(w).Encode(map[string]any{"images": []any{map[string]any{
 				"repositoryName": in.RepositoryName,
 				"imageId":        map[string]any{"imageDigest": in.ImageIds[0].ImageDigest},
@@ -190,9 +190,10 @@ func TestImageDetailThroughECR(t *testing.T) {
 		t.Errorf("scanned: scan = %+v, err = %v", scan, err)
 	}
 	// Annotations come from the image manifest, values redacted, and are marked untrusted.
-	want := map[string]string{"org.nodejs.version": "v22.12.0", "build.args": "token=[REDACTED]"}
-	if !maps.Equal(resp.Data.Annotations, want) || !slices.Contains(resp.Meta.Untrusted, "data.annotations") {
-		t.Errorf("annotations = %v, untrusted = %v", resp.Data.Annotations, resp.Meta.Untrusted)
+	// A key that names a secret redacts its value; an entry left out marks the response truncated.
+	want := map[string]string{"org.nodejs.version": "v22.12.0", "build.args": "token=[REDACTED]", "org.example.api-token": "[REDACTED]"}
+	if !maps.Equal(resp.Data.Annotations, want) || !slices.Contains(resp.Meta.Untrusted, "data.annotations") || !resp.Meta.Truncated {
+		t.Errorf("annotations = %v, untrusted = %v, truncated = %v", resp.Data.Annotations, resp.Meta.Untrusted, resp.Meta.Truncated)
 	}
 
 	_, err = s.Image(context.Background(), identity, "web", fmt.Sprintf("sha256:%064d", 7), api.ImagesRequest{})
@@ -272,7 +273,8 @@ func recordedIndexRegistry(t *testing.T) (*httptest.Server, *[]string) {
 			}
 			if in.ImageIds[0].ImageDigest == platformDigest {
 				// Not recorded: the image manifest of the platform, with an annotation buildx wrote.
-				manifest := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "annotations": {"org.nodejs.version": "v22.12.0"}}`
+				// The second annotation holds a control character and is left out.
+				manifest := `{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "annotations": {"org.nodejs.version": "v22.12.0", "bad": "\u001b[2J"}}`
 				json.NewEncoder(w).Encode(map[string]any{"images": []any{map[string]any{
 					"repositoryName": "shop",
 					"imageId":        map[string]any{"imageDigest": platformDigest},
@@ -403,10 +405,11 @@ func TestImageDetailOfIndex(t *testing.T) {
 	if detail.Scan != nil || len(detail.Platforms) != 1 || detail.Platforms[0].Scan == nil || detail.Platforms[0].Scan.Status != "COMPLETE" {
 		t.Errorf("detail = %+v", detail)
 	}
-	if detail.Findings == nil || len(detail.Findings) != 0 || resp.Meta.Truncated {
+	// Truncated only by the annotation of the platform manifest left out.
+	if detail.Findings == nil || len(detail.Findings) != 0 || !resp.Meta.Truncated {
 		t.Errorf("findings = %#v, truncated = %v", detail.Findings, resp.Meta.Truncated)
 	}
-	if len(detail.Annotations) != 0 || detail.Platforms[0].Annotations["org.nodejs.version"] != "v22.12.0" {
+	if len(detail.Annotations) != 0 || !maps.Equal(detail.Platforms[0].Annotations, map[string]string{"org.nodejs.version": "v22.12.0"}) {
 		t.Errorf("annotations: index = %v, platform = %v", detail.Annotations, detail.Platforms[0].Annotations)
 	}
 	// The index itself is never asked for a scan, and the attestation manifest is not read.

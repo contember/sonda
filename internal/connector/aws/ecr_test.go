@@ -349,21 +349,27 @@ func TestPlatformManifestsRejectBadIndex(t *testing.T) {
 
 func TestAnnotations(t *testing.T) {
 	cfg, scope := imageScope(t)
+	longKey := "k." + strings.Repeat("k", 126)
+	longValue := strings.Repeat("v", maxAnnotationValue)
 	// An image manifest buildx pushed with --annotation, plus entries over the limits.
 	manifest := `{
 	  "schemaVersion": 2,
 	  "mediaType": "application/vnd.oci.image.manifest.v1+json",
 	  "annotations": {
 	    "org.nodejs.version": "v22.12.0",
-	    "org.opencontainers.image.revision": "4fceab0",
-	    "long.key.` + strings.Repeat("k", maxAnnotationKey) + `": "x",
-	    "long.value": "` + strings.Repeat("v", maxAnnotationValue+1) + `",
-	    "escape": "v1\u001b[2J"
+	    "` + longKey + `": "` + longValue + `",
+	    "x` + longKey + `": "too long a key",
+	    "long.value": "` + longValue + `v",
+	    "a=b": "an ambiguous key",
+	    "a key": "a key with a space",
+	    "number": 1,
+	    "escape": "v1\u001b[2J",
+	    "override": "v1\u202e2v"
 	  }
 	}`
 	fake := &fakeECR{index: manifest}
 	annotations, skipped, err := ecrClient(cfg, fake).Annotations(context.Background(), scope, "shop", testDigest)
-	want := map[string]string{"org.nodejs.version": "v22.12.0", "org.opencontainers.image.revision": "4fceab0"}
+	want := map[string]string{"org.nodejs.version": "v22.12.0", longKey: longValue}
 	if err != nil || !skipped || !maps.Equal(annotations, want) {
 		t.Errorf("annotations = %v, skipped = %v, err = %v", annotations, skipped, err)
 	}
@@ -388,13 +394,20 @@ func TestAnnotations(t *testing.T) {
 		t.Errorf("none: annotations = %#v, skipped = %v, err = %v", annotations, skipped, err)
 	}
 
-	annotations, _, err = ecrClient(cfg, &fakeECR{failure: ecrtypes.ImageFailureCodeImageNotFound}).Annotations(context.Background(), scope, "shop", testDigest)
-	if err != nil || annotations != nil {
-		t.Errorf("deleted manifest: annotations = %v, err = %v", annotations, err)
+	annotations, skipped, err = ecrClient(cfg, &fakeECR{failure: ecrtypes.ImageFailureCodeImageNotFound}).Annotations(context.Background(), scope, "shop", testDigest)
+	if err != nil || skipped || annotations != nil {
+		t.Errorf("deleted manifest: annotations = %v, skipped = %v, err = %v", annotations, skipped, err)
 	}
 
-	_, _, err = ecrClient(cfg, &fakeECR{index: "{"}).Annotations(context.Background(), scope, "shop", testDigest)
-	if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeUpstreamError {
-		t.Errorf("not JSON: error = %v", err)
+	// A manifest the registry will not hand out, or cannot be parsed, leaves the annotations out
+	// instead of failing the image detail.
+	for name, fake := range map[string]*fakeECR{
+		"inaccessible": {failure: ecrtypes.ImageFailureCodeImageInaccessible},
+		"not JSON":     {index: "{"},
+	} {
+		annotations, skipped, err = ecrClient(cfg, fake).Annotations(context.Background(), scope, "shop", testDigest)
+		if err != nil || !skipped || annotations != nil {
+			t.Errorf("%s: annotations = %v, skipped = %v, err = %v", name, annotations, skipped, err)
+		}
 	}
 }
