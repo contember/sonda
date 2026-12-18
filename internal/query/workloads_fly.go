@@ -42,7 +42,7 @@ func (b flyWorkloads) workloads(ctx context.Context, r api.TimeRange) (workloadS
 	}
 	slices.SortFunc(pods, func(a, b api.Pod) int { return cmp.Compare(a.Name, b.Name) })
 	slices.SortFunc(events, func(a, b api.WorkloadEvent) int {
-		return cmp.Or(b.LastSeen.Compare(a.LastSeen), cmp.Compare(a.Object, b.Object), cmp.Compare(a.Reason, b.Reason))
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), cmp.Compare(a.Object, b.Object), cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Message, b.Message))
 	})
 	if events == nil {
 		events = []api.WorkloadEvent{}

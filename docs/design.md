@@ -682,7 +682,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     an OOM kill that Fly did not ask for is a `Warning`.
 - A stopped or suspended Machine is not ready. When its last exit, if any, was one Fly asked
   for or a clean one, it is at rest (autostop, a standby, likewise a `created` one) and the
-  overview does not list it as a problem; one left stopped by a crash stays a problem.
+  overview does not list it as a problem; one left stopped by a crash stays a problem while
+  Fly still returns its exit event (it keeps only recent events per Machine).
 - Objects are not supported: a Machine's config holds its environment, which Sonda does not
   read.
 - Logs are not read. The source link opens the app's Machines in the Fly.io dashboard.
