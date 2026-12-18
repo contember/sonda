@@ -128,6 +128,13 @@ sources:
   #   team_id: t123
   #   auth: { type: bearer, token: "${BETTERSTACK_TOKEN}" }
 
+  # Fly.io serves the Machines of an app (the workloads capability). Create the token with
+  # `fly tokens create readonly --org <org>`; it reads the whole organization, so the binding's
+  # app is the only scope. The url defaults to https://api.machines.dev.
+  # fly:
+  #   type: fly
+  #   auth: { type: bearer, token: "${FLY_TOKEN}" }
+
   # Contember serves the data capability: read-only GraphQL against the Content API.
   # Use an API key of a role that can only read.
   # shop-content:

@@ -25,10 +25,11 @@ an agent may see, and returns compact responses with links back to the source.
 | **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, Traefik IngressRoutes and Middlewares, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
 | **Grafana** managed alerting; dashboard panels and queries, never their data | alerts and rules; dashboards (server-wide grant) |
 | **Vercel** runtime logs | logs |
+| **Fly.io** Machines of an app: state, health checks, image and digest, lifecycle events | workloads |
 | **Contember** Content API | data (read-only GraphQL) |
 
 ```text
-agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Loki / Prometheus / Cloudflare / R2 / CloudWatch / Tempo / Kubernetes / Grafana / Vercel / Contember
+agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Loki / Prometheus / Cloudflare / R2 / CloudWatch / Tempo / Kubernetes / Grafana / Vercel / Fly.io / Contember
           one token     authz, query scoping, grouping, limits, audit
 ```
 
@@ -100,7 +101,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda logs search/query/fields <svc>`, `sonda result <id>` | Logs |
 | `sonda metrics list/query <svc>`, `sonda signal <svc> <name>` | Metrics |
 | `sonda traces search/query <svc>`, `sonda trace <svc> <id>` | Traces |
-| `sonda workloads <svc>` | Kubernetes pods or ECS tasks with their image digests, rollouts and events; a cluster's nodes |
+| `sonda workloads <svc>` | Kubernetes pods, ECS tasks or Fly.io Machines with their image digests, rollouts and events; a cluster's nodes |
 | `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, Traefik IngressRoutes (without match rules, which can carry header or query values) and Middleware types, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings and manifest annotations |
 | `sonda audit findings\|events\|trails <svc>` | An AWS account's GuardDuty findings, CloudTrail events (read-only ones only with `--read-only`) and trails |
@@ -170,6 +171,8 @@ parts that matter for security:
     Or `nodes: true` alone: a service that stands for the cluster's nodes.
   - ECS `cluster` and `service`: the names (not ARNs) of the cluster and the ECS service whose
     running tasks are the service's workloads.
+  - Fly.io `app`: the app whose Machines are the service's workloads. Sonda never reads a
+    Machine's config, so its environment and files stay out of every response.
   - ECR `repositories`: 1 to 20 exact repository names (not ARNs or URIs) whose images the
     `images` capability reads.
   - AWS resources: any of `rds_clusters`, `rds_instances`, `elasticache` (replication group IDs),
@@ -233,7 +236,7 @@ parts that matter for security:
   `/admin` only on a trusted network. With `admin.oauth`, people sign in through an authorization
   server instead, and the admin token is the break-glass: optional, and audited on every use.
 
-Sources and bindings for Cloudflare, AWS, Tempo, Kubernetes, Grafana alerting, Vercel and Better Stack:
+Sources and bindings for Cloudflare, AWS, Tempo, Kubernetes, Grafana alerting, Vercel, Better Stack and Fly.io:
 
 ```yaml
 sources:
@@ -272,6 +275,9 @@ sources:
     type: betterstack
     team_id: t123                      # optional; needed when the token sees several teams
     auth: { type: bearer, token: "${BETTERSTACK_TOKEN}" }  # a read-only API token
+  fly:
+    type: fly
+    auth: { type: bearer, token: "${FLY_TOKEN}" }  # fly tokens create readonly; url defaults to https://api.machines.dev
 
 projects:
   web:
@@ -337,6 +343,10 @@ projects:
         environments:
           production:
             errors: { source: betterstack, application: "123456", environment: production }
+      site-api:
+        environments:
+          staging:
+            workloads: { source: fly, app: site-api-staging }
 ```
 
 A signal is PromQL for Prometheus and a mapping for Cloudflare or CloudWatch. All metrics

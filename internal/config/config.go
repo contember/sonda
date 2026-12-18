@@ -76,6 +76,8 @@ const (
 	SourceContember  SourceType = "contember"
 	// SourceBetterStack is Better Stack error tracking, read through its Errors and Telemetry APIs.
 	SourceBetterStack SourceType = "betterstack"
+	// SourceFly is the Fly.io Machines API.
+	SourceFly SourceType = "fly"
 )
 
 type Source struct {
@@ -388,7 +390,7 @@ func (b *TraceBinding) Dialect() api.Dialect {
 // WorkloadBinding scopes a workloads source to one service. Exactly one variant is set:
 // Namespace with Labels (kubernetes: the pods and ReplicaSets in Namespace that carry all of
 // Labels), Nodes (kubernetes: the cluster's nodes), Cluster with ECSService (aws: the tasks of
-// one ECS service).
+// one ECS service), FlyApp (fly: the Machines of one app).
 type WorkloadBinding struct {
 	Source     *Source
 	Namespace  string
@@ -396,6 +398,7 @@ type WorkloadBinding struct {
 	Nodes      bool
 	Cluster    string
 	ECSService string
+	FlyApp     string
 }
 
 // ImageBinding scopes an AWS account to the images of the service's ECR repositories, in the

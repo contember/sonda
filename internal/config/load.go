@@ -136,6 +136,7 @@ type rawWorkloadBinding struct {
 	Cluster   string            `yaml:"cluster"`
 	Service   string            `yaml:"service"`
 	Nodes     bool              `yaml:"nodes"`
+	App       string            `yaml:"app"`
 }
 
 type rawImageBinding struct {
@@ -401,6 +402,7 @@ func (v *validator) sourceReferences(name string, raw rawSource, cfg *Config) {
 const (
 	defaultCloudflareURL           = "https://api.cloudflare.com/client/v4"
 	defaultVercelURL               = "https://api.vercel.com"
+	defaultFlyURL                  = "https://api.machines.dev"
 	defaultBetterStackURL          = "https://errors.betterstack.com"
 	defaultBetterStackTelemetryURL = "https://telemetry.betterstack.com"
 	defaultMaxScanBytes            = 10 * humanize.GByte
@@ -483,6 +485,17 @@ func (v *validator) source(name string, raw rawSource) *Source {
 		}
 		v.url(path+".telemetry_url", src.BetterStackTelemetryURL)
 		v.urlCredentials(path+".telemetry_url", raw.TelemetryURL)
+	case SourceFly:
+		if src.URL == "" {
+			src.URL = defaultFlyURL
+		}
+		if raw.Auth.Type != string(AuthBearer) {
+			v.fail("%s.auth must be bearer for fly sources (a read-only token)", path)
+		}
+		// The app's path is appended to the URL; a query would turn it into query text.
+		if strings.Contains(src.URL, "?") {
+			v.fail("%s.url must not have a query", path)
+		}
 	case SourceAWS:
 		src.AWS = v.awsSource(path, raw)
 		src.Auth = Auth{Type: AuthNone}
@@ -499,7 +512,7 @@ func (v *validator) source(name string, raw rawSource) *Source {
 			v.fail("%s.auth must be bearer or eks for kubernetes sources with a url", path)
 		}
 	default:
-		v.fail("%s.type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel, betterstack or contember, got %q", path, raw.Type)
+		v.fail("%s.type must be sentry, loki, prometheus, tempo, cloudflare, aws, kubernetes, grafana, vercel, betterstack, contember or fly, got %q", path, raw.Type)
 	}
 	v.url(path+".url", src.URL)
 	if raw.CAFile != "" {
@@ -1123,19 +1136,33 @@ var (
 // ecsName is the name of an ECS cluster or service: letters, digits, hyphens and underscores.
 var ecsName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
 
+// flyApp is a Fly.io app name: lowercase letters, digits and hyphens.
+var flyApp = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 // workloadBinding validates the variant of the source type. Kubernetes requires a namespace and
 // at least one exact label; empty values are rejected, so the scope never selects every object
 // without the label. Alone, nodes: true binds the cluster's nodes instead. ECS requires a cluster
-// and a service, both exact names.
+// and a service, both exact names. Fly requires an exact app name.
 func (v *validator) workloadBinding(path string, raw rawWorkloadBinding, sources map[string]*Source) *WorkloadBinding {
-	src := v.sourceRef(path+".source", raw.Source, sources, SourceKubernetes, SourceAWS)
+	src := v.sourceRef(path+".source", raw.Source, sources, SourceKubernetes, SourceAWS, SourceFly)
 	binding := &WorkloadBinding{Source: src}
 	if src == nil {
 		return binding
 	}
 	kubernetesFields := raw.Namespace != "" || raw.Labels != nil
 	ecsFields := raw.Cluster != "" || raw.Service != ""
+	if raw.App != "" && src.Type != SourceFly {
+		v.fail("%s: app is allowed for fly sources only", path)
+	}
 	switch src.Type {
+	case SourceFly:
+		if kubernetesFields || ecsFields || raw.Nodes {
+			v.fail("%s: namespace, labels, nodes, cluster and service are not allowed for fly sources", path)
+		}
+		if !flyApp.MatchString(raw.App) {
+			v.fail("%s.app %q must be a Fly.io app name", path, raw.App)
+		}
+		binding.FlyApp = raw.App
 	case SourceKubernetes:
 		if ecsFields {
 			v.fail("%s: cluster and service are not allowed for kubernetes sources", path)

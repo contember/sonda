@@ -106,6 +106,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `grafana` | Grafana-managed alerting, dashboards | alerts, dashboards (server-wide) | `url`, auth, headers |
   | `vercel` | Vercel Observability events | logs | `team_id` (`team_…`, not the slug), bearer token; `url` defaults to `https://api.vercel.com` |
   | `contember` | Contember Content API | data | `url` (engine base URL), bearer API key, headers |
+  | `fly` | Fly.io Machines API | workloads | bearer token (a read-only organization token); `url` defaults to `https://api.machines.dev` |
   | `betterstack` | Better Stack error tracking (Errors and Telemetry APIs) | errors | bearer token, optional `team_id` (`t123`); `url` defaults to `https://errors.betterstack.com`, `telemetry_url` to `https://telemetry.betterstack.com` |
 
   Auth is `none`, `bearer`, `basic` or `eks` (`cluster` and `aws_source`: an EKS token signed
@@ -145,6 +146,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `traces` | `sentry` | `project` + Sentry `environment` |
   | `workloads` | `kubernetes` | `namespace` + `labels` (1 or more exact `key: value` pairs, values not empty); or `nodes: true` alone, for a service that stands for the cluster's nodes |
   | `workloads` | `aws` | ECS `cluster` + `service`: names, not ARNs |
+  | `workloads` | `fly` | `app`: the Fly.io app name |
   | `images` | `aws` | `repositories`: 1 to 20 unique ECR repository names in the source's region, not ARNs or URIs |
   | `resources` | `aws` | any of `rds_clusters`, `rds_instances` (standalone instances), `elasticache` (replication group IDs), `certificates` (ACM certificate ARNs in the source's region), `lambdas` (function names), `eks_clusters`, `load_balancers` (ARNs of Application or Network Load Balancers in the source's region), `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster names), `secrets` (names), `security_groups` (`sg-…`), `vpcs` (`vpc-…`), `ecr_repositories`, `alarms` (CloudWatch alarm names), `autoscaling_groups`, `log_groups` (CloudWatch Logs log group names), `s3_buckets` (S3 bucket names in the source's region): at least one entry, each list unique and at most 20 long (certificates and alarms 50), exact identifiers (RDS and ElastiCache lowercase, as AWS stores them), no ARNs except certificates and load balancers |
   | `workflows` | `cloudflare` | `script`: the Worker script whose Workflows the service sees |
@@ -332,6 +334,7 @@ internal/connector
   alerting/        Prometheus-compatible alerts and rules API client (Prometheus, Mimir, Grafana, the Loki ruler)
   grafana/         Grafana dashboard client: dashboard, library panel and datasource name, never data
   vercel/          Vercel Observability events client: runtime logs
+  fly/             Fly.io Machines API client: the Machines of one app
   betterstack/     Better Stack Errors and Telemetry API client: errors, releases, events
   contember/       Contember Content API client (introspection and checked queries)
 internal/query     use cases: overview, errors, logs, metrics, traces, workloads, objects, images, resources, alerts, rules, workflows, data, dashboards, results; one backend per source type
@@ -350,7 +353,7 @@ Boundaries:
 - `authz` is the only way to get a scope: `ErrorScope` (`SentryErrorScope`,
   `BetterStackErrorScope`), `LogScope`, `MetricScope`,
   `TraceScope`, `WorkloadScope`, `ImageScope`, `ResourceScope`, `AlertScope` (a `SelectorScope` with the rulers it applies to), `WorkflowScope` (a `CloudflareScope`), `DataScope` and `DashboardScope` (a `grafana` source), which resolve to one typed variant per source type (`SelectorScope`,
-  `CloudflareScope`, `R2LogScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `ContemberScope`). Connector methods
+  `CloudflareScope`, `R2LogScope`, `LogGroupScope`, `CloudWatchMetricScope`, `TempoScope`, `VercelScope`, `KubernetesScope`, `ECSScope`, `FlyScope`, `ContemberScope`). Connector methods
   take a scope or a `policy` value, never a service name from the request. A usable scope
   cannot be built outside `authz` (fields are unexported; accessors return copies).
 - `policy` is the only code that turns agent text into upstream query text.
@@ -430,6 +433,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 | `aws` | Logs: `StartQuery`, `GetQueryResults`, `StopQuery`, `ListLogGroupsForQuery`, `GetLogGroupFields`. Load balancer access logs: S3 `ListObjectsV2`, `GetObject`. Metrics: `GetMetricData`, `ListMetrics`. ECS: `DescribeServices`, `ListTasks`, `DescribeTasks`, `DescribeTaskDefinition`. ECR: `DescribeImages`, `DescribeImageScanFindings`, `BatchGetImage` (manifests, never layers). RDS: `DescribeDBClusters`, `DescribeDBInstances`, `DescribeDBEngineVersions`, `DescribeDBMajorEngineVersions`, `DescribePendingMaintenanceActions`, `DescribeDBClusterSnapshots`, `DescribeDBSnapshots`, `DescribeEvents`. ElastiCache: `DescribeReplicationGroups`, `DescribeCacheClusters`, `DescribeCacheEngineVersions`, `DescribeUpdateActions`. ACM: `DescribeCertificate`. Lambda: `GetFunctionConfiguration`. EKS: `DescribeCluster`, `ListAddons`, `DescribeAddon`, `DescribeAddonVersions`, `DescribeClusterVersions`. STS: `GetCallerIdentity` | `policy` Insights query, access log query and CloudWatch metric, `LogGroupScope`, `ALBLogScope`, `CloudWatchMetricScope`, `ECSScope`, `ImageScope`, `ResourceScope` |
 | `tempo` | `GET /api/search`, `GET /api/v2/traces/{id}` | `policy` TraceQL, trace ID |
 | `vercel` | `POST /v1/observability/events` (event `vercel.log`) | `policy` Vercel query, `VercelScope` |
+| `fly` | `GET /v1/apps/{app}/machines` | `FlyScope` |
 | `contember` | `POST /content/{project}/{stage}`: introspection, and queries without variables | `ContemberScope`, `policy.ContemberGraphQL` |
 | `grafana` | `GET /api/dashboards/uid/{uid}`, `/api/library-elements/{uid}`, `/api/datasources/uid/{uid}` | `DashboardScope`, a UID checked against Grafana's charset |
 | `betterstack` | Errors API: `GET /api/v6/applications/{application}/errors`, `…/errors/{id}`, `GET /api/v2/releases`. Telemetry API: `POST /api/v3/query` with a fixed SQL | `BetterStackErrorScope`, the agent's search text as a parameter |
@@ -645,6 +649,45 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   `EXTERNAL` controllers were not tested; if their tasks carry another group, the post-check
   fails the request with `internal` rather than returning them.
 - The source link opens the service's tasks in the ECS console.
+
+### Fly.io specifics
+
+- A `workloads` binding on a `fly` source names one `app`. Sonda calls only
+  `GET /v1/apps/{app}/machines` on the Machines API, which returns the app's Machines without
+  destroyed ones, in one page; Sonda shapes at most 500, then `truncated`. An unknown app is
+  `not_found`.
+- The response names no app, so the request path is the scope. Every Machine ID must have the
+  Machine ID form, or the request fails with `upstream_error`. The token reads every app of the
+  organization, so redirects are not followed (a 3xx is `upstream_error`), the source `url`
+  may not have a query, and an error answer is reported by its status only: its body could
+  echo the request or a Machine's config.
+- The connector decodes only ID, name, state, region, the image reference (registry,
+  repository, tag, digest), timestamps, the process group from the config metadata, health
+  check name, status and output, and per event its type, status, source, time and exit code,
+  OOM kill and requested stop (from `request.MonitorEvent.exit_event`, else
+  `request.exit_event`, as Fly's own client reads them). The rest of the config (environment variables, files, mounts,
+  services), image labels and the requests of launch and update events, which carry the whole
+  config, are never decoded.
+- The response has the shape of Kubernetes workloads:
+  - a Machine is a pod with one container: its name, its state as the phase, the region as the
+    node, `ProcessGroup/<group>` as the owner. It is ready when `started` and every health
+    check passes; the failing checks are its reason and their output, redacted and then cut to
+    300 bytes, the container's message. The latest exit event is the container's last
+    termination: `OOMKilled`, `Completed` for a stop Fly asked for or exit code 0, `Error`
+    otherwise;
+  - the Machines that run one image digest are a rollout, newest first. Fly has no deployment
+    object; a rollout's time is the earliest last update of its Machines, an approximation of
+    when the image was deployed;
+  - a Machine event in the range is an event of `Machine/<id>`; an exit with a non-zero code or
+    an OOM kill that Fly did not ask for is a `Warning`.
+- A stopped or suspended Machine is not ready. When its last exit, if any, was one Fly asked
+  for or a clean one, it is at rest (autostop, a standby, likewise a `created` one) and the
+  overview does not list it as a problem; one left stopped by a crash stays a problem while
+  Fly still returns its exit event (it keeps only recent events per Machine).
+- Objects are not supported: a Machine's config holds its environment, which Sonda does not
+  read.
+- Logs are not read. The source link opens the app's Machines in the Fly.io dashboard.
+- Not yet verified against the live API: the field names follow Fly's Machines API reference.
 
 ### ECR images specifics
 
@@ -1919,6 +1962,11 @@ Rules:
   only `POST /v1/observability/events`, a read; whether Vercel offers a read-only token scope is
   open (section 14). The token `vercel login` stores expires after hours and does not fit a
   server.
+- **Fly.io token.** Create it with `fly tokens create readonly --org <org> --expiry <duration>`
+  and pass the whole string, with its `FlyV1 ` prefix, as the bearer token. The token reads
+  every app and resource of the organization; Fly offers no read-only token for one app. The
+  binding's app is the only scope, enforced by the request path Sonda builds. Sonda sends only
+  `GET /v1/apps/{app}/machines`.
 - **Better Stack token.** Use a read-only API token: a team token, or a global one with
   `team_id`. Sonda calls only `errors.betterstack.com` (GET) and `telemetry.betterstack.com`
   (`POST /api/v3/query` with its fixed read query), or the `url` and `telemetry_url` configured

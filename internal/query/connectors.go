@@ -14,6 +14,7 @@ import (
 	"github.com/contember/sonda/internal/connector/betterstack"
 	"github.com/contember/sonda/internal/connector/cloudflare"
 	"github.com/contember/sonda/internal/connector/contember"
+	"github.com/contember/sonda/internal/connector/fly"
 	"github.com/contember/sonda/internal/connector/grafana"
 	"github.com/contember/sonda/internal/connector/kubernetes"
 	"github.com/contember/sonda/internal/connector/loki"
@@ -36,6 +37,7 @@ type Connectors struct {
 	Tempo      map[string]*tempo.Client
 	Kubernetes map[string]*kubernetes.Client
 	Vercel     map[string]*vercel.Client
+	Fly        map[string]*fly.Client
 	// Alerting holds a ruler client for every Prometheus, Grafana and Loki source.
 	Alerting    map[string]*alerting.Client
 	Contember   map[string]*contember.Client
@@ -58,6 +60,7 @@ func NewConnectors(cfg *config.Config, identity *issuer.Issuer) (Connectors, err
 		Tempo:       map[string]*tempo.Client{},
 		Kubernetes:  map[string]*kubernetes.Client{},
 		Vercel:      map[string]*vercel.Client{},
+		Fly:         map[string]*fly.Client{},
 		Alerting:    map[string]*alerting.Client{},
 		Contember:   map[string]*contember.Client{},
 		Grafana:     map[string]*grafana.Client{},
@@ -123,6 +126,8 @@ func (c Connectors) add(name string, src *config.Source, client *http.Client) er
 		c.Grafana[name] = grafana.New(src, client)
 	case config.SourceVercel:
 		c.Vercel[name] = vercel.New(src, client)
+	case config.SourceFly:
+		c.Fly[name] = fly.New(src, client)
 	case config.SourceContember:
 		c.Contember[name] = contember.New(src, client)
 	case config.SourceBetterStack:
