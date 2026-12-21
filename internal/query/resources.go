@@ -613,7 +613,11 @@ func cachePendingModified(p *ectypes.ReplicationGroupPendingModifiedValues) map[
 	if len(p.LogDeliveryConfigurations) > 0 {
 		logs := make([]string, 0, len(p.LogDeliveryConfigurations))
 		for _, c := range p.LogDeliveryConfigurations {
-			logs = append(logs, string(c.LogType)+" -> "+logDestination(c)+" ("+string(c.LogFormat)+")")
+			entry := string(c.LogType) + " -> " + logDestination(c)
+			if c.LogFormat != "" {
+				entry += " (" + string(c.LogFormat) + ")"
+			}
+			logs = append(logs, entry)
 		}
 		m["logDelivery"] = strings.Join(logs, ", ")
 	}

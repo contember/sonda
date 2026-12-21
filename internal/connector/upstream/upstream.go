@@ -162,6 +162,9 @@ func InvalidJSON(source string, err error) error {
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &typeErr) {
 		kind, _, _ := strings.Cut(typeErr.Value, " ")
+		if typeErr.Field == "" {
+			return apierr.Upstream("source %s returned invalid JSON: %s, expected %v", source, kind, typeErr.Type)
+		}
 		return apierr.Upstream("source %s returned invalid JSON: %s in field %s, expected %v", source, kind, typeErr.Field, typeErr.Type)
 	}
 	return apierr.Upstream("source %s returned JSON with a value that does not decode", source)
