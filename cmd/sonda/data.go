@@ -218,8 +218,6 @@ func renderDataQuery(w io.Writer, resp api.Response[api.DataQueryResult]) {
 	_, _ = out.WriteTo(w)
 }
 
-// renderDataSQL prints a header, then one tab-separated line per row: JSON cells, strings
-// unquoted.
 // renderDataSQL prints the rows tab-separated in the text format of Postgres's COPY: NULL as \N,
 // and a backslash, tab, line break or other control character in a value escaped, so every
 // row is one line and a value cannot write to the terminal.

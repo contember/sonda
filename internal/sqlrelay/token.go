@@ -173,6 +173,8 @@ type keySet struct {
 func (s *keySet) get(ctx context.Context, id string, now time.Time) (*rsa.PublicKey, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Wall-clock time: the monotonic clock may stand still while Lambda freezes the instance.
+	now = now.Round(0)
 	if now.Sub(s.fetched) >= jwksTTL {
 		s.keys = nil
 	}

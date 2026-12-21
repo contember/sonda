@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -247,6 +248,10 @@ func TestDatabaseError(t *testing.T) {
 	if resp := databaseError(&pgconn.PgError{Code: "28P01", Message: "auth secret-pw"}, "secret-pw"); strings.Contains(resp.Error.Message, "secret-pw") {
 		t.Errorf("message quotes the password: %s", resp.Error.Message)
 	}
+	long := databaseError(&pgconn.PgError{Code: "22P02", Message: `invalid input syntax for type integer: "` + strings.Repeat("é", 200000) + `"`}, "")
+	if len(long.Error.Message) > maxErrorMessage+64 || !utf8.ValidString(long.Error.Message) || !strings.HasSuffix(long.Error.Message, "… (SQLSTATE 22P02)") {
+		t.Errorf("long message: %d bytes, %q", len(long.Error.Message), long.Error.Message[len(long.Error.Message)-40:])
+	}
 }
 
 func TestParseConfig(t *testing.T) {
@@ -288,6 +293,7 @@ type pgFixture struct {
 	monitor  string
 	loose    string
 	hashes   string
+	shadow   string
 	relay    *Relay
 	iss      *issuer.Issuer
 	logLines *bytes.Buffer
@@ -308,8 +314,8 @@ func setupPostgres(t *testing.T) *pgFixture {
 	s := hex.EncodeToString(suffix)
 	f := &pgFixture{admin: base, db: "sqlrelay_" + s, host: u.Hostname(), roles: map[string]string{}}
 	f.port, _ = strconv.Atoi(u.Port())
-	f.reader, f.writer, f.monitor, f.loose, f.hashes = "reader_"+s, "writer_"+s, "monitor_"+s, "loose_"+s, "hashes_"+s
-	for _, role := range []string{f.reader, f.writer, f.monitor, f.loose, f.hashes} {
+	f.reader, f.writer, f.monitor, f.loose, f.hashes, f.shadow = "reader_"+s, "writer_"+s, "monitor_"+s, "loose_"+s, "hashes_"+s, "shadow_"+s
+	for _, role := range []string{f.reader, f.writer, f.monitor, f.loose, f.hashes, f.shadow} {
 		f.roles[role] = "pw-" + role + "-x"
 	}
 	exec(t, base, "CREATE DATABASE "+f.db)
@@ -319,6 +325,7 @@ func setupPostgres(t *testing.T) *pgFixture {
 	t.Cleanup(func() {
 		exec(t, base, "DROP DATABASE IF EXISTS "+f.db+" WITH (FORCE)")
 		exec(t, base, "REVOKE ALL ON pg_catalog.pg_authid FROM "+f.hashes)
+		exec(t, base, "REVOKE ALL ON pg_catalog.pg_shadow FROM "+f.shadow)
 		for role := range f.roles {
 			exec(t, base, "DROP ROLE IF EXISTS "+role)
 		}
@@ -343,6 +350,7 @@ func setupPostgres(t *testing.T) *pgFixture {
 	}
 	setup = append(setup, "GRANT INSERT, DELETE ON app.t TO "+f.writer, "GRANT pg_read_all_stats TO "+f.monitor,
 		"GRANT SELECT (rolname, rolpassword) ON pg_catalog.pg_authid TO "+f.hashes,
+		"GRANT SELECT ON pg_catalog.pg_shadow TO "+f.shadow,
 		// The relay sets it on for the transaction, as the guard reads string literals.
 		"ALTER ROLE "+f.reader+" SET standard_conforming_strings = off")
 	for _, stmt := range setup {
@@ -461,6 +469,7 @@ func TestRelayAgainstPostgres(t *testing.T) {
 			f.monitor: "member of pg_read_all_stats",
 			f.loose:   "no role setting default_transaction_read_only=on",
 			f.hashes:  "SELECT on pg_catalog.pg_authid",
+			f.shadow:  "SELECT on pg_catalog.pg_shadow",
 		} {
 			resp := f.as(t, role, "SELECT 1", 5)
 			if resp.Error == nil || resp.Error.Code != ErrForbidden || !strings.Contains(resp.Error.Message, want) {

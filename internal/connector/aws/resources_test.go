@@ -77,6 +77,7 @@ type fakeResources struct {
 	function       *lambda.GetFunctionConfigurationOutput
 	invokeOut      *lambda.InvokeOutput
 	invokeErr      error
+	invokeOptions  lambda.Options
 	invoked        *lambda.InvokeInput
 	cluster        *ekstypes.Cluster
 	addons         map[string]*ekstypes.Addon
@@ -211,8 +212,12 @@ func (f *fakeResources) DescribeCertificate(context.Context, *acm.DescribeCertif
 	return &acm.DescribeCertificateOutput{Certificate: f.certificate}, nil
 }
 
-func (f *fakeResources) Invoke(_ context.Context, in *lambda.InvokeInput, _ ...func(*lambda.Options)) (*lambda.InvokeOutput, error) {
+func (f *fakeResources) Invoke(_ context.Context, in *lambda.InvokeInput, opts ...func(*lambda.Options)) (*lambda.InvokeOutput, error) {
 	f.invoked = in
+	f.invokeOptions = lambda.Options{RetryMaxAttempts: 3}
+	for _, opt := range opts {
+		opt(&f.invokeOptions)
+	}
 	return f.invokeOut, f.invokeErr
 }
 

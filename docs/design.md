@@ -1507,7 +1507,7 @@ design and its alternatives are in `docs/plans/sql-data.md`. Four layers:
 
 1. **The database role**, one per database: `SELECT` grants only, `default_transaction_read_only
    = on` as its setting, no ownership, no `CREATE`, no `EXECUTE` on `SECURITY DEFINER`
-   functions outside `pg_catalog`, no `SELECT` on `pg_authid` or its columns, and no role membership at all:
+   functions outside `pg_catalog`, no `SELECT` on `pg_authid`, `pg_shadow` or their columns, and no role membership at all:
    `pg_read_all_stats` and `pg_monitor` would show every session's SQL with its values. Grants,
    views and row-level security narrow it further.
 2. **The role check.** In every query's transaction the relay lists what lets the role write

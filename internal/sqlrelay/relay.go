@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -42,6 +43,8 @@ const (
 	// messageHeadroom is what one protocol message may carry beyond the response's byte cap:
 	// a row description of a wide result or a long error.
 	messageHeadroom = 1 << 20
+	// maxErrorMessage caps a database error, which can quote a whole value.
+	maxErrorMessage = 1024
 )
 
 // Config is the relay's configuration, the JSON of SONDA_SQL_RELAY_CONFIG.
@@ -361,11 +364,22 @@ func databaseError(err error, password string) Response {
 		case strings.HasPrefix(pgErr.Code, "42"), strings.HasPrefix(pgErr.Code, "22"), pgErr.Code == "25006", pgErr.Code == "0A000", pgErr.Code == "34000":
 			code = ErrInvalidQuery
 		}
-		resp := fail(code, scrub(fmt.Sprintf("%s (SQLSTATE %s)", pgErr.Message, pgErr.Code), password))
+		resp := fail(code, fmt.Sprintf("%s (SQLSTATE %s)", truncate(scrub(pgErr.Message, password), maxErrorMessage), pgErr.Code))
 		resp.Error.SQLState = pgErr.Code
 		return resp
 	}
 	return fail(ErrDatabase, scrub(err.Error(), password))
+}
+
+func truncate(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
 }
 
 func scrub(text, password string) string {

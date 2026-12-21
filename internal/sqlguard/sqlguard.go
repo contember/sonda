@@ -46,7 +46,7 @@ var (
 	// Functions with an effect outside the transaction, one a read-only transaction need not
 	// stop, or that run SQL from a string. They are refused as any name, not only before "(":
 	// Postgres also calls a one-argument function as (arg).name.
-	deniedFunction = regexp.MustCompile(`^(set_config|nextval|setval|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|pg_advisory\w*|pg_try_advisory\w*|dblink\w*|lo_\w+|query_to_\w+|ts_stat|ts_rewrite)$`)
+	deniedFunction = regexp.MustCompile(`^(set_config|nextval|setval|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|pg_advisory\w*|pg_try_advisory\w*|dblink\w*|lo_(?:creat|create|unlink|import|export|open|close|read|write|lseek|lseek64|tell|tell64|truncate|truncate64|put|get|from_bytea)|loread|lowrite|query_to_\w+|ts_stat|ts_rewrite)$`)
 	// names finds plain and quoted identifiers in text with literals and comments blanked.
 	names = regexp.MustCompile(`"(?:[^"]|"")*"|[A-Za-z_\x{80}-\x{10FFFF}][\w$\x{80}-\x{10FFFF}]*`)
 	// U&"…" names can spell any function in escapes.

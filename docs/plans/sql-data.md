@@ -88,7 +88,7 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
 1. **Database role**, one per database. A login role with `SELECT` grants only,
    `default_transaction_read_only = on` as a role setting, no ownership, no `CREATE`, no
    `EXECUTE` on `SECURITY DEFINER` functions outside `pg_catalog`, no `SELECT` on
-   `pg_authid` or any of its columns, and **no role membership at all**. The monitoring roles are not allowed
+   `pg_authid` or `pg_shadow` or any of their columns, and **no role membership at all**. The monitoring roles are not allowed
    either: `pg_read_all_stats` and `pg_monitor` show the full SQL text of every session in
    `pg_stat_activity` and `pg_stat_statements`, other databases' and users' included, with
    their literal values. Narrowing inside the database (tables, columns, rows) is done here
@@ -108,7 +108,7 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
    `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO` and row locks (`FOR UPDATE/SHARE`)
    refused; functions with effects outside the transaction or that run SQL from a string
    refused (`set_config`, `nextval`, `setval`, `pg_advisory*`, `pg_notify`,
-   `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `dblink*`, `lo_*`,
+   `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `dblink*`, the large-object functions,
    `query_to_*`, …), also as quoted and `U&"…"` names. It refuses some harmless queries
    (a column named `update` must be quoted). Anything it cannot lex is `invalid_query`.
 
@@ -192,7 +192,7 @@ from the invoke itself or from a field the caller fills in.
   token useless here, and ties it to one function in one account.
 - **One run per token.** A warm instance remembers the `jti` of every token it ran until it
   expires and refuses it again. Another instance of the function does not see that list, so
-  a token captured in flight can still run the same query once more on a cold instance
+  a token captured in flight can still run the same query once more on any other instance
   within its minute; a shared store would close that and is not worth a table per account
   at reserved concurrency 1 or 2.
 - **What this gives.** Only a request Sonda authorized and audited runs, and the identity

@@ -28,6 +28,7 @@ func TestCheckAllows(t *testing.T) {
 		{"EXPLAIN (ANALYZE true, TIMING off, SETTINGS, WAL, SUMMARY, MEMORY, SERIALIZE text, COSTS 1) SELECT 1", KindExplain},
 		{"EXPLAIN /* plan */ (ANALYZE) SELECT 1", KindExplain},
 		{"EXPLAIN (FORMAT 'json') SELECT 1", KindExplain},
+		{`SELECT lo_orderkey, "lo_price", lo_quantity FROM lineorder`, KindSelect},
 	}
 	for _, c := range cases {
 		q, err := Check(c.sql)
@@ -84,6 +85,8 @@ func TestCheckRefuses(t *testing.T) {
 		{`SELECT ('x')."dblink_connect"`, "refused function: dblink_connect"},
 		{"SELECT ('select 1').ts_stat", "refused function: ts_stat"},
 		{"SELECT pg_catalog.set_config('a', 'b', false)", "refused function: set_config"},
+		{"SELECT (1::oid).lo_unlink", "refused function: lo_unlink"},
+		{"SELECT lowrite(0, 'x')", "refused function: lowrite"},
 		{"SELECT 1 -- c\r, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
 		{"SELECT 1 -- c\n, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
 		{"SELECT 1 -- c\r\n, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},

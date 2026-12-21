@@ -68,6 +68,9 @@ func TestInvokeSQLRelay(t *testing.T) {
 	if sdkaws.ToString(fake.invoked.FunctionName) != arn || fake.invoked.InvocationType != lambdatypes.InvocationTypeRequestResponse {
 		t.Errorf("invoked %+v", fake.invoked)
 	}
+	if fake.invokeOptions.RetryMaxAttempts != 1 {
+		t.Errorf("Invoke retries %d times; a retry could run the query twice", fake.invokeOptions.RetryMaxAttempts)
+	}
 
 	fake = &fakeResources{invokeErr: &lambdatypes.TooManyRequestsException{Message: sdkaws.String("Rate Exceeded.")}}
 	_, err = resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, arn, nil)

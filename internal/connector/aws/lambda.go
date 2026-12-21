@@ -51,6 +51,9 @@ func (c *Client) InvokeSQLRelay(ctx context.Context, scope authz.SQLScope, funct
 		FunctionName:   sdkaws.String(functionARN),
 		InvocationType: lambdatypes.InvocationTypeRequestResponse,
 		Payload:        payload,
+	}, func(o *lambda.Options) {
+		// A retry after a lost response could run the query again on another instance.
+		o.RetryMaxAttempts = 1
 	})
 	var throttled *lambdatypes.TooManyRequestsException
 	if errors.As(err, &throttled) {

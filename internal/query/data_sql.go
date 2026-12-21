@@ -66,6 +66,10 @@ type sqlRun struct {
 
 func (s *Service) querySQL(ctx context.Context, identity *authz.Identity, scope authz.SQLScope, req api.DataSQLRequest, run *sqlRun) (api.DataSQLResult, error) {
 	var none api.DataSQLResult
+	if len(req.SQL) > identity.Limits.DataMaxQueryBytes {
+		run.text = "(over data_max_query_bytes)"
+		return none, apierr.New(api.CodeLimitExceeded, "the query is over data_max_query_bytes (%d bytes)", identity.Limits.DataMaxQueryBytes)
+	}
 	maxRows := min(identity.Limits.DataMaxRows, sqlrelay.MaxRows)
 	limit := req.Limit
 	if limit == 0 {
@@ -74,10 +78,6 @@ func (s *Service) querySQL(ctx context.Context, identity *authz.Identity, scope 
 	run.limit = limit
 	if limit < 1 || limit > maxRows {
 		return none, apierr.New(api.CodeLimitExceeded, "limit is 1 to %d", maxRows)
-	}
-	if len(req.SQL) > identity.Limits.DataMaxQueryBytes {
-		run.text = "(over data_max_query_bytes)"
-		return none, apierr.New(api.CodeLimitExceeded, "the query is over data_max_query_bytes (%d bytes)", identity.Limits.DataMaxQueryBytes)
 	}
 	query, err := sqlguard.Check(req.SQL)
 	var refusal *sqlguard.Refusal
