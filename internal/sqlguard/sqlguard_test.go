@@ -78,6 +78,15 @@ func TestCheckRefuses(t *testing.T) {
 		{"SELECT * FROM ts_stat('select to_tsvector(pg_try_advisory_lock(42)::text)')", "refused function: ts_stat"},
 		{`SELECT U&"set\005fconfig"('work_mem', '1MB', false)`, "refused U&"},
 		{"SELECT * FROM t WHERE id = $1", "parameters"},
+		// A one-argument function called as an attribute, and a line comment ended by CR.
+		{"SELECT (42::bigint).pg_advisory_lock", "refused function: pg_advisory_lock"},
+		{"SELECT (pg_backend_pid()).pg_cancel_backend", "refused function: pg_cancel_backend"},
+		{`SELECT ('x')."dblink_connect"`, "refused function: dblink_connect"},
+		{"SELECT ('select 1').ts_stat", "refused function: ts_stat"},
+		{"SELECT pg_catalog.set_config('a', 'b', false)", "refused function: set_config"},
+		{"SELECT 1 -- c\r, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
+		{"SELECT 1 -- c\r; SELECT 2", "one statement only"},
+		{"EXPLAIN ANALYZE SELECT 1 --\r, (1::bigint).pg_advisory_lock", "refused function: pg_advisory_lock"},
 		// EXPLAIN of anything but a SELECT or WITH, whatever the explained statement does.
 		{"EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1", "EXPLAIN only of a SELECT or WITH"},
 		{"EXPLAIN ANALYZE CREATE MATERIALIZED VIEW v AS SELECT 1", "EXPLAIN only of a SELECT or WITH"},

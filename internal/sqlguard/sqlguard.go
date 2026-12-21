@@ -44,8 +44,11 @@ var (
 	words   = regexp.MustCompile(`[a-z_][a-z0-9_$]*`)
 	rowLock = regexp.MustCompile(`(?i)\bfor\s+(?:key\s+)?share\b`)
 	// Functions with an effect outside the transaction, one a read-only transaction need not
-	// stop, or that run SQL from a string; also as quoted names.
-	deniedFunctions = regexp.MustCompile(`(?i)(?:\b|")(set_config|nextval|setval|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|pg_advisory\w*|pg_try_advisory\w*|dblink\w*|lo_\w+|query_to_\w+|ts_stat|ts_rewrite)"?\s*\(`)
+	// stop, or that run SQL from a string. They are refused as any name, not only before "(":
+	// Postgres also calls a one-argument function as (arg).name.
+	deniedFunction = regexp.MustCompile(`^(set_config|nextval|setval|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_notify|pg_advisory\w*|pg_try_advisory\w*|dblink\w*|lo_\w+|query_to_\w+|ts_stat|ts_rewrite)$`)
+	// names finds plain and quoted identifiers in text with literals and comments blanked.
+	names = regexp.MustCompile(`"(?:[^"]|"")*"|[A-Za-z_\x{80}-\x{10FFFF}][\w$\x{80}-\x{10FFFF}]*`)
 	// U&"…" names can spell any function in escapes.
 	unicodeName = regexp.MustCompile(`(?i)\bu&"`)
 	// A parameter needs a value the relay never binds.
@@ -109,8 +112,13 @@ func Check(sql string) (Query, error) {
 	if unicodeName.MatchString(named) {
 		return Query{}, refuse(`refused U&"…" identifier`)
 	}
-	if m := deniedFunctions.FindStringSubmatch(named); m != nil {
-		return Query{}, refuse("refused function: %s", m[1])
+	for _, name := range names.FindAllString(named, -1) {
+		if strings.HasPrefix(name, `"`) {
+			name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
+		}
+		if lower := strings.ToLower(name); deniedFunction.MatchString(lower) {
+			return Query{}, refuse("refused function: %s", lower)
+		}
 	}
 	return Query{Kind: kind, Text: text}, nil
 }
@@ -195,9 +203,10 @@ func blank(sql string, keepIdentifiers bool) (string, error) {
 		var end int
 		switch {
 		case hasPrefix(i, "--"):
+			// Postgres ends a line comment at a carriage return too.
 			end = len(src)
 			for j := i; j < len(src); j++ {
-				if src[j] == '\n' {
+				if src[j] == '\n' || src[j] == '\r' {
 					end = j
 					break
 				}
