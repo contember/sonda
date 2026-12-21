@@ -1378,8 +1378,12 @@ type Cache struct {
 	TransitEncryptionMode   string            `json:"transitEncryptionMode,omitempty"`
 	AtRestEncryption        bool              `json:"atRestEncryption"`
 	AuthToken               bool              `json:"authToken"`
+	AuthTokenLastModified   *time.Time        `json:"authTokenLastModified,omitempty"`
 	AutoMinorVersionUpgrade bool              `json:"autoMinorVersionUpgrade"`
 	PendingUpdates          []MaintenanceItem `json:"pendingUpdates"`
+	// PendingModified names the configuration changes in progress, such as authTokenStatus
+	// ROTATING; never the token.
+	PendingModified map[string]string `json:"pendingModified,omitempty"`
 }
 
 // Certificate is an ACM certificate. Sonda reads only its description, never the certificate

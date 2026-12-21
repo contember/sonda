@@ -588,6 +588,53 @@ func instancePendingModified(p *rdstypes.PendingModifiedValues) map[string]strin
 	return m
 }
 
+// cachePendingModified names the configuration changes of a replication group in progress.
+// The API reports the auth token's status only, never the token.
+func cachePendingModified(p *ectypes.ReplicationGroupPendingModifiedValues) map[string]string {
+	if p == nil {
+		return nil
+	}
+	m := map[string]string{}
+	setEnum(m, "authTokenStatus", p.AuthTokenStatus)
+	setEnum(m, "automaticFailover", p.AutomaticFailoverStatus)
+	setEnum(m, "clusterMode", p.ClusterMode)
+	setString(m, "primaryClusterId", p.PrimaryClusterId)
+	if p.TransitEncryptionEnabled != nil {
+		m["transitEncryption"] = strconv.FormatBool(*p.TransitEncryptionEnabled)
+	}
+	setEnum(m, "transitEncryptionMode", p.TransitEncryptionMode)
+	if p.Resharding != nil && p.Resharding.SlotMigration != nil && p.Resharding.SlotMigration.ProgressPercentage != nil {
+		m["reshardingProgressPercent"] = strconv.FormatFloat(*p.Resharding.SlotMigration.ProgressPercentage, 'f', -1, 64)
+	}
+	if p.UserGroups != nil {
+		setList(m, "userGroupsToAdd", p.UserGroups.UserGroupIdsToAdd)
+		setList(m, "userGroupsToRemove", p.UserGroups.UserGroupIdsToRemove)
+	}
+	if len(p.LogDeliveryConfigurations) > 0 {
+		logs := make([]string, 0, len(p.LogDeliveryConfigurations))
+		for _, c := range p.LogDeliveryConfigurations {
+			logs = append(logs, string(c.LogType)+":"+string(c.DestinationType))
+		}
+		m["logDelivery"] = strings.Join(logs, ",")
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func setEnum[T ~string](m map[string]string, key string, value T) {
+	if value != "" {
+		m[key] = string(value)
+	}
+}
+
+func setList(m map[string]string, key string, values []string) {
+	if len(values) > 0 {
+		m[key] = strings.Join(values, ",")
+	}
+}
+
 func setString(m map[string]string, key string, value *string) {
 	if v := sdkaws.ToString(value); v != "" {
 		m[key] = v
@@ -660,8 +707,10 @@ func (b *resourceRead) cache(ctx context.Context, id string) (api.Cache, error) 
 		TransitEncryptionMode:   string(group.TransitEncryptionMode),
 		AtRestEncryption:        sdkaws.ToBool(group.AtRestEncryptionEnabled),
 		AuthToken:               sdkaws.ToBool(group.AuthTokenEnabled),
+		AuthTokenLastModified:   group.AuthTokenLastModifiedDate,
 		AutoMinorVersionUpgrade: sdkaws.ToBool(group.AutoMinorVersionUpgrade),
 		PendingUpdates:          []api.MaintenanceItem{},
+		PendingModified:         cachePendingModified(group.PendingModifiedValues),
 	}
 	if len(group.MemberClusters) > 0 {
 		member, err := b.reader.CacheCluster(ctx, b.scope, id, group.MemberClusters[0])
