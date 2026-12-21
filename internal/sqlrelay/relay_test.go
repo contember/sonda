@@ -14,10 +14,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/contember/sonda/internal/issuer"
 	"github.com/contember/sonda/internal/sqlguard"
@@ -28,7 +30,7 @@ import (
 //
 //	SONDA_TEST_POSTGRES_URL=postgres://sonda:sonda@localhost:15432/sonda go test ./internal/sqlrelay
 
-const function = "relay-test"
+const function = "arn:aws:lambda:eu-central-1:123456789012:function:relay-test"
 
 type memKeys struct{ keys []issuer.Key }
 
@@ -52,12 +54,14 @@ func newIssuer(t *testing.T) (*issuer.Issuer, *Verifier) {
 	if err := iss.Mount(mux); err != nil {
 		t.Fatal(err)
 	}
-	return iss, NewVerifier(srv.URL, function, srv.Client())
+	return iss, NewVerifier(srv.URL, srv.Client())
 }
 
 func signed(t *testing.T, iss *issuer.Issuer, req Request, edit func(*Claims)) Request {
 	t.Helper()
-	claims := NewClaims(iss.URL(), function, "req-1", "agent-a", "db-svc", "production", req, time.Now())
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	claims := NewClaims(iss.URL(), function, hex.EncodeToString(id), "agent-a", "db-svc", "production", req, time.Now())
 	if edit != nil {
 		edit(&claims)
 	}
@@ -73,11 +77,11 @@ func TestVerify(t *testing.T) {
 	iss, verifier := newIssuer(t)
 	other, _ := newIssuer(t)
 	req := Request{Database: "app", SQL: "SELECT 1", Limit: 10, MaxBytes: 1000}
-	claims, err := verifier.Verify(context.Background(), signed(t, iss, req, nil))
+	claims, err := verifier.Verify(context.Background(), function, signed(t, iss, req, nil))
 	if err != nil {
 		t.Fatalf("valid token: %v", err)
 	}
-	if claims.Identity != "agent-a" || claims.ID != "req-1" {
+	if claims.Identity != "agent-a" || claims.ID == "" {
 		t.Errorf("claims = %+v", claims)
 	}
 	// Signed for the same request: only the token is changed afterwards.
@@ -89,10 +93,16 @@ func TestVerify(t *testing.T) {
 		req  Request
 		want string
 	}{
-		"no token":           {req, "no request token"},
-		"another issuer":     {signed(t, other, req, nil), "not in the issuer's key set"},
-		"an STS token":       {Request{Database: "app", SQL: "SELECT 1", Limit: 10, MaxBytes: 1000, Token: stsToken}, "audience"},
-		"another function":   {signed(t, iss, req, func(c *Claims) { c.Audience = AudiencePrefix + "other" }), "audience"},
+		"no token":       {req, "no request token"},
+		"another issuer": {signed(t, other, req, nil), "not in the issuer's key set"},
+		"an STS token":   {Request{Database: "app", SQL: "SELECT 1", Limit: 10, MaxBytes: 1000, Token: stsToken}, "audience"},
+		"another function": {signed(t, iss, req, func(c *Claims) {
+			c.Audience = AudiencePrefix + "arn:aws:lambda:eu-central-1:123456789012:function:other"
+		}), "audience"},
+		"another account": {signed(t, iss, req, func(c *Claims) {
+			c.Audience = AudiencePrefix + "arn:aws:lambda:eu-central-1:999999999999:function:relay-test"
+		}), "audience"},
+		"function name only": {signed(t, iss, req, func(c *Claims) { c.Audience = AudiencePrefix + "relay-test" }), "audience"},
 		"expired":            {signed(t, iss, req, func(c *Claims) { c.IssuedAt -= 120; c.NotBefore -= 120; c.Expiry -= 120 }), "expired"},
 		"long lifetime":      {signed(t, iss, req, func(c *Claims) { c.Expiry += 3600 }), "lifetime"},
 		"no identity":        {signed(t, iss, req, func(c *Claims) { c.Identity = "" }), "no ID or identity"},
@@ -100,7 +110,7 @@ func TestVerify(t *testing.T) {
 		"another issuer url": {signed(t, iss, req, func(c *Claims) { c.Issuer = "https://evil.example" }), "issuer"},
 	}
 	for name, c := range cases {
-		if _, err := verifier.Verify(context.Background(), c.req); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := verifier.Verify(context.Background(), function, c.req); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, c.want)
 		}
 	}
@@ -114,7 +124,7 @@ func TestVerify(t *testing.T) {
 	} {
 		r := tampered
 		edit(&r)
-		if _, err := verifier.Verify(context.Background(), r); err == nil || !strings.Contains(err.Error(), "another request") {
+		if _, err := verifier.Verify(context.Background(), function, r); err == nil || !strings.Contains(err.Error(), "another request") {
 			t.Errorf("changed %s: err = %v", name, err)
 		}
 	}
@@ -122,8 +132,120 @@ func TestVerify(t *testing.T) {
 	parts := strings.Split(tampered.Token, ".")
 	forged := tampered
 	forged.Token = parts[0] + "." + parts[1] + "." + strings.Repeat("A", len(parts[2]))
-	if _, err := verifier.Verify(context.Background(), forged); err == nil || !strings.Contains(err.Error(), "signature") {
+	if _, err := verifier.Verify(context.Background(), function, forged); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Errorf("forged signature: err = %v", err)
+	}
+}
+
+func TestFunctionARN(t *testing.T) {
+	for in, want := range map[string]string{
+		"arn:aws:lambda:eu-central-1:123456789012:function:relay":         "arn:aws:lambda:eu-central-1:123456789012:function:relay",
+		"arn:aws:lambda:eu-central-1:123456789012:function:relay:live":    "arn:aws:lambda:eu-central-1:123456789012:function:relay",
+		"arn:aws:lambda:eu-central-1:123456789012:function:relay:$LATEST": "arn:aws:lambda:eu-central-1:123456789012:function:relay",
+	} {
+		if got, err := FunctionARN(in); err != nil || got != want {
+			t.Errorf("FunctionARN(%q) = %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "relay", "arn:aws:lambda:eu-central-1:123456789012:layer:x", "arn:aws:s3:::bucket"} {
+		if _, err := FunctionARN(in); err == nil {
+			t.Errorf("FunctionARN(%q) accepted", in)
+		}
+	}
+}
+
+// The issuer's keys are trusted for jwksTTL: a key removed from the JWKS, or a JWKS that cannot
+// be fetched, stops verifying once it passes.
+func TestKeySetExpires(t *testing.T) {
+	var down atomic.Bool
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	iss, err := issuer.Open(context.Background(), srv.URL, &memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := iss.Mount(mux); err != nil {
+		t.Fatal(err)
+	}
+	verifier := NewVerifier(srv.URL, srv.Client())
+	start := time.Now()
+	clock := start
+	verifier.now = func() time.Time { return clock }
+	req := Request{Database: "app", SQL: "SELECT 1", Limit: 1, MaxBytes: 100}
+	verify := func() error {
+		token := signed(t, iss, req, func(c *Claims) {
+			c.IssuedAt, c.NotBefore, c.Expiry = clock.Unix(), clock.Unix(), clock.Add(TokenLifetime).Unix()
+		})
+		_, err := verifier.Verify(context.Background(), function, token)
+		return err
+	}
+	if err := verify(); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	down.Store(true)
+	clock = start.Add(jwksTTL - time.Minute)
+	if err := verify(); err != nil {
+		t.Errorf("cached key within the TTL: %v", err)
+	}
+	clock = start.Add(jwksTTL + time.Second)
+	if err := verify(); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Errorf("past the TTL with the JWKS down: err = %v", err)
+	}
+	down.Store(false)
+	clock = clock.Add(jwksRetry / 2)
+	if err := verify(); err == nil {
+		t.Error("a fetch within jwksRetry of a failed one was not throttled")
+	}
+	clock = clock.Add(jwksRetry)
+	if err := verify(); err != nil {
+		t.Errorf("after the retry interval: %v", err)
+	}
+}
+
+func TestTokenRunsOnce(t *testing.T) {
+	iss, verifier := newIssuer(t)
+	var logs bytes.Buffer
+	relay := New(Config{Issuer: iss.URL(), Databases: []Database{{Name: "app"}}}, verifier, fixedPasswords{}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	// Another database: refused after the token is verified, before anything connects.
+	req := signed(t, iss, Request{Database: "other", SQL: "SELECT 1", Limit: 1, MaxBytes: 100}, nil)
+	if resp, _ := relay.Handle(context.Background(), function, req); resp.Error == nil || resp.Error.Code != ErrForbidden {
+		t.Fatalf("first: %+v", resp.Error)
+	}
+	if resp, _ := relay.Handle(context.Background(), function, req); resp.Error == nil || resp.Error.Code != ErrUnauthorized || !strings.Contains(resp.Error.Message, "already used") {
+		t.Errorf("replay: %+v", resp.Error)
+	}
+	if resp, _ := relay.Handle(context.Background(), "arn:aws:lambda:eu-central-1:123456789012:function:other", signed(t, iss, req, nil)); resp.Error == nil || resp.Error.Code != ErrUnauthorized {
+		t.Errorf("another function: %+v", resp.Error)
+	}
+	// Expired IDs are forgotten.
+	var used usedTokens
+	now := time.Now()
+	used.claim("a", now.Unix(), now)
+	if used.claim("a", now.Unix(), now) {
+		t.Error("a used ID ran again")
+	}
+	used.claim("b", now.Add(time.Hour).Unix(), now.Add(time.Minute))
+	if _, ok := used.ids["a"]; ok {
+		t.Error("an expired ID is still kept")
+	}
+}
+
+func TestDatabaseError(t *testing.T) {
+	for code, want := range map[string]ErrorCode{"57014": ErrTimeout, "55P03": ErrTimeout, "22P02": ErrInvalidQuery, "42501": ErrInvalidQuery, "53300": ErrDatabase} {
+		resp := databaseError(&pgconn.PgError{Code: code, Message: "m"}, "secret-pw")
+		if resp.Error.Code != want || resp.Error.SQLState != code {
+			t.Errorf("%s: %+v, want %s", code, resp.Error, want)
+		}
+	}
+	if resp := databaseError(&pgconn.PgError{Code: "28P01", Message: "auth secret-pw"}, "secret-pw"); strings.Contains(resp.Error.Message, "secret-pw") {
+		t.Errorf("message quotes the password: %s", resp.Error.Message)
 	}
 }
 
@@ -165,6 +287,7 @@ type pgFixture struct {
 	writer   string
 	monitor  string
 	loose    string
+	hashes   string
 	relay    *Relay
 	iss      *issuer.Issuer
 	logLines *bytes.Buffer
@@ -185,8 +308,8 @@ func setupPostgres(t *testing.T) *pgFixture {
 	s := hex.EncodeToString(suffix)
 	f := &pgFixture{admin: base, db: "sqlrelay_" + s, host: u.Hostname(), roles: map[string]string{}}
 	f.port, _ = strconv.Atoi(u.Port())
-	f.reader, f.writer, f.monitor, f.loose = "reader_"+s, "writer_"+s, "monitor_"+s, "loose_"+s
-	for _, role := range []string{f.reader, f.writer, f.monitor, f.loose} {
+	f.reader, f.writer, f.monitor, f.loose, f.hashes = "reader_"+s, "writer_"+s, "monitor_"+s, "loose_"+s, "hashes_"+s
+	for _, role := range []string{f.reader, f.writer, f.monitor, f.loose, f.hashes} {
 		f.roles[role] = "pw-" + role + "-x"
 	}
 	exec(t, base, "CREATE DATABASE "+f.db)
@@ -195,6 +318,7 @@ func setupPostgres(t *testing.T) *pgFixture {
 	}
 	t.Cleanup(func() {
 		exec(t, base, "DROP DATABASE IF EXISTS "+f.db+" WITH (FORCE)")
+		exec(t, base, "REVOKE ALL ON pg_catalog.pg_authid FROM "+f.hashes)
 		for role := range f.roles {
 			exec(t, base, "DROP ROLE IF EXISTS "+role)
 		}
@@ -217,7 +341,10 @@ func setupPostgres(t *testing.T) *pgFixture {
 			setup = append(setup, "ALTER ROLE "+role+" SET default_transaction_read_only = on")
 		}
 	}
-	setup = append(setup, "GRANT INSERT, DELETE ON app.t TO "+f.writer, "GRANT pg_read_all_stats TO "+f.monitor)
+	setup = append(setup, "GRANT INSERT, DELETE ON app.t TO "+f.writer, "GRANT pg_read_all_stats TO "+f.monitor,
+		"GRANT SELECT (rolname, rolpassword) ON pg_catalog.pg_authid TO "+f.hashes,
+		// The relay sets it on for the transaction, as the guard reads string literals.
+		"ALTER ROLE "+f.reader+" SET standard_conforming_strings = off")
 	for _, stmt := range setup {
 		exec(t, dbURL.String(), stmt)
 	}
@@ -249,7 +376,7 @@ func (f *pgFixture) as(t *testing.T, role, sql string, limit int) Response {
 	t.Helper()
 	f.relay.cfg.Databases = []Database{{Name: f.db, User: role, SecretARN: "arn:test", SecretKey: "pw", StatementTimeout: 2}}
 	req := signed(t, f.iss, Request{Database: f.db, SQL: sql, Limit: limit, MaxBytes: 1 << 20}, nil)
-	resp, err := f.relay.Handle(context.Background(), req)
+	resp, err := f.relay.Handle(context.Background(), function, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +387,7 @@ func (f *pgFixture) as(t *testing.T, role, sql string, limit int) Response {
 func (f *pgFixture) direct(t *testing.T, role string, q sqlguard.Query) (Response, error) {
 	t.Helper()
 	db := Database{Name: f.db, User: role, StatementTimeout: 2}
-	conn, err := f.relay.connect(context.Background(), db, f.roles[role])
+	conn, err := f.relay.connect(context.Background(), db, f.roles[role], 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +460,7 @@ func TestRelayAgainstPostgres(t *testing.T) {
 			f.writer:  "write on app.t",
 			f.monitor: "member of pg_read_all_stats",
 			f.loose:   "no role setting default_transaction_read_only=on",
+			f.hashes:  "SELECT on pg_catalog.pg_authid",
 		} {
 			resp := f.as(t, role, "SELECT 1", 5)
 			if resp.Error == nil || resp.Error.Code != ErrForbidden || !strings.Contains(resp.Error.Message, want) {
@@ -373,21 +501,44 @@ func TestRelayAgainstPostgres(t *testing.T) {
 	t.Run("a result over the byte cap is refused", func(t *testing.T) {
 		f.relay.cfg.Databases = []Database{{Name: f.db, User: f.reader, StatementTimeout: 2}}
 		req := signed(t, f.iss, Request{Database: f.db, SQL: "SELECT name FROM app.t", Limit: 30, MaxBytes: 50}, nil)
-		resp, _ := f.relay.Handle(context.Background(), req)
+		resp, _ := f.relay.Handle(context.Background(), function, req)
 		if resp.Error == nil || resp.Error.Code != ErrLimitExceeded {
 			t.Errorf("resp = %+v", resp.Error)
 		}
 	})
 
 	t.Run("an unsigned request or another database runs nothing", func(t *testing.T) {
-		resp, _ := f.relay.Handle(context.Background(), Request{Database: f.db, SQL: "SELECT 1", Limit: 1, MaxBytes: 100})
+		resp, _ := f.relay.Handle(context.Background(), function, Request{Database: f.db, SQL: "SELECT 1", Limit: 1, MaxBytes: 100})
 		if resp.Error == nil || resp.Error.Code != ErrUnauthorized {
 			t.Errorf("unsigned: %+v", resp.Error)
 		}
 		other := signed(t, f.iss, Request{Database: "postgres", SQL: "SELECT 1", Limit: 1, MaxBytes: 100}, nil)
-		resp, _ = f.relay.Handle(context.Background(), other)
+		resp, _ = f.relay.Handle(context.Background(), function, other)
 		if resp.Error == nil || resp.Error.Code != ErrForbidden {
 			t.Errorf("other database: %+v", resp.Error)
+		}
+	})
+
+	t.Run("strings are read with standard_conforming_strings on", func(t *testing.T) {
+		resp := f.as(t, f.reader, `SELECT current_setting('standard_conforming_strings') AS s, 'a\b' AS b`, 5)
+		if resp.Error != nil || len(resp.Rows) != 1 || string(resp.Rows[0]) != `["on","a\\b"]` {
+			t.Errorf("resp = %+v", resp)
+		}
+	})
+
+	t.Run("a cell over the byte cap fails before it is read", func(t *testing.T) {
+		f.relay.cfg.Databases = []Database{{Name: f.db, User: f.reader, StatementTimeout: 2}}
+		req := signed(t, f.iss, Request{Database: f.db, SQL: "SELECT repeat('x', 3 << 20) AS big", Limit: 1, MaxBytes: 1 << 20}, nil)
+		resp, _ := f.relay.Handle(context.Background(), function, req)
+		if resp.Error == nil || resp.Error.Code != ErrLimitExceeded || !strings.Contains(resp.Error.Message, "a row is over 1048576 bytes") {
+			t.Errorf("resp = %+v", resp.Error)
+		}
+	})
+
+	t.Run("a database error that quotes a value is answered, not logged", func(t *testing.T) {
+		resp := f.as(t, f.reader, "SELECT name::int FROM app.t", 5)
+		if resp.Error == nil || resp.Error.Code != ErrInvalidQuery || resp.Error.SQLState != "22P02" || !strings.Contains(resp.Error.Message, "row 1") {
+			t.Errorf("resp = %+v", resp.Error)
 		}
 	})
 

@@ -25,8 +25,9 @@ SELECT problem FROM (
 	-- SQL text, other databases' and users' included, with its literal values.
 	SELECT 'member of ' || g.rolname FROM me JOIN pg_auth_members m ON m.member = me.oid JOIN pg_roles g ON g.oid = m.roleid
 	UNION ALL
-	-- pg_authid holds every role's password hash; an md5 one logs in by itself.
-	SELECT 'SELECT on pg_catalog.pg_authid' WHERE has_table_privilege('pg_catalog.pg_authid', 'SELECT')
+	-- pg_authid holds every role's password hash; an md5 one logs in by itself. A grant on its
+	-- rolpassword column alone is enough.
+	SELECT 'SELECT on pg_catalog.pg_authid' WHERE has_any_column_privilege('pg_catalog.pg_authid', 'SELECT')
 	UNION ALL
 	-- An owner may ALTER or DROP its objects whatever its grants say.
 	(SELECT 'owns ' || pg_describe_object(d.classid, d.objid, d.objsubid) FROM me JOIN pg_shdepend d ON d.refobjid = me.oid

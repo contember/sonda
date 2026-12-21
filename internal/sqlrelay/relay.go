@@ -8,16 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/contember/sonda/internal/sqlguard"
@@ -36,6 +39,9 @@ const (
 	idleInTransactionMs     = 30000
 	connectTimeout          = 10 * time.Second
 	cursorName              = "sonda_sql"
+	// messageHeadroom is what one protocol message may carry beyond the response's byte cap:
+	// a row description of a wide result or a long error.
+	messageHeadroom = 1 << 20
 )
 
 // Config is the relay's configuration, the JSON of SONDA_SQL_RELAY_CONFIG.
@@ -123,19 +129,24 @@ type Relay struct {
 	verifier  *Verifier
 	passwords Passwords
 	log       *slog.Logger
+	used      usedTokens
 }
 
 func New(cfg Config, verifier *Verifier, passwords Passwords, log *slog.Logger) *Relay {
 	return &Relay{cfg: cfg, verifier: verifier, passwords: passwords, log: log}
 }
 
-// Handle answers one request. Errors are in the response, never returned: a function error
-// would hide the reason from Sonda.
-func (r *Relay) Handle(ctx context.Context, req Request) (Response, error) {
-	claims, err := r.verifier.Verify(ctx, req)
+// Handle answers one request to the function (its unqualified ARN). Errors are in the
+// response, never returned: a function error would hide the reason from Sonda.
+func (r *Relay) Handle(ctx context.Context, functionARN string, req Request) (Response, error) {
+	claims, err := r.verifier.Verify(ctx, functionARN, req)
 	if err != nil {
 		r.log.Warn("refused", "reason", err.Error(), "database", req.Database)
 		return fail(ErrUnauthorized, "request token: "+err.Error()), nil
+	}
+	if !r.used.claim(claims.ID, claims.Expiry, r.verifier.now()) {
+		r.log.Warn("refused", "reason", "token replayed", "id", claims.ID, "identity", claims.Identity, "database", req.Database)
+		return fail(ErrUnauthorized, "request token: already used"), nil
 	}
 	log := r.log.With("id", claims.ID, "identity", claims.Identity, "service", claims.Service, "environment", claims.Environment, "database", req.Database)
 	i := slices.IndexFunc(r.cfg.Databases, func(db Database) bool { return db.Name == req.Database })
@@ -157,9 +168,13 @@ func (r *Relay) Handle(ctx context.Context, req Request) (Response, error) {
 	started := time.Now()
 	resp := r.run(ctx, db, query, req.Limit, req.MaxBytes)
 	attrs := []any{"ms", time.Since(started).Milliseconds(), "executionMs", resp.ExecutionMs, "rows", len(resp.Rows), "truncated", resp.Truncated}
-	if resp.Error != nil {
+	switch {
+	case resp.Error != nil && resp.Error.SQLState != "":
+		// The database's message may quote row values; the log keeps only its code.
+		log.Warn("query end", append(attrs, "outcome", resp.Error.Code, "sqlstate", resp.Error.SQLState)...)
+	case resp.Error != nil:
 		log.Warn("query end", append(attrs, "outcome", resp.Error.Code, "error", resp.Error.Message)...)
-	} else {
+	default:
 		log.Info("query end", append(attrs, "outcome", "ok")...)
 	}
 	return resp, nil
@@ -170,7 +185,7 @@ func (r *Relay) run(ctx context.Context, db Database, query sqlguard.Query, limi
 	if err != nil {
 		return fail(ErrDatabase, err.Error())
 	}
-	conn, err := r.connect(ctx, db, password)
+	conn, err := r.connect(ctx, db, password, maxBytes)
 	if err != nil {
 		return fail(ErrDatabase, scrub(err.Error(), password))
 	}
@@ -182,7 +197,7 @@ func (r *Relay) run(ctx context.Context, db Database, query sqlguard.Query, limi
 	return resp
 }
 
-func (r *Relay) connect(ctx context.Context, db Database, password string) (*pgx.Conn, error) {
+func (r *Relay) connect(ctx context.Context, db Database, password string, maxBytes int) (*pgx.Conn, error) {
 	cfg, err := pgx.ParseConfig("")
 	if err != nil {
 		return nil, err
@@ -192,6 +207,12 @@ func (r *Relay) connect(ctx context.Context, db Database, password string) (*pgx
 	cfg.Fallbacks = nil
 	cfg.RuntimeParams = map[string]string{"application_name": "sonda-sql-relay"}
 	cfg.TLSConfig = nil
+	// One huge cell must fail before it is read into memory, not after.
+	cfg.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		frontend := pgproto3.NewFrontend(r, w)
+		frontend.SetMaxBodyLen(maxBytes + messageHeadroom)
+		return frontend
+	}
 	if r.cfg.TLS == "rds" {
 		roots := x509.NewCertPool()
 		if !roots.AppendCertsFromPEM(rdsBundle) {
@@ -213,6 +234,8 @@ func runQuery(ctx context.Context, conn *pgx.Conn, db Database, query sqlguard.Q
 		"SET LOCAL statement_timeout = " + strconv.Itoa(db.StatementTimeout*1000),
 		"SET LOCAL lock_timeout = " + strconv.Itoa(lockTimeoutMs),
 		"SET LOCAL idle_in_transaction_session_timeout = " + strconv.Itoa(idleInTransactionMs),
+		// The guard reads backslashes in '...' as Postgres does with this on, its default.
+		"SET LOCAL standard_conforming_strings = on",
 	} {
 		if _, err := tx.Exec(ctx, set); err != nil {
 			return Response{}, err
@@ -323,16 +346,22 @@ func databaseError(err error, password string) Response {
 	if errors.Is(err, errTooLarge) {
 		return fail(ErrLimitExceeded, err.Error())
 	}
+	var tooLong *pgproto3.ExceededMaxBodyLenErr
+	if errors.As(err, &tooLong) {
+		return fail(ErrLimitExceeded, fmt.Sprintf("a row is over %d bytes; select fewer or shorter columns", tooLong.MaxExpectedBodyLen-messageHeadroom))
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		message := scrub(fmt.Sprintf("%s (SQLSTATE %s)", pgErr.Message, pgErr.Code), password)
+		code := ErrDatabase
 		switch {
-		case pgErr.Code == "57014":
-			return fail(ErrTimeout, message)
+		case pgErr.Code == "57014", pgErr.Code == "55P03":
+			code = ErrTimeout
 		case strings.HasPrefix(pgErr.Code, "42"), strings.HasPrefix(pgErr.Code, "22"), pgErr.Code == "25006", pgErr.Code == "0A000", pgErr.Code == "34000":
-			return fail(ErrInvalidQuery, message)
+			code = ErrInvalidQuery
 		}
-		return fail(ErrDatabase, message)
+		resp := fail(code, scrub(fmt.Sprintf("%s (SQLSTATE %s)", pgErr.Message, pgErr.Code), password))
+		resp.Error.SQLState = pgErr.Code
+		return resp
 	}
 	return fail(ErrDatabase, scrub(err.Error(), password))
 }
@@ -345,4 +374,31 @@ func scrub(text, password string) string {
 		text = strings.ReplaceAll(text, form, "***")
 	}
 	return text
+}
+
+// usedTokens remembers the IDs of the tokens this instance ran until they expire, so a token
+// runs once per warm instance. Another instance of the function does not see them.
+type usedTokens struct {
+	mu  sync.Mutex
+	ids map[string]int64
+}
+
+func (u *usedTokens) claim(id string, expiry int64, now time.Time) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.ids == nil {
+		u.ids = map[string]int64{}
+	}
+	// A token is valid until clockSkew past its expiry, so it is kept as long.
+	cutoff := now.Add(-clockSkew).Unix()
+	for seen, exp := range u.ids {
+		if exp <= cutoff {
+			delete(u.ids, seen)
+		}
+	}
+	if _, ok := u.ids[id]; ok {
+		return false
+	}
+	u.ids[id] = expiry
+	return true
 }

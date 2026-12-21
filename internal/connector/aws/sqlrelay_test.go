@@ -43,22 +43,37 @@ projects:
 	return cfg, scope
 }
 
+func TestSQLRelayARN(t *testing.T) {
+	cfg, scope := sqlScope(t)
+	got, err := resourceClient(cfg, &fakeResources{}).SQLRelayARN(context.Background(), scope)
+	if want := "arn:aws:lambda:eu-central-1:" + account + ":function:shop-sql-relay"; err != nil || got != want {
+		t.Errorf("SQLRelayARN = %q, %v, want %q", got, err, want)
+	}
+	for region, want := range map[string]string{"eu-central-1": "aws", "cn-north-1": "aws-cn", "us-gov-west-1": "aws-us-gov"} {
+		if got := partition(region); got != want {
+			t.Errorf("partition(%s) = %s, want %s", region, got, want)
+		}
+	}
+}
+
 func TestInvokeSQLRelay(t *testing.T) {
 	cfg, scope := sqlScope(t)
+	const arn = "arn:aws:lambda:eu-central-1:" + account + ":function:shop-sql-relay"
 	fake := &fakeResources{invokeOut: &lambda.InvokeOutput{Payload: []byte(`{"rows":[]}`)}}
-	out, err := resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, []byte(`{"sql":"SELECT 1"}`))
+	out, err := resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, arn, []byte(`{"sql":"SELECT 1"}`))
 	if err != nil || string(out) != `{"rows":[]}` {
 		t.Fatalf("out = %s, err = %v", out, err)
 	}
-	if sdkaws.ToString(fake.invoked.FunctionName) != "shop-sql-relay" || fake.invoked.InvocationType != lambdatypes.InvocationTypeRequestResponse {
+	// The function the token was signed for, not one of the same name elsewhere.
+	if sdkaws.ToString(fake.invoked.FunctionName) != arn || fake.invoked.InvocationType != lambdatypes.InvocationTypeRequestResponse {
 		t.Errorf("invoked %+v", fake.invoked)
 	}
 
 	fake = &fakeResources{invokeErr: &lambdatypes.TooManyRequestsException{Message: sdkaws.String("Rate Exceeded.")}}
-	_, err = resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, nil)
+	_, err = resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, arn, nil)
 	wantCode(t, "throttled", err, api.CodeRateLimited)
 
 	fake = &fakeResources{invokeOut: &lambda.InvokeOutput{FunctionError: sdkaws.String("Unhandled"), Payload: []byte(`{"errorMessage":"boom"}`)}}
-	_, err = resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, nil)
+	_, err = resourceClient(cfg, fake).InvokeSQLRelay(context.Background(), scope, arn, nil)
 	wantCode(t, "function error", err, api.CodeUpstreamError)
 }

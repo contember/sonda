@@ -26,8 +26,10 @@ import (
 	"github.com/contember/sonda/internal/store"
 )
 
-// fakeRelay stands for the Lambda function: it verifies the request token as the relay does
-// and answers with the response the test sets.
+const relayARN = "arn:aws:lambda:eu-west-1:123456789012:function:shop-sql-relay"
+
+// fakeRelay stands for the Lambda function and STS: it verifies the request token as the relay
+// does and answers with the response the test sets.
 type fakeRelay struct {
 	mu       sync.Mutex
 	verifier *sqlrelay.Verifier
@@ -38,7 +40,12 @@ type fakeRelay struct {
 }
 
 func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/2015-03-31/functions/shop-sql-relay/invocations" {
+	if r.URL.Path == "/" {
+		// STS GetCallerIdentity, for the account of the function's ARN.
+		_, _ = io.WriteString(w, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`)
+		return
+	}
+	if r.URL.Path != "/2015-03-31/functions/"+relayARN+"/invocations" {
 		http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
 		return
 	}
@@ -48,7 +55,7 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	claims, err := f.verifier.Verify(r.Context(), req)
+	claims, err := f.verifier.Verify(r.Context(), relayARN, req)
 	f.mu.Lock()
 	f.calls, f.claims, f.verify = append(f.calls, req), append(f.claims, claims), append(f.verify, err)
 	answer := f.answer
@@ -97,7 +104,7 @@ projects:
 	if err := iss.Mount(jwks); err != nil {
 		t.Fatal(err)
 	}
-	relay := &fakeRelay{verifier: sqlrelay.NewVerifier(jwksServer.URL, "shop-sql-relay", jwksServer.Client())}
+	relay := &fakeRelay{verifier: sqlrelay.NewVerifier(jwksServer.URL, jwksServer.Client())}
 	lambdaServer := httptest.NewServer(relay)
 	t.Cleanup(lambdaServer.Close)
 	sdk := sdkaws.Config{
@@ -147,8 +154,9 @@ func TestQuerySQL(t *testing.T) {
 		t.Errorf("result = %+v, meta = %+v", resp.Data, resp.Meta)
 	}
 	service, env, queries := record.Snapshot()
-	if service != "shop-db" || env != "production" || len(queries) != 1 || !strings.Contains(queries[0], "sql shop-sql-relay/shop id="+claims.ID) || !strings.Contains(queries[0], "SELECT id, note FROM orders") {
-		t.Errorf("audit = %s %s %q", service, env, queries)
+	want := "sql shop-sql-relay/shop id=" + claims.ID + " limit=1 outcome=ok rows=1 truncated=true SELECT id, note FROM orders"
+	if service != "shop-db" || env != "production" || len(queries) != 1 || queries[0] != want {
+		t.Errorf("audit = %s %s %q, want %q", service, env, queries, want)
 	}
 }
 
@@ -174,6 +182,12 @@ func TestQuerySQLRefusesBeforeTheRelay(t *testing.T) {
 	if len(relay.calls) != 0 {
 		t.Errorf("the relay was called %d times", len(relay.calls))
 	}
+	// A refused query of a granted service is in the audit too.
+	ctx, record := audit.WithRecord(context.Background())
+	_, _ = s.QuerySQL(ctx, identity, "shop-db", api.DataSQLRequest{SQL: "DELETE FROM orders"})
+	if _, _, queries := record.Snapshot(); len(queries) != 1 || !strings.Contains(queries[0], "outcome=invalid_query rows=0 truncated=false DELETE FROM orders") {
+		t.Errorf("audit of a refusal = %q", queries)
+	}
 }
 
 func TestQuerySQLMapsRelayErrors(t *testing.T) {
@@ -193,5 +207,11 @@ func TestQuerySQLMapsRelayErrors(t *testing.T) {
 	}
 	if call := relay.calls[0]; call.Limit != defaultSQLRows {
 		t.Errorf("default limit = %d", call.Limit)
+	}
+	// The database's message can quote a value; the redaction rules apply to it as to rows.
+	relay.answer = sqlrelay.Response{Error: &sqlrelay.Error{Code: sqlrelay.ErrInvalidQuery, Message: `invalid input syntax for type integer: "Bearer abc.def.ghi"`, SQLState: "22P02"}}
+	_, err := s.QuerySQL(context.Background(), identity, "shop-db", api.DataSQLRequest{SQL: "SELECT note::int FROM orders"})
+	if e, ok := apierr.As(err); !ok || strings.Contains(e.Message, "abc.def.ghi") || !strings.Contains(e.Message, "[REDACTED]") {
+		t.Errorf("relay error is not redacted: %v", err)
 	}
 }

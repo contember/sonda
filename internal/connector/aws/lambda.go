@@ -3,7 +3,9 @@ package aws
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
@@ -21,12 +23,32 @@ type lambdaAPI interface {
 	Invoke(ctx context.Context, in *lambda.InvokeInput, opts ...func(*lambda.Options)) (*lambda.InvokeOutput, error)
 }
 
-// InvokeSQLRelay invokes the scope's sonda-sql-relay function with payload and returns its
+// SQLRelayARN returns the unqualified ARN of the scope's sonda-sql-relay function in the
+// source's account and region: the audience of its request tokens.
+func (c *Client) SQLRelayARN(ctx context.Context, scope authz.SQLScope) (string, error) {
+	account, err := c.account(ctx)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("arn:%s:lambda:%s:%s:function:%s", partition(c.source.AWS.Region), c.source.AWS.Region, account, scope.Function()), nil
+}
+
+func partition(region string) string {
+	switch {
+	case strings.HasPrefix(region, "cn-"):
+		return "aws-cn"
+	case strings.HasPrefix(region, "us-gov-"):
+		return "aws-us-gov"
+	}
+	return "aws"
+}
+
+// InvokeSQLRelay invokes the relay function (SQLRelayARN) with payload and returns its
 // response. The relay answers its own errors in the response; a function error, a throttle
 // (its reserved concurrency is full) or an AWS error is an error here.
-func (c *Client) InvokeSQLRelay(ctx context.Context, scope authz.SQLScope, payload []byte) ([]byte, error) {
+func (c *Client) InvokeSQLRelay(ctx context.Context, scope authz.SQLScope, functionARN string, payload []byte) ([]byte, error) {
 	out, err := c.lambda.Invoke(ctx, &lambda.InvokeInput{
-		FunctionName:   sdkaws.String(scope.Function()),
+		FunctionName:   sdkaws.String(functionARN),
 		InvocationType: lambdatypes.InvocationTypeRequestResponse,
 		Payload:        payload,
 	})

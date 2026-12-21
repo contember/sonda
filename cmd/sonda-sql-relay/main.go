@@ -8,12 +8,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
+	"github.com/aws/aws-lambda-go/lambdacontext"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
@@ -33,14 +35,23 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// Set by Lambda; the request token's audience must name this function.
-	function := os.Getenv("AWS_LAMBDA_FUNCTION_NAME")
 	awsCfg, err := awsconfig.LoadDefaultConfig(context.Background())
 	if err != nil {
 		return err
 	}
-	verifier := sqlrelay.NewVerifier(cfg.Issuer, function, &http.Client{Timeout: 5 * time.Second})
+	verifier := sqlrelay.NewVerifier(cfg.Issuer, &http.Client{Timeout: 5 * time.Second})
 	relay := sqlrelay.New(cfg, verifier, sqlrelay.NewSecretsManager(secretsmanager.NewFromConfig(awsCfg)), log)
-	lambda.Start(relay.Handle)
+	lambda.Start(func(ctx context.Context, req sqlrelay.Request) (sqlrelay.Response, error) {
+		// The request token's audience must name this function in this account and region.
+		invoked, ok := lambdacontext.FromContext(ctx)
+		if !ok {
+			return sqlrelay.Response{}, errors.New("no Lambda context")
+		}
+		function, err := sqlrelay.FunctionARN(invoked.InvokedFunctionArn)
+		if err != nil {
+			return sqlrelay.Response{}, err
+		}
+		return relay.Handle(ctx, function, req)
+	})
 	return nil
 }

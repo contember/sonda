@@ -24,9 +24,12 @@ const (
 	Subject = "sonda"
 	// clockSkew tolerates a relay clock slightly behind or ahead of Sonda's.
 	clockSkew = 30 * time.Second
-	// jwksRefetch limits fetching the key set again for an unknown key ID.
-	jwksRefetch = time.Minute
-	jwksPath    = "/.well-known/jwks.json"
+	// jwksTTL is how long fetched keys are trusted, the max-age Sonda serves its JWKS with, so a
+	// key removed from Sonda stops verifying within it.
+	jwksTTL = 5 * time.Minute
+	// jwksRetry limits fetches for an unknown key ID or after a failed fetch.
+	jwksRetry = 30 * time.Second
+	jwksPath  = "/.well-known/jwks.json"
 )
 
 // Claims are the claims of a request token. Identity, Service and Environment name who asked
@@ -46,12 +49,14 @@ type Claims struct {
 	Request     string `json:"request"`
 }
 
-// NewClaims returns the claims of a token for req to the function, valid from now.
-func NewClaims(issuer, function, id, identity, service, environment string, req Request, now time.Time) Claims {
+// NewClaims returns the claims of a token for req to the function (its unqualified ARN), valid
+// from now. The ARN names the account and region, so a token never fits a function of the
+// same name elsewhere.
+func NewClaims(issuer, functionARN, id, identity, service, environment string, req Request, now time.Time) Claims {
 	return Claims{
 		Issuer:      issuer,
 		Subject:     Subject,
-		Audience:    AudiencePrefix + function,
+		Audience:    AudiencePrefix + functionARN,
 		IssuedAt:    now.Unix(),
 		NotBefore:   now.Unix(),
 		Expiry:      now.Add(TokenLifetime).Unix(),
@@ -64,27 +69,35 @@ func NewClaims(issuer, function, id, identity, service, environment string, req 
 	}
 }
 
-// Verifier checks request tokens against the issuer's key set.
-type Verifier struct {
-	issuer   string
-	audience string
-	keys     *keySet
-	now      func() time.Time
+// FunctionARN returns the unqualified ARN of an invoked function's ARN, which may end with a
+// version or alias.
+func FunctionARN(invoked string) (string, error) {
+	parts := strings.Split(invoked, ":")
+	if len(parts) < 7 || len(parts) > 8 || parts[0] != "arn" || parts[2] != "lambda" || parts[5] != "function" || parts[6] == "" {
+		return "", fmt.Errorf("%q is not a Lambda function ARN", invoked)
+	}
+	return strings.Join(parts[:7], ":"), nil
 }
 
-// NewVerifier verifies tokens of issuer for the function, fetching the issuer's JWKS with
-// client.
-func NewVerifier(issuer, function string, client *http.Client) *Verifier {
+// Verifier checks request tokens against the issuer's key set.
+type Verifier struct {
+	issuer string
+	keys   *keySet
+	now    func() time.Time
+}
+
+// NewVerifier verifies tokens of issuer, fetching the issuer's JWKS with client.
+func NewVerifier(issuer string, client *http.Client) *Verifier {
 	return &Verifier{
-		issuer:   issuer,
-		audience: AudiencePrefix + function,
-		keys:     &keySet{url: strings.TrimSuffix(issuer, "/") + jwksPath, client: client, keys: map[string]*rsa.PublicKey{}},
-		now:      time.Now,
+		issuer: issuer,
+		keys:   &keySet{url: strings.TrimSuffix(issuer, "/") + jwksPath, client: client},
+		now:    time.Now,
 	}
 }
 
-// Verify returns the token's claims when Sonda signed it for this function and for req.
-func (v *Verifier) Verify(ctx context.Context, req Request) (Claims, error) {
+// Verify returns the token's claims when Sonda signed it for the function (its unqualified
+// ARN) and for req.
+func (v *Verifier) Verify(ctx context.Context, functionARN string, req Request) (Claims, error) {
 	parts := strings.Split(req.Token, ".")
 	if len(parts) != 3 {
 		return Claims{}, errors.New("no request token")
@@ -121,8 +134,8 @@ func (v *Verifier) Verify(ctx context.Context, req Request) (Claims, error) {
 		return Claims{}, fmt.Errorf("token issuer %q is not %q", claims.Issuer, v.issuer)
 	case claims.Subject != Subject:
 		return Claims{}, fmt.Errorf("token subject %q is not %q", claims.Subject, Subject)
-	case claims.Audience != v.audience:
-		return Claims{}, fmt.Errorf("token audience %q is not %q", claims.Audience, v.audience)
+	case claims.Audience != AudiencePrefix+functionARN:
+		return Claims{}, fmt.Errorf("token audience %q is not %q", claims.Audience, AudiencePrefix+functionARN)
 	case now.Add(clockSkew).Unix() < claims.NotBefore:
 		return Claims{}, errors.New("token is not valid yet")
 	case now.Add(-clockSkew).Unix() >= claims.Expiry:
@@ -145,25 +158,31 @@ func decodePart(part string, into any) error {
 	return json.Unmarshal(raw, into)
 }
 
-// keySet caches the issuer's public keys for the life of the process. An unknown key ID
-// fetches the set again, at most once per jwksRefetch.
+// keySet caches the issuer's public keys for jwksTTL. Expired keys are dropped, so a failed
+// refresh fails closed. An unknown key ID or a failed fetch fetches again at most once per
+// jwksRetry.
 type keySet struct {
-	url     string
-	client  *http.Client
-	mu      sync.Mutex
-	keys    map[string]*rsa.PublicKey
-	fetched time.Time
+	url       string
+	client    *http.Client
+	mu        sync.Mutex
+	keys      map[string]*rsa.PublicKey
+	fetched   time.Time
+	attempted time.Time
 }
 
 func (s *keySet) get(ctx context.Context, id string, now time.Time) (*rsa.PublicKey, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if now.Sub(s.fetched) >= jwksTTL {
+		s.keys = nil
+	}
 	if key, ok := s.keys[id]; ok {
 		return key, nil
 	}
-	if !s.fetched.IsZero() && now.Sub(s.fetched) < jwksRefetch {
+	if !s.attempted.IsZero() && now.Sub(s.attempted) < jwksRetry {
 		return nil, fmt.Errorf("token key %q is not in the issuer's key set", id)
 	}
+	s.attempted = now
 	keys, err := s.fetch(ctx)
 	if err != nil {
 		return nil, err

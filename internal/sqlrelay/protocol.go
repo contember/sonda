@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// AudiencePrefix plus the function name is the aud of a request token, so a token works
-	// for one function only and never at AWS STS.
+	// AudiencePrefix plus the function's unqualified ARN is the aud of a request token, so a
+	// token works for one function only and never at AWS STS.
 	AudiencePrefix = "sonda-sql-relay:"
 	// MaxRows caps the rows of one query whatever Sonda asks for.
 	MaxRows = 500
@@ -75,7 +75,7 @@ const (
 	ErrInvalidQuery ErrorCode = "invalid_query"
 	// ErrLimitExceeded: the result is over the byte cap.
 	ErrLimitExceeded ErrorCode = "limit_exceeded"
-	// ErrTimeout: the statement timeout cancelled the query.
+	// ErrTimeout: the statement or lock timeout cancelled the query.
 	ErrTimeout ErrorCode = "timeout"
 	// ErrDatabase: connecting, the password or the database failed.
 	ErrDatabase ErrorCode = "database_error"
@@ -84,6 +84,8 @@ const (
 type Error struct {
 	Code    ErrorCode `json:"code"`
 	Message string    `json:"message"`
+	// SQLState is the database's error code, when the database refused or failed the query.
+	SQLState string `json:"sqlstate,omitempty"`
 }
 
 func fail(code ErrorCode, message string) Response {
