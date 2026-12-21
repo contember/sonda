@@ -1,6 +1,6 @@
 # Proposal: read-only SQL as a `data` backend
 
-Status: design for review. Nothing is implemented. On approval, the design is folded into
+Status: design confirmed, implementation in progress. On merge, the design is folded into
 `docs/design.md` (sections 1, 2, 4, 6, 9, 10, 12) and this file explains why.
 
 ## Why
@@ -18,27 +18,44 @@ role and again in code, limits, and one audit log.
 
 ## Targets and constraints
 
-| Target | Engine and class | Its AWS account runs | First cut |
+| Target | Engine and class | Its AWS account runs | Cut |
 |---|---|---|---|
-| A: production database of an ECS application | RDS for PostgreSQL 18, one standalone T-class instance | ECS, no Kubernetes | yes: query timing (`EXPLAIN ANALYZE`) is wanted now |
-| B: production database of a platform's control plane | Aurora PostgreSQL 16, one T-class writer | EKS | yes: replaces the local script, which already has a read-only role |
-| C: test database of a third application | RDS for PostgreSQL 18, T-class instance | ECS | second cut: another account, same pattern |
+| A: production database of an e-shop | RDS for PostgreSQL 18, one standalone T-class Multi-AZ instance | ECS, no Kubernetes | first: query timing (`EXPLAIN ANALYZE`) is wanted now |
+| B: production database of a platform's control plane | Aurora PostgreSQL 16, one T-class writer | EKS | first: replaces the local script, which already has a read-only role |
+| C: test database of a third application | RDS for PostgreSQL 18, T-class instance | ECS | later: another account, same pattern |
 | D: tenant databases (one database per tenant on shared clusters, a tenant's own cluster) | Aurora PostgreSQL | EKS, or a tenant's account | later: many databases with personal data; needs the per-database modelling below and a decision on which tenants |
 
-- All are in private subnets. The production Sonda runs outside AWS.
+- All are in private subnets, with NAT egress. The production Sonda runs outside AWS.
 - The RDS Data API (HTTPS, IAM-authorized, no network path) does not fit: it serves only
   Aurora clusters, not RDS instances (A, C), and not on T instance classes (all of them).
 - Sonda already holds an `aws` source per account, assuming a role in it with its own OIDC
   identity (design section 4). That role is the natural way in.
+- A's Multi-AZ standby is not readable; every query, `EXPLAIN ANALYZE` included, runs on the
+  primary that serves the shop.
+
+## Reversal of design section 1
+
+Design section 1, "Backends in a private network", chose the Kubernetes service proxy and
+rejected "a VPN or a relay inside the network", so that nothing new runs in a private
+network. This proposal reverses that for SQL: it adds a relay inside each database's VPC.
+
+Why: the service proxy carries HTTP only and exists only where EKS runs (not for A or C);
+Postgres speaks its own wire protocol; the Data API does not serve these databases; and a
+public database endpoint is worse than a relay. The relay keeps the reasons behind the old
+decision as far as it can: it is a Lambda function (no server to run or patch), reached only
+through an IAM-authorized `lambda:InvokeFunction` by Sonda's existing role (no listening
+port), and it accepts only calls Sonda signed (below). The other backends keep the service
+proxy.
 
 ## Proposal
 
 ```mermaid
 flowchart LR
   A[agent: sonda data sql] -->|Sonda token| S[sonda-server<br/>grant, sqlguard, limits, audit]
-  S -->|lambda:Invoke with the aws source's role| L[sonda-sql-relay<br/>Lambda in the database's VPC]
+  S -->|lambda:Invoke with the aws source's role<br/>+ a request token Sonda signed| L[sonda-sql-relay<br/>Lambda in the database's VPC]
   L -->|TLS, read-only role| DB[(PostgreSQL)]
   L -.->|its execution role| SM[Secrets Manager]
+  L -.->|Sonda's JWKS, over NAT| S
   L -.->|log lines| CW[CloudWatch Logs]
 ```
 
@@ -48,19 +65,21 @@ flowchart LR
    function (`provided.al2023`, arm64) in each database's VPC. It serves the databases its
    configuration lists on one instance or cluster. It reads each role's password itself from
    Secrets Manager with its execution role, so Sonda, the agent and the caller's machine never
-   see it. Reserved concurrency 2 caps the load on the database whatever the number of
-   agents. A separate binary keeps the Lambda runtime and Postgres driver out of `sonda-server`
-   (design section 1, "Binaries").
+   see it. Reserved concurrency caps the load on the database whatever the number of agents
+   (1 for A). A separate binary keeps the Lambda runtime and Postgres driver out of
+   `sonda-server` (design section 1, "Binaries"). It verifies the server against the RDS
+   certificate bundle built into it, so v1 serves RDS and Aurora hosts only.
 2. **A `data` binding of an `aws` source**: `sql_function` (the function name in the source's
    region) and `database`. No new source type; the source's role gets `lambda:InvokeFunction`
-   on that one function and nothing else new.
-3. **`internal/sqlguard`**: the query-text guard, a port of the script's checker (below).
-   Sonda runs it before invoking; the relay runs it again, because it must not trust its
-   caller.
+   on that one function and nothing else new. It needs `identity.issuer`, because the relay
+   verifies Sonda's signature.
+3. **`internal/sqlguard`**: the query-text guard, a port of the script's checker with the
+   `EXPLAIN` check below. Sonda runs it before invoking; the relay runs it again, because it
+   must not trust its caller.
 
-The relay holds no state between invocations: each one connects, runs one transaction and
-closes. A cold start and a TLS connection add roughly a second to the first query; that is
-outside the measured query time (below).
+The relay holds no state between invocations but cached keys: each call connects, runs one
+transaction and closes. A cold start and a TLS connection add roughly a second to the first
+query; that is outside the measured query time (below).
 
 ### Read-only enforcement
 
@@ -68,18 +87,21 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
 
 1. **Database role**, one per database. A login role with `SELECT` grants only,
    `default_transaction_read_only = on` as a role setting, no ownership, no `CREATE`, no
-   membership but the monitoring roles, no `EXECUTE` on `SECURITY DEFINER` functions outside
-   `pg_catalog`, no `SELECT` on `pg_authid`. Narrowing inside the database (tables, columns,
-   rows) is done here with grants, views or row-level security, as a Contember role's ACL does
-   for GraphQL.
-2. **Role check in every transaction.** The relay runs the script's role-check query inside
-   the query's own transaction and refuses (`forbidden`, nothing run) if it lists any
-   problem. `sonda-server check --online` invokes it too.
+   `EXECUTE` on `SECURITY DEFINER` functions outside `pg_catalog`, no `SELECT` on
+   `pg_authid`, and **no role membership at all**. The monitoring roles are not allowed
+   either: `pg_read_all_stats` and `pg_monitor` show the full SQL text of every session in
+   `pg_stat_activity` and `pg_stat_statements`, other databases' and users' included, with
+   their literal values. Narrowing inside the database (tables, columns, rows) is done here
+   with grants, views or row-level security, as a Contember role's ACL does for GraphQL.
+2. **Role check in every transaction.** The relay runs the script's role-check query, with
+   the membership exception removed, inside the query's own transaction and refuses
+   (`forbidden`, nothing run) if it lists any problem. `sonda-server check --online` invokes
+   it too.
 3. **Transaction.** `BEGIN TRANSACTION READ ONLY`, `SET LOCAL statement_timeout`,
    `lock_timeout = 5s`, `idle_in_transaction_session_timeout = 30s`,
    `application_name = 'sonda'`; always `ROLLBACK`. The query text goes through the extended
    protocol (pgx, one prepared statement), so Postgres itself refuses a second statement.
-4. **`sqlguard`.** One statement starting with `SELECT`, `WITH` or `EXPLAIN`; literals,
+4. **`sqlguard`.** One statement, `SELECT`, `WITH`, or `EXPLAIN` of one of those; literals,
    quoted identifiers and nested comments blanked before matching; the words `INSERT`,
    `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO` and row locks (`FOR UPDATE/SHARE`)
    refused; functions with effects outside the transaction or that run SQL from a string
@@ -92,31 +114,36 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
 
 Allowed, because timing a slow application query is one of the two main uses.
 
-- `EXPLAIN`, `EXPLAIN (ANALYZE, BUFFERS, TIMING, SETTINGS, WAL, FORMAT JSON)` and
-  `EXPLAIN (GENERIC_PLAN)` (PostgreSQL 16+, for an application query with `$1` parameters
-  and no values) pass the guard. The guard applies to the explained statement too, so
-  `EXPLAIN ANALYZE UPDATE …` is refused before it reaches the database, which would refuse it
-  anyway in the read-only transaction.
-- `EXPLAIN ANALYZE` executes the query, on the primary (these targets have no replica). It
-  runs under the same role, transaction and timeout as any query, so it can read only what
-  the role can, and it costs at most one statement timeout per concurrent slot.
+- The guard parses `EXPLAIN` itself: the legacy form (`EXPLAIN [ANALYZE] [VERBOSE]`) or a
+  parenthesized option list, each option one of `ANALYZE`, `VERBOSE`, `COSTS`, `SETTINGS`,
+  `GENERIC_PLAN`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT`,
+  with an optional plain value. What follows must be a `SELECT` or `WITH` statement, checked
+  by the same rules as a plain query. So `EXPLAIN ANALYZE CREATE TABLE t AS SELECT …`,
+  `EXPLAIN ANALYZE EXECUTE p` and `EXPLAIN ANALYZE DECLARE …` are refused before they reach
+  the database (which would refuse the first in the read-only transaction anyway).
+- `EXPLAIN (GENERIC_PLAN)` (PostgreSQL 16+) plans an application query with `$1` parameters
+  and no values; parameters are refused everywhere else.
+- `EXPLAIN ANALYZE` executes the query on the primary, under the same role, transaction and
+  timeout as any query, so it can read only what the role can, and it costs at most one
+  statement timeout per concurrent slot.
 - Every response carries `executionMs`, measured by the relay around the query alone (no
   cold start, connection or role check), so a timed `SELECT` needs no `EXPLAIN`.
-- The statement timeout is per database in the relay config: default 15 s, at most 60 s, so a
-  benchmark binding can allow longer queries without raising it for every database. Sonda's
-  `query_timeout` must stay above it, and the Lambda timeout above both.
+- The statement timeout is per database in the relay config: default 15 s, at most 60 s.
+  For A it is 15 s with reserved concurrency 1: at most one query at a time, for at most
+  15 s, on the shop's primary. Sonda's `query_timeout` must stay above it, and the Lambda
+  timeout above both.
 
 ### Limits
 
 - Rows: a `SELECT`/`WITH` runs as `DECLARE … NO SCROLL CURSOR FOR <query>` and `FETCH
   limit+1`, so at most `limit` rows leave the database; the response says `truncated`.
-  `limit` defaults to 200 and is capped by `data_max_rows` (default 500). `EXPLAIN` output is
-  not cursor-capped; it is one plan.
+  `limit` defaults to 200 and is capped at 500 (`data_max_rows`). `EXPLAIN` output is one
+  plan and is not cursor-capped.
 - Bytes: the relay stops encoding at `max_response_bytes` (Lambda's synchronous response
   limit is 6 MB, far above it); an oversized answer is `limit_exceeded` naming the limit.
 - Query text: `data_max_query_bytes` (16 KB).
-- Rate and concurrency: Sonda's per-identity limits; the function's reserved concurrency of 2
-  bounds the total per database server.
+- Rate and concurrency: Sonda's per-identity limits; the function's reserved concurrency
+  bounds the total per database server. A call over it fails with `rate_limited`.
 
 ### Scope and grants
 
@@ -130,37 +157,58 @@ Allowed, because timing a slow application query is one of the two main uses.
 - Several databases on one server (D) share one relay but not a binding: each database a
   person may be granted separately is its own service (for example one per tenant). This keeps
   the grant table unchanged; a binding with a list of databases would need a new grant level.
-- Endpoint: `POST /v1/services/{s}/data/query` dispatches on the binding's dialect; the body
-  carries `sql` and `limit` for `postgres-sql`. CLI: `sonda data sql <service> '<SQL>'` (or
-  `-` for stdin). `data/schema` is not served for SQL: the agent reads `information_schema`
-  with the same grant.
+- Endpoint: `POST /v1/services/{s}/data/sql` with `{sql, limit}`. CLI: `sonda data sql
+  <service> '<SQL>'` (or `-` for stdin). `data/schema` and `data/query` stay GraphQL-only;
+  the agent reads `information_schema` with the same grant.
 - Results: rows as JSON objects with every string redacted, `meta.untrusted` on the rows, the
   script's cell rules (bytea as `\x` hex, `int8` and `numeric` as strings, non-finite floats
   as strings). A repeated column name is `invalid_query`.
 
-### Audit
+### Audit and the invoker's identity
 
-- Sonda's audit record of the request: identity, endpoint, service, environment, the exact
+The relay's log must name who asked, and a direct invoke by anyone else who can call the
+function (an account administrator) must neither run a query unaudited nor appear as
+somebody else. Lambda does not tell a function who invoked it, so the identity cannot come
+from the invoke itself or from a field the caller fills in.
+
+- **Request token.** For every call Sonda signs a JWT with its issuer key (the key AWS already
+  trusts for its role): `iss` the issuer, `sub` `sonda`, `aud` `sonda-sql-relay:<function
+  name>`, a lifetime of 60 seconds, `jti` the request ID, and the claims `identity` (the Sonda
+  identity name), `service`, `environment`, `database` and `request` (the SHA-256 of the exact
+  request body: database, SQL and limit).
+- **The relay verifies** the signature against the issuer's JWKS (fetched over NAT and cached;
+  an unknown key ID refetches it at most once a minute), the issuer, audience (its own
+  function name from the Lambda environment), lifetime, and that `database` and `request`
+  match the body it was given. Anything else is refused before any connection, and the
+  refusal is logged without an identity. The `aud` keeps the token useless at AWS STS
+  (`sts.amazonaws.com`) and an STS token useless here, and ties it to one function.
+- **What this gives.** Only a request Sonda authorized and audited runs, and the identity
+  in the relay's log is the one Sonda verified, not one the caller asserted. A token
+  captured in flight runs only the same query, on the same database, within its minute. An
+  administrator who changes the function's code or configuration can still bypass it; that
+  is visible in CloudTrail and out of scope.
+- **Sonda's audit record** of the request: identity, endpoint, service, environment, the exact
   SQL sent, duration, rows, truncated, outcome, including guard refusals. Results are never
   stored. The SQL can hold personal data (filter values), like the audited GraphQL.
-- The relay logs one line before it runs a query and one after (request ID, the identity
-  name Sonda passes, database, outcome, rows, `executionMs`; the SQL in the first line) to
-  CloudWatch Logs in the database's account. This second record survives a Sonda crash
-  mid-query, and Sonda can serve it as a `logs` binding of the same service.
+- **The relay's log** (CloudWatch Logs in the database's account): one line before the query
+  and one after, with the verified `identity`, `jti`, database, outcome, rows and
+  `executionMs`; the SQL in the first line. It survives a Sonda crash mid-query, and Sonda
+  can serve it as a `logs` binding of the same service.
 
 ## Mapping from the local script
 
 | Script | Sonda |
 |---|---|
-| Targets file (host, database, role, secret, CA) | Relay config per function (host, CA, per database: role, secret ARN and key, statement timeout); Sonda config: a `data` binding (`sql_function`, `database`) |
+| Targets file (host, database, role, secret, CA) | Relay config per function (host, per database: role, secret ARN and key, statement timeout); Sonda config: a `data` binding (`sql_function`, `database`) |
 | Password read by the caller's AWS profile | Password read by the relay's execution role in the database's account; no caller holds it |
 | `read-only-role` access | The only kind: role check in every transaction |
 | `session-read-only` access (a role that can write) | Dropped: the relay refuses such a role |
-| `checkQuery` | `internal/sqlguard`, same rules, test cases ported, `EXPLAIN` options listed above |
-| Role-check SQL | Same SQL in the relay |
-| Cursor and `FETCH limit+1`, default 200, max 5,000 | Same, default 200, max `data_max_rows` (500) |
+| Membership in the monitoring roles allowed | Refused (no membership at all) |
+| `checkQuery` | `internal/sqlguard`, same rules, test cases ported, `EXPLAIN` parsed |
+| Role-check SQL | Same SQL in the relay, without the membership exception |
+| Cursor and `FETCH limit+1`, default 200, max 5,000 | Same, default 200, max 500 |
 | 15 s statement timeout, 5 s lock timeout | Same; statement timeout per database, at most 60 s |
-| JSON lines to a local audit file, with a task ID | Sonda audit log and the relay's log lines; no task ID |
+| JSON lines to a local audit file, with a task ID | Sonda audit log and the relay's log lines with the verified identity; no task ID |
 | A person's yes on each use of production access | The `data` grant in the admin UI |
 
 ## Alternatives
@@ -172,71 +220,42 @@ Allowed, because timing a slow application query is one of the two main uses.
 | **Relay pod in Kubernetes**, reached through the API server's service proxy | One Deployment per cluster | Only accounts with EKS have it; A and C do not. A Lambda works the same in every account. |
 | **Public endpoint** (NLB, security group allowing Sonda's egress) | An NLB per database, a stable egress address | Puts production database ports on the internet. |
 | **IAM database authentication** instead of a password | Enabling it on each instance | Removes the password entirely; kept as an option per database, since B already has its secret and A needs an instance change for it. |
+| **Identity as a plain field of the invoke** | none | Any invoker can write any name into it; the audit would record a claim. |
 | **Separate `sql` capability** | A new grant column | `data` already has the right grant semantics (per service, no wildcard). |
 | **Real Postgres parser** (`libpg_query` via WASM) in `sqlguard` | A large dependency | The role and the read-only transaction are the guard; the lexer is a second one. Revisit if Sonda-side table allow lists are wanted. |
 
 ## What could be dropped
 
-- The relay's own `sqlguard` run (keeps Sonda's only). Invocation is IAM-gated, so only
-  Sonda and the account's administrators can call it; kept by default because it is cheap.
-- `EXPLAIN` other than `ANALYZE` and `GENERIC_PLAN`, or `executionMs`; both are small.
+- The relay's own `sqlguard` run (keeps Sonda's only). Kept: it is cheap, and the token
+  check alone would trust Sonda's guard.
+- `EXPLAIN` options other than `ANALYZE`, `BUFFERS` and `GENERIC_PLAN`.
 - The relay's log lines (Sonda's audit alone; loses the record of a query in flight during a
   Sonda crash).
-- Second-cut and later targets (C, D) until someone needs them; each is one more function,
-  role and binding.
 
 ## Rollout
 
-1. Sonda: `sqlguard`, `cmd/sonda-sql-relay`, the binding, endpoint, CLI and skill section;
-   tests against a local Postgres with a read-only and a writing role (the writing one must
-   be refused), `EXPLAIN` cases, and the ported guard cases.
+1. Sonda: `sqlguard`, `cmd/sonda-sql-relay`, request tokens, the binding, endpoint, CLI and
+   skill section; tests against a local Postgres with a read-only and a writing role (the
+   writing one, and one in `pg_read_all_stats`, must be refused), `EXPLAIN` cases, token
+   cases and the ported guard cases.
 2. Infrastructure, per account (operator's repos): the read-only role and its secret
    readable by the relay's execution role only, the function in the database's VPC with a
-   security-group rule to the database and a path to Secrets Manager and CloudWatch Logs (NAT
-   or VPC endpoints), and `lambda:InvokeFunction` on it for Sonda's role.
+   security-group rule to the database, its reserved concurrency, and
+   `lambda:InvokeFunction` on it for Sonda's role. The function's code is built from a pinned
+   Sonda commit.
 3. Sonda config: the binding on each database's existing service, a grant to the identities
    that may read it.
 4. Rollback: an older Sonda fails to load a config with a `sql_function` binding; remove the
    binding before rolling back.
 
-## Open questions
+## Decisions
 
-- Is the relay as a Lambda per database server acceptable, with its code built from a pinned
-  Sonda commit by the infrastructure repo (Sonda has no release artifacts)?
-- Default row limit 200 and `data_max_rows` 500 (the script allowed up to 5,000).
-- Do the target VPCs reach Secrets Manager and CloudWatch Logs from private subnets (NAT or
-  endpoints)? Not verified; the infrastructure step checks it per account.
-
-```form
-- id: first-cut
-  type: multichoice
-  label: Which targets go into the first cut?
-  options:
-    - value: A
-      label: A, production database of the ECS application (recommended)
-    - value: B
-      label: B, the control-plane Aurora database (recommended)
-    - value: C
-      label: C, the test database in the third account
-    - value: D
-      label: D, tenant databases
-- id: network
-  type: choice
-  label: How should Sonda reach the private databases?
-  required: true
-  options:
-    - value: lambda
-      label: Relay Lambda in each database's VPC (recommended)
-      description: Works in every account; invoked with Sonda's existing per-account role.
-    - value: keep-script
-      label: Keep the local script and one-off tasks
-      description: No work; reads stay on machines with the VPN and an AWS profile.
-- id: row-limit
-  type: choice
-  label: Row cap per query
-  options:
-    - value: "500"
-      label: Default 200, at most 500 (recommended)
-    - value: "5000"
-      label: Default 200, at most 5,000, as the script allows
-```
+| Question | Decision |
+|---|---|
+| First cut | A and B; C and D later |
+| Network path | A relay Lambda in each database's VPC |
+| Row cap | Default 200, at most 500 |
+| Monitoring roles | None: the relay refuses a role with any membership |
+| Load on A | Statement timeout 15 s, one query at a time |
+| Audit identity | From a token Sonda signs per request, verified by the relay |
+| `EXPLAIN` | The explained statement is parsed and checked like any query |
