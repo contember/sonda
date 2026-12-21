@@ -37,7 +37,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Wildcard grants | `*` as a whole project, environment or capability of a project grant, matched on each request; never for `data`; stored in `identity_wildcard_grants` | Patterns like `eng*`; expanding `*` into exact grants when saved; `*` for data | Granting a whole project or one capability everywhere should not take a click per cell, and it should keep working as projects are added. Whole-position matching keeps each grant's reach readable. Data stays named per service. A separate table needs no migration, and an older Sonda ignores it instead of failing on the `*` capability. |
 | Write protection for data | A read-only Contember role, plus Sonda refusing any key whose schema can write | Trust the configuration | Two independent layers. A key with write rights would make every guard bug a write bug. |
 | SQL data | Agent-written PostgreSQL (`postgres-sql`) under the `data` capability: one `SELECT`, `WITH` or `EXPLAIN` of one, checked by `internal/sqlguard`, run by `sonda-sql-relay` as a read-only role it checks in every transaction | A capability of its own; a fixed catalog of queries; a connection from Sonda | The `data` grant already has the right scope (one service environment, no wildcard). Questions about data and query plans are open-ended. The role check makes a read-only credential verifiable, which section 1 once said a raw connection could not offer. |
-| SQL audit identity | A JWT Sonda signs per request (identity, service, environment, database, SHA-256 of the request; audience the function; 60 s), verified by the relay against Sonda's JWKS | The identity as a plain field of the invoke | Lambda does not tell a function who invoked it, and any principal allowed to invoke could write any name into a field. A signed request makes an unaudited or spoofed call fail. |
+| SQL audit identity | A JWT Sonda signs per request (identity, service, environment, database, SHA-256 of the request; audience the function's ARN; 60 s; one run per warm instance), verified by the relay against Sonda's JWKS | The identity as a plain field of the invoke | Lambda does not tell a function who invoked it, and any principal allowed to invoke could write any name into a field. A signed request makes an unaudited or spoofed call fail. |
 | Code structure | Small backend interfaces per capability in `query` (`errorBackend`, `logBackend`, `metricBackend`, `traceBackend`) | Use cases calling concrete clients directly | Each capability has several backends. The use cases stay shared; each backend binds its typed scope and client. |
 | Sentry traces | The spans dataset of the organization events endpoint, with the project and environment as parameters and a post-check of every span | Project-scoped endpoints | Sentry has no project-scoped span search. The parameters are ANDed with the query text, and the post-check catches a filter that Sentry did not apply. |
 | Better Stack errors | Own connector over its Errors and Telemetry APIs | Sentry connector pointed at Better Stack | No Sentry-compatible read API: Better Stack ingests events from Sentry SDKs, but `/api/0/...` answers 404. |
@@ -1507,15 +1507,15 @@ design and its alternatives are in `docs/plans/sql-data.md`. Four layers:
 
 1. **The database role**, one per database: `SELECT` grants only, `default_transaction_read_only
    = on` as its setting, no ownership, no `CREATE`, no `EXECUTE` on `SECURITY DEFINER`
-   functions outside `pg_catalog`, no `SELECT` on `pg_authid`, and no role membership at all:
+   functions outside `pg_catalog`, no `SELECT` on `pg_authid` or its columns, and no role membership at all:
    `pg_read_all_stats` and `pg_monitor` would show every session's SQL with its values. Grants,
    views and row-level security narrow it further.
 2. **The role check.** In every query's transaction the relay lists what lets the role write
    or read beyond that, and refuses to run anything when the list is not empty.
 3. **The transaction.** `BEGIN READ ONLY`, a statement timeout per database (default 15 s, at
-   most 60 s), `lock_timeout` 5 s, `idle_in_transaction_session_timeout` 30 s, always rolled
-   back. The query goes through the extended protocol, so Postgres refuses a second
-   statement.
+   most 60 s), `lock_timeout` 5 s, `idle_in_transaction_session_timeout` 30 s,
+   `standard_conforming_strings` on, always rolled back. The query goes through the extended
+   protocol, so Postgres refuses a second statement.
 4. **`internal/sqlguard`**, in Sonda and again in the relay: one statement starting with
    `SELECT` or `WITH`, or `EXPLAIN` with the options `ANALYZE`, `VERBOSE`, `COSTS`,
    `SETTINGS`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT` of a
@@ -1527,17 +1527,21 @@ design and its alternatives are in `docs/plans/sql-data.md`. Four layers:
    accepted query checks the same again.
 
 **Request tokens.** Sonda signs every request with its issuer key: `sub` `sonda`, `aud`
-`sonda-sql-relay:<function>`, 60 seconds, `jti` the request ID, and `identity`, `service`,
+`sonda-sql-relay:<function ARN>` (unqualified, built from the source's region and account;
+Sonda invokes that ARN), 60 seconds, `jti` the request ID, and `identity`, `service`,
 `environment`, `database` and `request` (base64url SHA-256 of the database, SQL, limit and
-byte cap). The relay verifies the signature against `<issuer>/.well-known/jwks.json` (cached;
-an unknown key ID refetches at most once a minute), the issuer, audience, lifetime and the
-request digest before it connects. A direct invoke without Sonda's signature runs nothing, and
-the relay's log names the identity Sonda verified. The `aud` keeps the token useless at AWS
-STS and an STS token useless at the relay.
+byte cap). The relay verifies the signature against `<issuer>/.well-known/jwks.json` (keys
+trusted for 5 minutes, then refetched, failing closed; an unknown key ID or a failed fetch
+refetches at most every 30 s), the issuer, audience (its ARN from the invoke's context),
+lifetime and the request digest before it connects, and a warm instance refuses a `jti` it
+already ran. A direct invoke without Sonda's signature runs nothing, and the relay's log names
+the identity Sonda verified. The `aud` keeps the token useless at AWS STS and an STS token
+useless at the relay.
 
 **Limits.** A `SELECT` runs through a cursor and `FETCH limit+1`: `limit` defaults to 200,
 at most `data_max_rows` and 500; the response says `truncated`. `EXPLAIN` output is one plan.
-The relay stops at `max_response_bytes` (at most 4 MiB) with `limit_exceeded`. The query text
+The relay stops at `max_response_bytes` (at most 4 MiB) with `limit_exceeded`, a single row
+before it is read. The query text
 is limited to `data_max_query_bytes`. The function's reserved concurrency bounds the load per
 database server; a throttled invoke is `rate_limited`.
 
@@ -1546,12 +1550,15 @@ database server; a throttled invoke is `rate_limited`.
 as `\x` hex and the rest as the text Postgres prints), every string redacted,
 `data.truncated`, and `data.executionMs`, the time of the statement alone in the database.
 `meta.untrusted` marks the rows and column names. Errors of the query or its limits are
-`invalid_query`, `limit_exceeded` and `timeout`; a refused token, a role that is not read-only
-or a failing database are `upstream_error`.
+`invalid_query`, `limit_exceeded` and `timeout` (statement or lock timeout); a refused token, a
+role that is not read-only or a failing database are `upstream_error`. Error messages are
+redacted like rows.
 
-**Audit.** Sonda's record holds `sql <function>/<database> id=<jti> limit=<n> <sql>`. The relay
-logs a line before the query and one after (verified identity, `jti`, database, outcome, rows,
-`executionMs`; the SQL in the first) to CloudWatch Logs in the database's account.
+**Audit.** Sonda's record holds `sql <function>/<database> id=<jti> limit=<n> outcome=<o>
+rows=<n> truncated=<bool> <sql>`, guard refusals and relay errors included. The relay logs a
+line before the query and one after (verified identity, `jti`, database, outcome, rows,
+`executionMs`, a database error's SQLSTATE but not its message; the SQL in the first) to
+CloudWatch Logs in the database's account.
 
 **Deployment.** Build `GOOS=linux GOARCH=arm64 go build -tags lambda.norpc -o bootstrap
 ./cmd/sonda-sql-relay` for the `provided.al2023` runtime. The function needs the database's

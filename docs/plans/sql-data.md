@@ -88,7 +88,7 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
 1. **Database role**, one per database. A login role with `SELECT` grants only,
    `default_transaction_read_only = on` as a role setting, no ownership, no `CREATE`, no
    `EXECUTE` on `SECURITY DEFINER` functions outside `pg_catalog`, no `SELECT` on
-   `pg_authid`, and **no role membership at all**. The monitoring roles are not allowed
+   `pg_authid` or any of its columns, and **no role membership at all**. The monitoring roles are not allowed
    either: `pg_read_all_stats` and `pg_monitor` show the full SQL text of every session in
    `pg_stat_activity` and `pg_stat_statements`, other databases' and users' included, with
    their literal values. Narrowing inside the database (tables, columns, rows) is done here
@@ -98,8 +98,11 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
    (`forbidden`, nothing run) if it lists any problem.
 3. **Transaction.** `BEGIN TRANSACTION READ ONLY`, `SET LOCAL statement_timeout`,
    `lock_timeout = 5s`, `idle_in_transaction_session_timeout = 30s`,
-   `application_name = 'sonda'`; always `ROLLBACK`. The query text goes through the extended
-   protocol (pgx, one prepared statement), so Postgres itself refuses a second statement.
+   `standard_conforming_strings = on` (the guard reads string literals that way), the
+   connection's `application_name` `sonda-sql-relay`; always `ROLLBACK`. The query text goes
+   through the extended protocol (pgx, one prepared statement), so Postgres itself refuses a
+   second statement. One protocol message over the byte cap plus 1 MiB fails before it is read
+   into memory (`limit_exceeded`).
 4. **`sqlguard`.** One statement, `SELECT`, `WITH`, or `EXPLAIN` of one of those; literals,
    quoted identifiers and nested comments blanked before matching; the words `INSERT`,
    `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO` and row locks (`FOR UPDATE/SHARE`)
@@ -175,26 +178,38 @@ from the invoke itself or from a field the caller fills in.
 
 - **Request token.** For every call Sonda signs a JWT with its issuer key (the key AWS already
   trusts for its role): `iss` the issuer, `sub` `sonda`, `aud` `sonda-sql-relay:<function
-  name>`, a lifetime of 60 seconds, `jti` the request ID, and the claims `identity` (the Sonda
-  identity name), `service`, `environment`, `database` and `request` (the SHA-256 of the exact
-  request body: database, SQL and limit).
-- **The relay verifies** the signature against the issuer's JWKS (fetched over NAT and cached;
-  an unknown key ID refetches it at most once a minute), the issuer, audience (its own
-  function name from the Lambda environment), lifetime, and that `database` and `request`
-  match the body it was given. Anything else is refused before any connection, and the
-  refusal is logged without an identity. The `aud` keeps the token useless at AWS STS
-  (`sts.amazonaws.com`) and an STS token useless here, and ties it to one function.
+  ARN>` (unqualified: account, region and name), a lifetime of 60 seconds, `jti` the request
+  ID, and the claims `identity` (the Sonda identity name), `service`, `environment`,
+  `database` and `request` (the SHA-256 of the exact request body: database, SQL, limit and
+  byte cap). Sonda invokes the function by that ARN.
+- **The relay verifies** the signature against the issuer's JWKS (fetched over NAT and
+  trusted for 5 minutes, the JWKS `max-age`; a key removed from Sonda stops verifying within
+  them, and a JWKS that cannot be fetched then fails closed; an unknown key ID or a failed
+  fetch refetches at most every 30 seconds), the issuer, audience (its own ARN from the
+  invoke's context), lifetime, and that `database` and `request` match the body it was given.
+  Anything else is refused before any connection, and the refusal is logged without an
+  identity. The `aud` keeps the token useless at AWS STS (`sts.amazonaws.com`) and an STS
+  token useless here, and ties it to one function in one account.
+- **One run per token.** A warm instance remembers the `jti` of every token it ran until it
+  expires and refuses it again. Another instance of the function does not see that list, so
+  a token captured in flight can still run the same query once more on a cold instance
+  within its minute; a shared store would close that and is not worth a table per account
+  at reserved concurrency 1 or 2.
 - **What this gives.** Only a request Sonda authorized and audited runs, and the identity
   in the relay's log is the one Sonda verified, not one the caller asserted. A token
   captured in flight runs only the same query, on the same database, within its minute. An
   administrator who changes the function's code or configuration can still bypass it; that
   is visible in CloudTrail and out of scope.
-- **Sonda's audit record** of the request: identity, endpoint, service, environment, the exact
-  SQL sent, duration, rows, truncated, outcome, including guard refusals. Results are never
-  stored. The SQL can hold personal data (filter values), like the audited GraphQL.
+- **Sonda's audit record** of the request: identity, endpoint, service, environment and one
+  line `sql <function>/<database> id=<jti> limit=<n> outcome=<ok or error code> rows=<n>
+  truncated=<bool> <sql>`, written for guard refusals and relay errors too. Results are never
+  stored. The SQL can hold personal data (filter values), like the audited GraphQL. An error
+  message from the database can quote a value; Sonda applies its redaction rules to it as to
+  rows.
 - **The relay's log** (CloudWatch Logs in the database's account): one line before the query
   and one after, with the verified `identity`, `jti`, database, outcome, rows and
-  `executionMs`; the SQL in the first line. It survives a Sonda crash mid-query, and Sonda
+  `executionMs`; the SQL in the first line. A database error is logged by its SQLSTATE only,
+  since its message can quote row values. It survives a Sonda crash mid-query, and Sonda
   can serve it as a `logs` binding of the same service.
 
 ## Mapping from the local script
