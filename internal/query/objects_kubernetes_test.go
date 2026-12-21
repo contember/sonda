@@ -31,7 +31,7 @@ func namespaceObjects(t *testing.T) kubernetesObjects {
 		deployments: decode[kubernetes.Deployment](t, `[
 			{"metadata":{"name":"engine-api","namespace":"engine"},"spec":{"replicas":3,"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":"25%","maxUnavailable":0}},
 			 "template":{"metadata":{"labels":{"app":"engine-api","version":"v2"}},"spec":{
-			  "containers":[{"name":"app","image":"engine:2","env":[{"name":"API_KEY","value":"env-s3cr3t"},{"name":"DB_PASSWORD","valueFrom":{"secretKeyRef":{"name":"db","key":"password"}}}],
+			  "containers":[{"name":"app","image":"engine:2","env":[{"name":"API_KEY","value":"env-s3cr3t"},{"name":"DB_PASSWORD","valueFrom":{"secretKeyRef":{"name":"db","key":"password"}}},{"name":"LOG_LEVEL","valueFrom":{"configMapKeyRef":{"name":"engine-env","key":"level"}}}],
 			   "envFrom":[{"configMapRef":{"name":"engine-env"}},{"secretRef":{"name":"engine-secrets"}}],
 			   "ports":[{"name":"http","containerPort":8080}],"readinessProbe":{"httpGet":{"path":"/healthz","port":"http"}},
 			   "resources":{"requests":{"cpu":"250m"},"limits":{"memory":"1Gi"}}}],
@@ -104,7 +104,7 @@ func TestRelateObjectsKeepsTheServiceOnly(t *testing.T) {
 		t.Errorf("condition message is not redacted: %q", d.Conditions[0].Message)
 	}
 	app := d.Containers[0]
-	if fmt.Sprintln(app.Env, app.SecretEnv, app.EnvFrom, app.Ports, app.Probes["readiness"]) != "[API_KEY] [DB_PASSWORD] [ConfigMap/engine-env Secret/engine-secrets] [http 8080/TCP] http :http/healthz delay=0s period=10s failures=3\n" {
+	if fmt.Sprintln(app.Env, app.SecretEnv, app.EnvRefs, app.EnvFrom, app.Ports, app.Probes["readiness"]) != "[API_KEY LOG_LEVEL] [DB_PASSWORD] map[DB_PASSWORD:Secret/db:password LOG_LEVEL:ConfigMap/engine-env:level] [ConfigMap/engine-env Secret/engine-secrets] [http 8080/TCP] http :http/healthz delay=0s period=10s failures=3\n" {
 		t.Errorf("container = %+v", app)
 	}
 	if fmt.Sprint(related.configMaps) != "[engine-env engine-files]" {

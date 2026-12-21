@@ -242,6 +242,13 @@ func writeContainerSpecs(w io.Writer, containers []api.ContainerSpec) {
 		if len(c.SecretEnv) > 0 {
 			fmt.Fprintf(w, "      env from secrets %s\n", strings.Join(c.SecretEnv, " "))
 		}
+		if len(c.EnvRefs) > 0 {
+			refs := make([]string, 0, len(c.EnvRefs))
+			for _, name := range slices.Sorted(maps.Keys(c.EnvRefs)) {
+				refs = append(refs, name+"<-"+c.EnvRefs[name])
+			}
+			fmt.Fprintf(w, "      env refs %s\n", strings.Join(refs, " "))
+		}
 		if len(c.EnvFrom) > 0 {
 			fmt.Fprintf(w, "      env from %s\n", strings.Join(c.EnvFrom, " "))
 		}

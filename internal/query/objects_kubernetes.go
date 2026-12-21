@@ -511,6 +511,13 @@ func (s *Service) conditions(conditions []kubernetes.StatusCondition) []api.Obje
 	return result
 }
 
+func setEnvRef(spec *api.ContainerSpec, name, ref string) {
+	if spec.EnvRefs == nil {
+		spec.EnvRefs = map[string]string{}
+	}
+	spec.EnvRefs[name] = ref
+}
+
 // containerSpecs describes the containers of a template. Env holds names only.
 func containerSpecs(t kubernetes.PodTemplate) []api.ContainerSpec {
 	var result []api.ContainerSpec
@@ -518,9 +525,14 @@ func containerSpecs(t kubernetes.PodTemplate) []api.ContainerSpec {
 		spec := api.ContainerSpec{Name: c.Name, Image: c.Image, Init: init,
 			Requests: c.Resources.Requests, Limits: c.Resources.Limits}
 		for _, e := range c.Env {
-			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+			switch {
+			case e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil:
 				spec.SecretEnv = append(spec.SecretEnv, e.Name)
-			} else {
+				setEnvRef(&spec, e.Name, "Secret/"+e.ValueFrom.SecretKeyRef.Name+":"+e.ValueFrom.SecretKeyRef.Key)
+			case e.ValueFrom != nil && e.ValueFrom.ConfigMapKeyRef != nil:
+				spec.Env = append(spec.Env, e.Name)
+				setEnvRef(&spec, e.Name, "ConfigMap/"+e.ValueFrom.ConfigMapKeyRef.Name+":"+e.ValueFrom.ConfigMapKeyRef.Key)
+			default:
 				spec.Env = append(spec.Env, e.Name)
 			}
 		}
