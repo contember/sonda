@@ -46,6 +46,8 @@ type Connectors struct {
 	Grafana map[string]*grafana.Client
 	// Handshake reads TLS and SSH handshakes of public hosts; it is bound to no source.
 	Handshake *handshake.Prober
+	// Issuer signs the request tokens of SQL relays; nil without the identity section.
+	Issuer *issuer.Issuer
 }
 
 // NewConnectors builds the clients. identity is Sonda's own identity, nil without the identity
@@ -71,6 +73,7 @@ func NewConnectors(cfg *config.Config, identity *issuer.Issuer) (Connectors, err
 		sourceURLs = append(sourceURLs, src.Origins()...)
 	}
 	c.Handshake = handshake.New(handshake.Options{SourceURLs: sourceURLs})
+	c.Issuer = identity
 	// One AWS configuration per aws source, shared by its CloudWatch client and by the sources
 	// that authenticate to EKS with it, so they share one credential cache.
 	awsConfigs := map[string]sdkaws.Config{}

@@ -308,6 +308,18 @@ projects:
   #             stage: live
   #             entities: [Order, Product]
   #             deny_fields: ["*.email", Customer.phone]
+  #
+  # An aws source serves the data capability as read-only SQL (dialect postgres-sql) through a
+  # sonda-sql-relay Lambda function in the database's VPC (docs/design.md section 6,
+  # "PostgreSQL"). It needs the identity section: the relay runs only requests Sonda signed.
+  # The source's role needs lambda:InvokeFunction on the function.
+  #     shop-db:
+  #       environments:
+  #         production:
+  #           data:
+  #             source: aws-prod
+  #             sql_function: shop-sql-relay
+  #             database: shop
 
 # Server defaults; each identity can override them in the admin UI.
 limits:

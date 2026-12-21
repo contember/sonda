@@ -111,6 +111,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda rules <svc>` | The alerting and recording rules behind them: query, `for`, labels, health, last error, state |
 | `sonda workflows <svc> [--workflow W]`, `sonda workflow <svc> <workflow> <instance>` | Cloudflare Workflows of the service's Worker script, their instances, one instance with its steps |
 | `sonda data schema/query <svc>` | Application data (read-only GraphQL) |
+| `sonda data sql <svc> '<sql>'` | Application data (read-only PostgreSQL through a relay; `EXPLAIN ANALYZE` allowed) |
 | `sonda handshake tls/ssh <host> [-p port]` | Certificate chain and key exchange group of a public TLS server, or the host keys of a public SSH server; needs the `handshake` grant |
 | `sonda dashboard <uid> [--source S]` | Panels, template variables and query text of a Grafana dashboard, never its data; needs the `dashboards` grant |
 
@@ -552,7 +553,7 @@ The CLI is a thin client over the API in `api/`. All endpoints need
 | `GET /v1/services/{s}/metrics`, `/signals/{name}`; `POST /metrics/query` | `metrics` |
 | `POST /v1/services/{s}/traces/search`, `/traces/query`; `GET /traces/{id}` | `traces` |
 | `GET /v1/services/{s}/workflows`, `/workflows/{w}/instances`, `/workflows/{w}/instances/{id}` | `workflows` |
-| `GET /v1/services/{s}/data/schema`; `POST /data/query` | `data` |
+| `GET /v1/services/{s}/data/schema`; `POST /data/query`; `POST /data/sql` | `data` |
 | `GET /v1/handshake/tls`, `/v1/handshake/ssh`, `/v1/jwks` | `handshake` |
 | `GET /v1/dashboards/{uid}` (`source` when several `grafana` sources) | `dashboards` |
 | `GET /v1/results/{id}` | the identity that created it |

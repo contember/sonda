@@ -20,9 +20,9 @@ import (
 func (a *app) dataCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "data",
-		Short: "Read application data of a service (read-only GraphQL)",
+		Short: "Read application data of a service (read-only GraphQL or SQL)",
 	}
-	cmd.AddCommand(a.dataSchemaCmd(), a.dataQueryCmd())
+	cmd.AddCommand(a.dataSchemaCmd(), a.dataQueryCmd(), a.dataSQLCmd())
 	return cmd
 }
 
@@ -82,6 +82,38 @@ func (a *app) dataQueryCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&file, "file", "f", "", "read the query from a file (- for stdin)")
 	cmd.Flags().StringVar(&varsFile, "vars", "", "JSON file with variables")
 	cmd.Flags().StringArrayVar(&vars, "var", nil, "variable name=text (a string) or name:=json (a number, boolean, list or object) (repeatable)")
+	return cmd
+}
+
+func (a *app) dataSQLCmd() *cobra.Command {
+	var env, file string
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "sql <service> [<sql>]",
+		Short: "Run one read-only SQL statement against the service's database",
+		Long: "Run one read-only SQL statement against the service's database (dialect postgres-sql,\n" +
+			"see describe): a SELECT, a WITH, or an EXPLAIN of one, e.g. EXPLAIN (ANALYZE, BUFFERS).\n" +
+			"It runs in a read-only transaction with a statement timeout; at most --limit rows come\n" +
+			"back. Parameters ($1) are not supported: write the values into the query. Read the\n" +
+			"statement from the argument, from --file, or from stdin with --file -. Read the schema\n" +
+			"from information_schema.",
+		Example: `  sonda data sql shop-db -e production 'SELECT status, count(*) FROM orders GROUP BY 1'
+  sonda data sql shop-db 'EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42'
+  sonda data sql shop-db -f slow.sql --limit 50`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sql, err := queryText(args[1:], file, cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			return send(a, cmd, "/v1/services/"+url.PathEscape(args[0])+"/data/sql", api.DataSQLRequest{
+				Environment: env, SQL: sql, Limit: limit,
+			}, renderDataSQL)
+		},
+	}
+	cmd.Flags().StringVarP(&env, "env", "e", "", "environment (optional when only one is available)")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "read the statement from a file (- for stdin)")
+	cmd.Flags().IntVar(&limit, "limit", 0, "at most this many rows (default 200)")
 	return cmd
 }
 
@@ -184,4 +216,36 @@ func renderDataQuery(w io.Writer, resp api.Response[api.DataQueryResult]) {
 	}
 	out.WriteByte('\n')
 	_, _ = out.WriteTo(w)
+}
+
+// renderDataSQL prints a header, then one tab-separated line per row: JSON cells, strings
+// unquoted.
+func renderDataSQL(w io.Writer, resp api.Response[api.DataSQLResult]) {
+	fmt.Fprintf(w, "# %s/%s: %d rows in %.1f ms", resp.Meta.Service, resp.Meta.Environment, len(resp.Data.Rows), resp.Data.ExecutionMs)
+	if resp.Data.Truncated {
+		fmt.Fprint(w, " (truncated at the limit)")
+	}
+	fmt.Fprintln(w)
+	names := make([]string, len(resp.Data.Columns))
+	for i, c := range resp.Data.Columns {
+		names[i] = c.Name
+	}
+	fmt.Fprintln(w, strings.Join(names, "\t"))
+	for _, row := range resp.Data.Rows {
+		var cells []json.RawMessage
+		if err := json.Unmarshal(row, &cells); err != nil {
+			fmt.Fprintln(w, string(row))
+			continue
+		}
+		text := make([]string, len(cells))
+		for i, cell := range cells {
+			var s string
+			if json.Unmarshal(cell, &s) == nil {
+				text[i] = s
+			} else {
+				text[i] = string(cell)
+			}
+		}
+		fmt.Fprintln(w, strings.Join(text, "\t"))
+	}
 }

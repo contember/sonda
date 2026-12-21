@@ -7,7 +7,7 @@ service-centric interface to production telemetry in Sentry, Better Stack error 
 Loki, Prometheus, Cloudflare Workers Observability, log objects in Cloudflare R2, AWS CloudWatch
 and Grafana Tempo, to the instances of Cloudflare Workflows, to what runs in Kubernetes and ECS
 the scans of its images in ECR and the versions, maintenance and expiry of its managed AWS
-resources, to application data in Contember projects, to the TLS and SSH handshakes and
+resources, to application data in Contember projects and PostgreSQL databases, to the TLS and SSH handshakes and
 public JSON Web Key Sets of public hosts, and to the panels and queries of Grafana dashboards.
 It stores no telemetry and no data. It queries sources on demand, enforces per-service
 authorization, and returns compact, evidence-carrying responses.
@@ -36,6 +36,8 @@ authorization, and returns compact, evidence-carrying responses.
 | Data grant scope | Per service environment, stored in `identity_service_grants` | Per project environment, like the other capabilities | Data is the most sensitive capability; a project can hold services whose data an agent must not read. A separate table needs no migration, and an older Sonda ignores it. |
 | Wildcard grants | `*` as a whole project, environment or capability of a project grant, matched on each request; never for `data`; stored in `identity_wildcard_grants` | Patterns like `eng*`; expanding `*` into exact grants when saved; `*` for data | Granting a whole project or one capability everywhere should not take a click per cell, and it should keep working as projects are added. Whole-position matching keeps each grant's reach readable. Data stays named per service. A separate table needs no migration, and an older Sonda ignores it instead of failing on the `*` capability. |
 | Write protection for data | A read-only Contember role, plus Sonda refusing any key whose schema can write | Trust the configuration | Two independent layers. A key with write rights would make every guard bug a write bug. |
+| SQL data | Agent-written PostgreSQL (`postgres-sql`) under the `data` capability: one `SELECT`, `WITH` or `EXPLAIN` of one, checked by `internal/sqlguard`, run by `sonda-sql-relay` as a read-only role it checks in every transaction | A capability of its own; a fixed catalog of queries; a connection from Sonda | The `data` grant already has the right scope (one service environment, no wildcard). Questions about data and query plans are open-ended. The role check makes a read-only credential verifiable, which section 1 once said a raw connection could not offer. |
+| SQL audit identity | A JWT Sonda signs per request (identity, service, environment, database, SHA-256 of the request; audience the function; 60 s), verified by the relay against Sonda's JWKS | The identity as a plain field of the invoke | Lambda does not tell a function who invoked it, and any principal allowed to invoke could write any name into a field. A signed request makes an unaudited or spoofed call fail. |
 | Code structure | Small backend interfaces per capability in `query` (`errorBackend`, `logBackend`, `metricBackend`, `traceBackend`) | Use cases calling concrete clients directly | Each capability has several backends. The use cases stay shared; each backend binds its typed scope and client. |
 | Sentry traces | The spans dataset of the organization events endpoint, with the project and environment as parameters and a post-check of every span | Project-scoped endpoints | Sentry has no project-scoped span search. The parameters are ANDed with the query text, and the post-check catches a filter that Sentry did not apply. |
 | Better Stack errors | Own connector over its Errors and Telemetry APIs | Sentry connector pointed at Better Stack | No Sentry-compatible read API: Better Stack ingests events from Sentry SDKs, but `/api/0/...` answers 404. |
@@ -48,7 +50,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Admin UI | Server-rendered `html/template` + htmx, embedded in `sonda-server` | React SPA | No JS toolchain, one binary. The UI is a few forms and tables. |
 | Provider secrets | Environment variable references in YAML (`${NAME}`, or a file named by `NAME_FILE`); the AWS default credential chain | Encrypted in the database | No key management in v1. An encryption key would sit next to the database anyway. A credential written into the file is accepted but warned about by `check` and `serve`. |
 | Cloud credentials | Sonda is an OIDC issuer of its own identity (`identity.issuer`); an aws source with `credentials: identity` assumes its role with `AssumeRoleWithWebIdentity` | The workload identity of the hosting platform (IRSA, a platform OIDC token); a long-lived IAM access key | Works on any platform, needs no secret at deploy time, and AWS issues only short-lived sessions. The signing key and the issuer URL become the trust anchor (section 12). |
-| Backends in a private network | Loki, Prometheus or Tempo in a Kubernetes cluster through the API server's service proxy, with `auth: eks` | A VPN or a relay inside the network | Nothing new runs in the private network; access is an IAM role, an EKS access entry and a Role on `services/proxy`. |
+| Backends in a private network | Loki, Prometheus or Tempo in a Kubernetes cluster through the API server's service proxy, with `auth: eks`; PostgreSQL through a `sonda-sql-relay` Lambda function in the database's VPC | A VPN or a relay inside the network | Nothing new runs in the private network; access is an IAM role, an EKS access entry and a Role on `services/proxy`. SQL is the exception: the service proxy carries HTTP only and exists only where EKS runs, and the RDS Data API serves neither RDS instances nor T instance classes, so a relay is the only path that does not expose the database. It is a function, not a server, invoked only through IAM, and it runs only requests Sonda signed (section 6, "PostgreSQL"). |
 | Internal storage | SQLite (`modernc.org/sqlite`, pure Go) by default; Postgres (`pgx`) when `server.database` is a `postgres://` URL | SQLite only | SQLite needs no extra service. Postgres suits deployments without a persistent volume. Both hold identities, the audit log and result handles in the same tables and run the same queries; only the schema types and the unique-violation check differ. Metadata caches live in memory. |
 | Loki/Prometheus/Tempo access | Direct connection to the native HTTP API | Through Grafana (`/api/ds/query` or the datasource proxy) | No dependency on Grafana, full API (e.g. `detected_fields`), clearer upstream errors. The Grafana datasource proxy still works as a plain `url` when Grafana is the only reachable endpoint. |
 | Range limit | Reject ranges over `max_range` with `limit_exceeded` | Silently shorten the range | A shortened range would make counts look complete when they are not. |
@@ -100,7 +102,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `loki` | Loki | logs; alerts and rules of its ruler, through `loki_source` | `url`, auth, headers |
   | `prometheus` | Prometheus, Mimir, Thanos, VictoriaMetrics, Grafana Cloud | metrics, alerts | `url`, auth, headers |
   | `cloudflare` | Workers Observability, GraphQL Analytics, R2 objects, Workflows | logs, metrics, traces, workflows | `account_id`, bearer token; `url` defaults to `https://api.cloudflare.com/client/v4`; optional `r2` with `access_key_id` and `secret_access_key` (an R2 API token) for R2 logs |
-  | `aws` | CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics and alarms, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS, ELB, Secrets Manager (metadata), EC2 and Route 53 Resolver network settings, Auto Scaling, CloudWatch Logs log groups (metadata), S3 bucket versioning and lifecycle | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
+  | `aws` | PostgreSQL through a `sonda-sql-relay` function (data), CloudWatch Logs Insights, Application Load Balancer access logs in S3, CloudWatch metrics and alarms, ECS, ECR, RDS, ElastiCache, ACM, Lambda, EKS, ELB, Secrets Manager (metadata), EC2 and Route 53 Resolver network settings, Auto Scaling, CloudWatch Logs log groups (metadata), S3 bucket versioning and lifecycle | logs, metrics, workloads, images, resources | `region`, `credentials` (`default` or `identity`), `role_arn` (optional with `default`) + `external_id`, `max_scan_bytes` (default 10 GB) |
   | `tempo` | Grafana Tempo | traces | `url`, auth, headers |
   | `kubernetes` | Kubernetes API server | workloads | `url`, bearer token; without `url`, the pod's service account (in-cluster); optional `argocd_namespace` where Argo CD Applications live |
   | `grafana` | Grafana-managed alerting, dashboards | alerts, dashboards (server-wide) | `url`, auth, headers |
@@ -152,13 +154,14 @@ Identity ──< Grant (projects × environments × capabilities)
   | `workflows` | `cloudflare` | `script`: the Worker script whose Workflows the service sees |
   | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
   | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
+  | `data` | `aws` | `sql_function` (a `sonda-sql-relay` Lambda function name in the source's region) + `database`; needs the `identity` section |
   | `audit` | `aws` | `source` only: the whole account of the source's credentials, in its region |
   | `costs` | `aws` | `source` only: the costs and budgets of the account of the source's credentials |
 
 - **Dialect**: each binding has the query dialect of its native query endpoint: `logql`,
   `promql`, `traceql`, `cloudflare-query`, `cloudflare-metric`, `r2-object`, `logs-insights`,
   `alb-access-log`, `cloudwatch-metric`, `sentry-search`, `betterstack-search`, `vercel-kql`,
-  `contember-graphql`. `describe` returns it per capability with the source type. For errors it
+  `contember-graphql`, `postgres-sql`. `describe` returns it per capability with the source type. For errors it
   is the syntax of the search query: `sentry-search` or `betterstack-search`.
 - **Signal**: a named metrics query stored without scope, in the native dialect of the
   service's metrics backend. For Prometheus it is a PromQL string, e.g. `error_rate`; Sonda
@@ -1138,6 +1141,7 @@ Every native query is scoped by `policy`, in the way that the dialect allows:
 | Cloudflare metric | No agent query text: the server builds GraphQL from a catalog | Post-check of every row's script or resource ID |
 | CloudWatch metric | No agent query text: `MetricStat` with the scope's namespace and dimensions | — |
 | Contember GraphQL | Project and stage in the URL, set by the server; the key's read-only role; `internal/gqlguard` rules | The normalized query is parsed and validated again, and the rules run on that text |
+| PostgreSQL | The database in the signed request, set by the server; the database role's grants; `internal/sqlguard` rules | The relay verifies the token, runs the guard again and checks the role in the query's transaction |
 
 Anything a scoping lexer or decoder does not understand is rejected with `invalid_query`, so
 scoping fails closed.
@@ -1494,6 +1498,69 @@ Not covered: cost inside one row budget (a `contains` filter on a large unindexe
 `totalCount` over millions of rows). Sonda's `query_timeout` cancels its own request, not
 the database query, so set a statement timeout on the engine's database role.
 
+### PostgreSQL
+
+The `data` capability reads a PostgreSQL database through `sonda-sql-relay`
+(`cmd/sonda-sql-relay`), a Lambda function in the database's VPC that serves the databases
+its configuration (`SONDA_SQL_RELAY_CONFIG`) lists on one RDS instance or Aurora cluster. The
+design and its alternatives are in `docs/plans/sql-data.md`. Four layers:
+
+1. **The database role**, one per database: `SELECT` grants only, `default_transaction_read_only
+   = on` as its setting, no ownership, no `CREATE`, no `EXECUTE` on `SECURITY DEFINER`
+   functions outside `pg_catalog`, no `SELECT` on `pg_authid`, and no role membership at all:
+   `pg_read_all_stats` and `pg_monitor` would show every session's SQL with its values. Grants,
+   views and row-level security narrow it further.
+2. **The role check.** In every query's transaction the relay lists what lets the role write
+   or read beyond that, and refuses to run anything when the list is not empty.
+3. **The transaction.** `BEGIN READ ONLY`, a statement timeout per database (default 15 s, at
+   most 60 s), `lock_timeout` 5 s, `idle_in_transaction_session_timeout` 30 s, always rolled
+   back. The query goes through the extended protocol, so Postgres refuses a second
+   statement.
+4. **`internal/sqlguard`**, in Sonda and again in the relay: one statement starting with
+   `SELECT` or `WITH`, or `EXPLAIN` with the options `ANALYZE`, `VERBOSE`, `COSTS`,
+   `SETTINGS`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT` of a
+   `SELECT` or `WITH`. Literals, quoted identifiers and nested comments are blanked first. The
+   words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO`, row locks, parameters
+   (`$1`), `U&"…"` names and functions that act outside the transaction or run SQL from a
+   string (`set_config`, `nextval`, `pg_advisory*`, `pg_notify`, `dblink*`, `query_to_*`, …)
+   are refused. A fuzz target (`go test ./internal/sqlguard -fuzz FuzzCheck`) checks that an
+   accepted query checks the same again.
+
+**Request tokens.** Sonda signs every request with its issuer key: `sub` `sonda`, `aud`
+`sonda-sql-relay:<function>`, 60 seconds, `jti` the request ID, and `identity`, `service`,
+`environment`, `database` and `request` (base64url SHA-256 of the database, SQL, limit and
+byte cap). The relay verifies the signature against `<issuer>/.well-known/jwks.json` (cached;
+an unknown key ID refetches at most once a minute), the issuer, audience, lifetime and the
+request digest before it connects. A direct invoke without Sonda's signature runs nothing, and
+the relay's log names the identity Sonda verified. The `aud` keeps the token useless at AWS
+STS and an STS token useless at the relay.
+
+**Limits.** A `SELECT` runs through a cursor and `FETCH limit+1`: `limit` defaults to 200,
+at most `data_max_rows` and 500; the response says `truncated`. `EXPLAIN` output is one plan.
+The relay stops at `max_response_bytes` (at most 4 MiB) with `limit_exceeded`. The query text
+is limited to `data_max_query_bytes`. The function's reserved concurrency bounds the load per
+database server; a throttled invoke is `rate_limited`.
+
+**Responses.** `data.columns` (name and Postgres type), `data.rows` as arrays in column order
+(booleans, int2/int4, finite floats and JSON as JSON values; int8, numeric, timestamps, bytea
+as `\x` hex and the rest as the text Postgres prints), every string redacted,
+`data.truncated`, and `data.executionMs`, the time of the statement alone in the database.
+`meta.untrusted` marks the rows and column names. Errors of the query or its limits are
+`invalid_query`, `limit_exceeded` and `timeout`; a refused token, a role that is not read-only
+or a failing database are `upstream_error`.
+
+**Audit.** Sonda's record holds `sql <function>/<database> id=<jti> limit=<n> <sql>`. The relay
+logs a line before the query and one after (verified identity, `jti`, database, outcome, rows,
+`executionMs`; the SQL in the first) to CloudWatch Logs in the database's account.
+
+**Deployment.** Build `GOOS=linux GOARCH=arm64 go build -tags lambda.norpc -o bootstrap
+./cmd/sonda-sql-relay` for the `provided.al2023` runtime. The function needs the database's
+security group, NAT or endpoints for Secrets Manager, CloudWatch Logs and Sonda's JWKS, an
+execution role that may read only its roles' secrets, a timeout above the statement timeout,
+and reserved concurrency. Sonda's aws source role needs `lambda:InvokeFunction` on it. The
+relay verifies the server against the RDS certificate authorities built into it, so it serves
+RDS and Aurora hosts only.
+
 ### Backend-neutral search
 
 `logs search` and `traces search` take structured filters that each backend translates. Values
@@ -1680,6 +1747,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `/v1/services/{s}/audit/trails` | `audit` | The trails that apply to the region and, for the account's own trails, whether they log and their latest delivery. Takes only `env`. |
 | `/v1/services/{s}/data/schema` | `data` | Entities, fields with types, relations with target and cardinality, unique fields and enums, without denied fields and entities. `entity` (repeatable) selects entities; a schema above 3/4 of `max_response_bytes` comes back as entity names only, marked `truncated` |
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
+| `POST /v1/services/{s}/data/sql` | `data` | `{env, sql, limit}` → the statement, columns, redacted rows, `truncated`, `executionMs` (dialect `postgres-sql`) |
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
 | `/v1/handshake/tls` | `handshake` | `host`, `port` (443 or 8443, default 443) → protocol, key exchange group, cipher suite, the served chain (at most 10, leaf first) with key algorithm and size, signature algorithm, issuer, validity and the leaf's names, and whether it verifies against the system roots |
 | `/v1/handshake/ssh` | `handshake` | `host`, `port` (1-65535, default 22) → banner, offered key exchanges and host key algorithms, and the host key of each type with its fingerprint |
@@ -1810,6 +1878,7 @@ sonda costs aws-account --by service,usage_type
 sonda result res_8KcW --group 2
 sonda data schema shop-api -e production
 sonda data query shop-api '{ listOrder(limit: 5, filter: {status: {eq: failed}}) { id createdAt } }'
+sonda data sql shop-db 'EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42'
 sonda handshake tls www.example.com
 sonda handshake ssh git.example.com -p 2222
 sonda dashboard shop-api --source grafana
@@ -1937,6 +2006,11 @@ Rules:
   lines, Sentry and Better Stack titles, messages, exception values and tags, and span names,
   attributes, events and status messages; `redact` in the config adds patterns. Redaction reduces risk; it is not a
   guarantee. Stack frames and metric labels are not redacted.
+- **SQL data.** The relay's database role decides what leaves the database; Sonda cannot see
+  which tables a query reads. Give the role only the columns an agent needs, never membership
+  of `pg_read_all_stats` or `pg_monitor`. `EXPLAIN ANALYZE` executes the query on the primary;
+  the statement timeout and the function's reserved concurrency bound its load. The relay's
+  execution role may read only its roles' secrets.
 - **Application data** is often personal. The role's ACL decides which rows and fields leave
   Contember; `deny_fields` narrows further. Query results and the audited query text (with
   inlined filter values) can contain personal data, and so can the audit log in the

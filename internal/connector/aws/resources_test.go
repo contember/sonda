@@ -75,6 +75,9 @@ type fakeResources struct {
 	cacheClusters  []ectypes.CacheCluster
 	certificate    *acmtypes.CertificateDetail
 	function       *lambda.GetFunctionConfigurationOutput
+	invokeOut      *lambda.InvokeOutput
+	invokeErr      error
+	invoked        *lambda.InvokeInput
 	cluster        *ekstypes.Cluster
 	addons         map[string]*ekstypes.Addon
 	maintenanceARN []string
@@ -206,6 +209,11 @@ func (f *fakeResources) DescribeUpdateActions(_ context.Context, in *elasticache
 
 func (f *fakeResources) DescribeCertificate(context.Context, *acm.DescribeCertificateInput, ...func(*acm.Options)) (*acm.DescribeCertificateOutput, error) {
 	return &acm.DescribeCertificateOutput{Certificate: f.certificate}, nil
+}
+
+func (f *fakeResources) Invoke(_ context.Context, in *lambda.InvokeInput, _ ...func(*lambda.Options)) (*lambda.InvokeOutput, error) {
+	f.invoked = in
+	return f.invokeOut, f.invokeErr
 }
 
 func (f *fakeResources) GetFunctionConfiguration(context.Context, *lambda.GetFunctionConfigurationInput, ...func(*lambda.Options)) (*lambda.GetFunctionConfigurationOutput, error) {

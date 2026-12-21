@@ -924,7 +924,8 @@ type TempoScope struct {
 func (s TempoScope) Source() *config.Source { return s.source }
 func (s TempoScope) ServiceName() string    { return s.serviceName }
 
-// DataScope restricts a data source to one service. Contember is the only variant.
+// DataScope restricts a data source to one service: a Contember project stage, or one
+// database behind an SQL relay.
 type DataScope struct {
 	Target
 	binding *config.DataBinding
@@ -939,6 +940,24 @@ func (s DataScope) Contember() (ContemberScope, bool) {
 	}
 	return ContemberScope{Target: s.Target, binding: s.binding}, true
 }
+
+func (s DataScope) SQL() (SQLScope, bool) {
+	if s.binding.Source.Type != config.SourceAWS {
+		return SQLScope{}, false
+	}
+	return SQLScope{Target: s.Target, binding: s.binding}, true
+}
+
+// SQLScope restricts an aws source to one database, read through one sonda-sql-relay Lambda
+// function. The database's read-only role is the primary boundary.
+type SQLScope struct {
+	Target
+	binding *config.DataBinding
+}
+
+func (s SQLScope) Source() *config.Source { return s.binding.Source }
+func (s SQLScope) Function() string       { return s.binding.SQLFunction }
+func (s SQLScope) Database() string       { return s.binding.Database }
 
 // ContemberScope restricts a Contember engine to one project stage, the allowed entities and
 // the fields that are not denied. The API key's role is the primary boundary; this scope

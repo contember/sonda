@@ -1,7 +1,7 @@
 # Proposal: read-only SQL as a `data` backend
 
-Status: design confirmed, implementation in progress. On merge, the design is folded into
-`docs/design.md` (sections 1, 2, 4, 6, 9, 10, 12) and this file explains why.
+Status: implemented. The design is folded into
+`docs/design.md` (sections 1, 2, 6, 9, 10, 12) and this file explains why.
 
 ## Why
 
@@ -95,8 +95,7 @@ Four layers; the first must hold on its own, the rest catch a mistake in it.
    with grants, views or row-level security, as a Contember role's ACL does for GraphQL.
 2. **Role check in every transaction.** The relay runs the script's role-check query, with
    the membership exception removed, inside the query's own transaction and refuses
-   (`forbidden`, nothing run) if it lists any problem. `sonda-server check --online` invokes
-   it too.
+   (`forbidden`, nothing run) if it lists any problem.
 3. **Transaction.** `BEGIN TRANSACTION READ ONLY`, `SET LOCAL statement_timeout`,
    `lock_timeout = 5s`, `idle_in_transaction_session_timeout = 30s`,
    `application_name = 'sonda'`; always `ROLLBACK`. The query text goes through the extended
@@ -116,13 +115,14 @@ Allowed, because timing a slow application query is one of the two main uses.
 
 - The guard parses `EXPLAIN` itself: the legacy form (`EXPLAIN [ANALYZE] [VERBOSE]`) or a
   parenthesized option list, each option one of `ANALYZE`, `VERBOSE`, `COSTS`, `SETTINGS`,
-  `GENERIC_PLAN`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT`,
-  with an optional plain value. What follows must be a `SELECT` or `WITH` statement, checked
+  `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT`, with an optional
+  plain value. What follows must be a `SELECT` or `WITH` statement, checked
   by the same rules as a plain query. So `EXPLAIN ANALYZE CREATE TABLE t AS SELECT …`,
   `EXPLAIN ANALYZE EXECUTE p` and `EXPLAIN ANALYZE DECLARE …` are refused before they reach
   the database (which would refuse the first in the read-only transaction anyway).
-- `EXPLAIN (GENERIC_PLAN)` (PostgreSQL 16+) plans an application query with `$1` parameters
-  and no values; parameters are refused everywhere else.
+- `EXPLAIN (GENERIC_PLAN)` is not supported: the relay sends every statement through the
+  extended protocol, which binds a value to each `$1`. Parameters are refused; the agent
+  writes the values into the query.
 - `EXPLAIN ANALYZE` executes the query on the primary, under the same role, transaction and
   timeout as any query, so it can read only what the role can, and it costs at most one
   statement timeout per concurrent slot.
@@ -158,11 +158,13 @@ Allowed, because timing a slow application query is one of the two main uses.
   person may be granted separately is its own service (for example one per tenant). This keeps
   the grant table unchanged; a binding with a list of databases would need a new grant level.
 - Endpoint: `POST /v1/services/{s}/data/sql` with `{sql, limit}`. CLI: `sonda data sql
-  <service> '<SQL>'` (or `-` for stdin). `data/schema` and `data/query` stay GraphQL-only;
+  <service> '<SQL>'` (or `-f -` for stdin). `data/schema` and `data/query` stay GraphQL-only;
   the agent reads `information_schema` with the same grant.
-- Results: rows as JSON objects with every string redacted, `meta.untrusted` on the rows, the
-  script's cell rules (bytea as `\x` hex, `int8` and `numeric` as strings, non-finite floats
-  as strings). A repeated column name is `invalid_query`.
+- Results: `columns` (name and type) and `rows` as arrays in column order, every string
+  redacted, `meta.untrusted` on the rows and column names. Booleans, int2/int4, finite floats
+  and JSON are JSON values; everything else (int8, numeric, timestamps, bytea as `\x` hex,
+  non-finite floats) is the text Postgres prints. Arrays keep a repeated column name usable,
+  which the script's objects refused.
 
 ### Audit and the invoker's identity
 
@@ -228,7 +230,7 @@ from the invoke itself or from a field the caller fills in.
 
 - The relay's own `sqlguard` run (keeps Sonda's only). Kept: it is cheap, and the token
   check alone would trust Sonda's guard.
-- `EXPLAIN` options other than `ANALYZE`, `BUFFERS` and `GENERIC_PLAN`.
+- `EXPLAIN` options other than `ANALYZE` and `BUFFERS`.
 - The relay's log lines (Sonda's audit alone; loses the record of a query in flight during a
   Sonda crash).
 

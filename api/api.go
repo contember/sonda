@@ -142,6 +142,8 @@ const (
 	// type or message.
 	DialectBetterStackSearch Dialect = "betterstack-search"
 	DialectR2Object          Dialect = "r2-object"
+	// DialectPostgresSQL is one read-only PostgreSQL SELECT, WITH or EXPLAIN statement.
+	DialectPostgresSQL Dialect = "postgres-sql"
 )
 
 // BackendInfo tells the agent which source type serves a capability and which query dialect
@@ -1604,6 +1606,33 @@ type DataQueryRequest struct {
 	Environment string          `json:"env,omitempty"`
 	Query       string          `json:"query"`
 	Variables   json.RawMessage `json:"variables,omitempty"`
+}
+
+// DataSQLRequest runs one read-only SQL statement (dialect postgres-sql): a SELECT, a WITH,
+// or an EXPLAIN of one. Limit caps the rows (default 200).
+type DataSQLRequest struct {
+	Environment string `json:"env,omitempty"`
+	SQL         string `json:"sql"`
+	Limit       int    `json:"limit,omitempty"`
+}
+
+type DataSQLResult struct {
+	// SQL is the statement that ran.
+	SQL     string          `json:"sql"`
+	Columns []DataSQLColumn `json:"columns"`
+	// Rows holds one array per row, cells in column order: booleans, int2/int4, finite floats
+	// and JSON as JSON values, everything else (int8, numeric, timestamps, bytea as \x hex,
+	// arrays) as the text Postgres prints. Every string is redacted.
+	Rows []json.RawMessage `json:"rows"`
+	// Truncated is set when the query had more rows than the limit.
+	Truncated bool `json:"truncated,omitempty"`
+	// ExecutionMs is the time of the statement alone in the database, without connecting.
+	ExecutionMs float64 `json:"executionMs"`
+}
+
+type DataSQLColumn struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 type DataQueryResult struct {
