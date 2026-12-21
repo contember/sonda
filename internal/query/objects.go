@@ -14,6 +14,7 @@ var objectsUntrusted = []string{
 	"data.applications[].conditions[].message",
 	// Variable names, probes and rules are free text written by whoever deploys the service.
 	"data.controllers[].containers[].env[]", "data.controllers[].containers[].secretEnv[]",
+	"data.controllers[].containers[].envRefs",
 	"data.controllers[].containers[].probes", "data.ingresses[].rules[]",
 	// Of an IngressRoute, the strings Kubernetes does not validate as object names.
 	"data.ingressRoutes[].entryPoints[]",

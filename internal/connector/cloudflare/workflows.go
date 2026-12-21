@@ -420,7 +420,7 @@ func get[T any](ctx context.Context, c *Client, path string, params url.Values, 
 		return resp, upstream.Wrap(c.source.Name, &upstream.StatusError{Source: c.source.Name, Status: httpResp.StatusCode, Body: responseError(data)})
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return resp, apierr.Upstream("source %s returned invalid JSON: %v", c.source.Name, err)
+		return resp, upstream.InvalidJSON(c.source.Name, err)
 	}
 	if !resp.Success {
 		return resp, apierr.Upstream("source %s failed: %s", c.source.Name, errorMessage(resp.Errors, "no error message"))

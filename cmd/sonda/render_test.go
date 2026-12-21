@@ -280,7 +280,8 @@ func TestRenderObjects(t *testing.T) {
 	three := 3
 	resp := api.Response[api.WorkloadObjects]{Meta: api.Meta{Service: "engine-api", Environment: "production"}, Data: api.WorkloadObjects{
 		Controllers: []api.Controller{{Kind: "Deployment", Name: "engine-api", Replicas: &three, ReadyReplicas: 2, Strategy: "RollingUpdate",
-			Containers: []api.ContainerSpec{{Name: "app", Image: "engine:2", Env: []string{"PORT"}, SecretEnv: []string{"DB_PASSWORD"}}}}},
+			Containers: []api.ContainerSpec{{Name: "app", Image: "engine:2", Env: []string{"PORT"}, SecretEnv: []string{"DB_PASSWORD"},
+				EnvRefs: map[string]string{"DB_PASSWORD": "Secret/db:password"}}}}},
 		ConfigMaps: []api.ConfigMap{{Name: "engine-env", Missing: true}},
 		IngressRoutes: []api.IngressRoute{{Name: "engine-web", EntryPoints: []string{"websecure"}, TLS: &api.IngressTLS{CertResolver: "acme"},
 			Routes: []api.Route{{Index: 1, Priority: 20, Services: []api.RouteService{{Name: "engine-api", Port: "http"}},
@@ -296,6 +297,7 @@ func TestRenderObjects(t *testing.T) {
 		"Deployment/engine-api  2/3 ready, RollingUpdate",
 		"env PORT",
 		"env from secrets DB_PASSWORD",
+		"env refs DB_PASSWORD<-Secret/db:password",
 		"engine-env  MISSING",
 		"engine-web  entryPoints=websecure tls=resolver acme",
 		"route #1 → engine-api:http  priority=20  middlewares security-headers, shared/rate-limit",

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/config"
@@ -149,5 +150,52 @@ func TestPostJSONLimit(t *testing.T) {
 	}
 	if _, body, err := PostJSON(context.Background(), srv.Client(), "test", srv.URL, nil, 101); err != nil || len(body) != 101 {
 		t.Fatalf("len = %d, err = %v", len(body), err)
+	}
+}
+
+func getJSON(t *testing.T, body []byte, out any) error {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	return GetJSON(context.Background(), srv.Client(), "test", srv.URL, out)
+}
+
+func TestGetJSONReportsOversizedBodyAsTooLarge(t *testing.T) {
+	body := append([]byte(`"`), bytes.Repeat([]byte("a"), maxBodyBytes)...)
+	body = append(body, '"')
+	var out string
+	err := getJSON(t, body, &out)
+	if e, ok := apierr.As(err); !ok || !strings.Contains(e.Error(), "more than") {
+		t.Fatalf("err = %v", err)
+	}
+	// A body of exactly the limit is read whole.
+	exact := append(body[:maxBodyBytes-1:maxBodyBytes-1], '"')
+	if err := getJSON(t, exact, &out); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGetJSONDecodeErrorsDoNotQuoteValues(t *testing.T) {
+	var out struct {
+		At    time.Time `json:"activeAt"`
+		N     int       `json:"count"`
+		Small int8      `json:"small"`
+	}
+	err := getJSON(t, []byte(`{"activeAt":"other-service-rule"}`), &out)
+	if _, ok := apierr.As(err); !ok || strings.Contains(err.Error(), "other-service-rule") {
+		t.Fatalf("err = %v", err)
+	}
+	// Type and syntax errors keep their detail: a JSON kind and a field path, no value.
+	if err := getJSON(t, []byte(`{"count":"other-service-rule"}`), &out); err == nil || !strings.Contains(err.Error(), "count") || strings.Contains(err.Error(), "other-service-rule") {
+		t.Fatalf("err = %v", err)
+	}
+	// An overflowing number keeps its kind, not its literal.
+	if err := getJSON(t, []byte(`{"small":123456789}`), &out); err == nil || !strings.Contains(err.Error(), "number in field small") || strings.Contains(err.Error(), "123456789") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := getJSON(t, []byte(`{`), &out); err == nil || !strings.Contains(err.Error(), "unexpected end of JSON input") {
+		t.Fatalf("err = %v", err)
 	}
 }

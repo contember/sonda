@@ -605,7 +605,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     Helm values and parameters, kustomize and plugin settings are not.
   Containers are described with image, requests and limits, ports, probes (an exec probe's
   command is left out), and variable names: plain ones in `env`, those from a Secret in
-  `secretEnv`, and `envFrom` sources by name. Env values are not decoded.
+  `secretEnv`, and `envFrom` sources by name. `envRefs` maps a variable taken from a key to
+  `Secret/<name>:<key>` or `ConfigMap/<name>:<key>`. Env values are not decoded.
 - Nodes (`nodes: true`): `GET /api/v1/nodes`, node usage from the metrics API (optional as for
   pods) and node events from `GET /api/v1/namespaces/default/events` with
   `fieldSelector=involvedObject.kind=Node`, checked again. A node reports readiness, the
@@ -803,7 +804,10 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   above the current one (placeholders such as `6.x` are skipped). Pending updates are the
   service update actions that are not complete and whose service update is still `available`
   (an expired or cancelled one stays `not-applied` but cannot be applied), each with the date
-  it became available to the group.
+  it became available to the group. `pendingModified` names the configuration changes in
+  progress (`authTokenStatus` SETTING or ROTATING, transit encryption, failover, cluster mode,
+  primary, resharding progress, user groups, log delivery), next to `authTokenLastModified`;
+  the API never returns the token.
 - Certificates: `DescribeCertificate` only, never `GetCertificate` or `ExportCertificate`.
   `daysLeft` counts whole days to `notAfter` from the server's clock.
 - Lambda: `GetFunctionConfiguration`, never `GetFunction`, whose response holds a presigned

@@ -677,6 +677,9 @@ type ContainerSpec struct {
 	Env      []string          `json:"env,omitempty"`
 	// SecretEnv names the variables whose value comes from a secret store.
 	SecretEnv []string `json:"secretEnv,omitempty"`
+	// EnvRefs maps a Kubernetes variable taken from a key to Secret/<name>:<key> or
+	// ConfigMap/<name>:<key>. Never a value; ECS valueFrom references are dropped.
+	EnvRefs map[string]string `json:"envRefs,omitempty"`
 	// EnvFrom names the objects whose keys become variables, e.g. ConfigMap/engine-config.
 	EnvFrom  []string          `json:"envFrom,omitempty"`
 	Ports    []string          `json:"ports,omitempty"`
@@ -1378,8 +1381,12 @@ type Cache struct {
 	TransitEncryptionMode   string            `json:"transitEncryptionMode,omitempty"`
 	AtRestEncryption        bool              `json:"atRestEncryption"`
 	AuthToken               bool              `json:"authToken"`
+	AuthTokenLastModified   *time.Time        `json:"authTokenLastModified,omitempty"`
 	AutoMinorVersionUpgrade bool              `json:"autoMinorVersionUpgrade"`
 	PendingUpdates          []MaintenanceItem `json:"pendingUpdates"`
+	// PendingModified names the configuration changes in progress, such as authTokenStatus
+	// ROTATING; never the token.
+	PendingModified map[string]string `json:"pendingModified,omitempty"`
 }
 
 // Certificate is an ACM certificate. Sonda reads only its description, never the certificate
