@@ -333,7 +333,7 @@ func (c *Client) LatestEvent(ctx context.Context, scope authz.BetterStackErrorSc
 	}
 	var resp queryResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return Event{}, false, apierr.Upstream("source %s returned invalid JSON: %v", c.source.Name, err)
+		return Event{}, false, upstream.InvalidJSON(c.source.Name, err)
 	}
 	for _, row := range resp.Data.Attributes.Rows {
 		event, ok := parseRow(row)

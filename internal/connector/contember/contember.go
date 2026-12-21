@@ -81,7 +81,7 @@ func (c *Client) post(ctx context.Context, scope authz.ContemberScope, query str
 		if agentQuery && status >= 200 && status < 300 {
 			return nil, err
 		}
-		return nil, apierr.Upstream("%s", tooLarge.Error())
+		return nil, upstream.Wrap(c.source.Name, err)
 	}
 	if err != nil {
 		return nil, err
@@ -99,7 +99,7 @@ func (c *Client) post(ctx context.Context, scope authz.ContemberScope, query str
 		if status < 200 || status >= 300 {
 			return nil, upstream.Wrap(c.source.Name, upstream.NewStatusError(c.source.Name, status, body))
 		}
-		return nil, apierr.Upstream("source %s returned invalid JSON: %v", c.source.Name, err)
+		return nil, upstream.InvalidJSON(c.source.Name, err)
 	}
 	if len(resp.Errors) > 0 {
 		messages := make([]string, 0, min(len(resp.Errors), 3))

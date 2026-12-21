@@ -208,7 +208,7 @@ func (c *Client) post(ctx context.Context, target string, body []byte, out any) 
 		return upstream.Wrap(c.source.Name, &upstream.StatusError{Source: c.source.Name, Status: resp.StatusCode, Body: responseError(data)})
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return apierr.Upstream("source %s returned invalid JSON: %v", c.source.Name, err)
+		return upstream.InvalidJSON(c.source.Name, err)
 	}
 	return nil
 }

@@ -133,20 +133,36 @@ func GetJSON(ctx context.Context, client *http.Client, source, url string, out a
 		return Wrap(source, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return Wrap(source, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &StatusError{Source: source, Status: resp.StatusCode, Body: Truncate(strings.TrimSpace(string(body)), 300)}
 	}
+	// A cut body would only fail as invalid JSON, so it is reported as too large.
+	if len(body) > maxBodyBytes {
+		return Wrap(source, &TooLargeError{Source: source, Status: resp.StatusCode, Limit: maxBodyBytes})
+	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return apierr.Upstream("source %s returned invalid JSON: %v", source, err)
+		return InvalidJSON(source, err)
 	}
 	return nil
 }
 
-// Wrap converts a transport or status error into a client-visible error. Context errors
+// InvalidJSON reports a body that does not decode. Syntax and type errors carry only an
+// offset, a JSON kind and a field path; any other error (a time that does not parse) can
+// quote the raw value, which may belong to another service, so its detail is dropped.
+func InvalidJSON(source string, err error) error {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		return apierr.Upstream("source %s returned invalid JSON: %v", source, err)
+	}
+	return apierr.Upstream("source %s returned JSON with a value that does not decode", source)
+}
+
+// Wrap converts a transport, status or too-large error into a client-visible error. Context errors
 // pass through, so the HTTP layer can report timeouts.
 func Wrap(source string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -163,6 +179,10 @@ func Wrap(source string, err error) error {
 	var se *StatusError
 	if errors.As(err, &se) {
 		return apierr.Upstream("%s", se.Error())
+	}
+	var tooLarge *TooLargeError
+	if errors.As(err, &tooLarge) {
+		return apierr.Upstream("%s", tooLarge.Error())
 	}
 	return apierr.Upstream("source %s is unreachable: %v", source, err)
 }
