@@ -261,11 +261,13 @@ func runQuery(ctx context.Context, conn *pgx.Conn, db Database, query sqlguard.Q
 	}
 	result := pg.ExecParams(ctx, text, nil, nil, nil, nil)
 	resp, encodeErr := encode(conn.TypeMap(), result, rowCap, maxBytes)
-	if _, err := result.Close(); err != nil {
-		return Response{}, err
-	}
+	// Close reads what is left of FETCH limit+1; its error must not hide the byte cap's.
+	_, closeErr := result.Close()
 	if encodeErr != nil {
 		return Response{}, encodeErr
+	}
+	if closeErr != nil {
+		return Response{}, closeErr
 	}
 	resp.ExecutionMs = float64(time.Since(started).Microseconds()) / 1000
 	return resp, nil
