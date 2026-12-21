@@ -175,14 +175,13 @@ func (i *Issuer) RemoveKey(ctx context.Context, id string) error {
 	return ErrKeyNotFound
 }
 
+// URL is the issuer URL, the iss of every token.
+func (i *Issuer) URL() string { return i.url }
+
 // Token returns a signed token for audience, e.g. sts.amazonaws.com.
 func (i *Issuer) Token(audience string) (string, error) {
 	now := i.now()
-	header, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": i.keyID})
-	if err != nil {
-		return "", err
-	}
-	claims, err := json.Marshal(map[string]any{
+	return i.Sign(map[string]any{
 		"iss": i.url,
 		"sub": Subject,
 		"aud": audience,
@@ -190,10 +189,20 @@ func (i *Issuer) Token(audience string) (string, error) {
 		"nbf": now.Unix(),
 		"exp": now.Add(tokenLifetime).Unix(),
 	})
+}
+
+// Sign returns a JWT of claims signed with the key this process signs with. The claims must
+// name their own audience, so a relying party cannot take a token meant for another.
+func (i *Issuer) Sign(claims any) (string, error) {
+	header, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": i.keyID})
 	if err != nil {
 		return "", err
 	}
-	signingInput := encode(header) + "." + encode(claims)
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	signingInput := encode(header) + "." + encode(payload)
 	digest := sha256.Sum256([]byte(signingInput))
 	signature, err := rsa.SignPKCS1v15(rand.Reader, i.key, crypto.SHA256, digest[:])
 	if err != nil {
