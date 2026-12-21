@@ -85,6 +85,8 @@ func TestCheckRefuses(t *testing.T) {
 		{"SELECT ('select 1').ts_stat", "refused function: ts_stat"},
 		{"SELECT pg_catalog.set_config('a', 'b', false)", "refused function: set_config"},
 		{"SELECT 1 -- c\r, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
+		{"SELECT 1 -- c\n, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
+		{"SELECT 1 -- c\r\n, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
 		{"SELECT 1 -- c\r; SELECT 2", "one statement only"},
 		{"EXPLAIN ANALYZE SELECT 1 --\r, (1::bigint).pg_advisory_lock", "refused function: pg_advisory_lock"},
 		// EXPLAIN of anything but a SELECT or WITH, whatever the explained statement does.
