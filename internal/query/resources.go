@@ -613,14 +613,28 @@ func cachePendingModified(p *ectypes.ReplicationGroupPendingModifiedValues) map[
 	if len(p.LogDeliveryConfigurations) > 0 {
 		logs := make([]string, 0, len(p.LogDeliveryConfigurations))
 		for _, c := range p.LogDeliveryConfigurations {
-			logs = append(logs, string(c.LogType)+":"+string(c.DestinationType))
+			logs = append(logs, string(c.LogType)+" -> "+logDestination(c)+" ("+string(c.LogFormat)+")")
 		}
-		m["logDelivery"] = strings.Join(logs, ",")
+		m["logDelivery"] = strings.Join(logs, ", ")
 	}
 	if len(m) == 0 {
 		return nil
 	}
 	return m
+}
+
+// logDestination is the destination type with the log group or delivery stream it names.
+func logDestination(c ectypes.PendingLogDeliveryConfiguration) string {
+	destination := string(c.DestinationType)
+	if d := c.DestinationDetails; d != nil {
+		switch {
+		case d.CloudWatchLogsDetails != nil && d.CloudWatchLogsDetails.LogGroup != nil:
+			destination += ":" + *d.CloudWatchLogsDetails.LogGroup
+		case d.KinesisFirehoseDetails != nil && d.KinesisFirehoseDetails.DeliveryStream != nil:
+			destination += ":" + *d.KinesisFirehoseDetails.DeliveryStream
+		}
+	}
+	return destination
 }
 
 func setEnum[T ~string](m map[string]string, key string, value T) {

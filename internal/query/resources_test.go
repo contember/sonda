@@ -137,7 +137,13 @@ func (f fakeResourceReader) ReplicationGroup(_ context.Context, _ authz.Resource
 	return ectypes.ReplicationGroup{ReplicationGroupId: sdkaws.String(id), Engine: sdkaws.String("valkey"), MemberClusters: []string{id + "-001", id + "-002"},
 		MultiAZ: ectypes.MultiAZStatusEnabled, SnapshotRetentionLimit: sdkaws.Int32(1), AuthTokenLastModifiedDate: at(-24),
 		PendingModifiedValues: &ectypes.ReplicationGroupPendingModifiedValues{AuthTokenStatus: ectypes.AuthTokenUpdateStatusRotating,
-			TransitEncryptionMode: ectypes.TransitEncryptionModeRequired, UserGroups: &ectypes.UserGroupsUpdateStatus{UserGroupIdsToAdd: []string{"g1", "g2"}}}}, nil
+			TransitEncryptionMode: ectypes.TransitEncryptionModeRequired, UserGroups: &ectypes.UserGroupsUpdateStatus{UserGroupIdsToAdd: []string{"g1", "g2"}},
+			LogDeliveryConfigurations: []ectypes.PendingLogDeliveryConfiguration{
+				{LogType: ectypes.LogTypeSlowLog, DestinationType: ectypes.DestinationTypeCloudWatchLogs, LogFormat: ectypes.LogFormatJson,
+					DestinationDetails: &ectypes.DestinationDetails{CloudWatchLogsDetails: &ectypes.CloudWatchLogsDestinationDetails{LogGroup: sdkaws.String("/cache/slow")}}},
+				{LogType: ectypes.LogTypeEngineLog, DestinationType: ectypes.DestinationTypeKinesisFirehose, LogFormat: ectypes.LogFormatText,
+					DestinationDetails: &ectypes.DestinationDetails{KinesisFirehoseDetails: &ectypes.KinesisFirehoseDestinationDetails{DeliveryStream: sdkaws.String("cache-engine")}}},
+			}}}, nil
 }
 
 func (f fakeResourceReader) CacheCluster(_ context.Context, _ authz.ResourceScope, group, id string) (ectypes.CacheCluster, error) {
@@ -319,7 +325,8 @@ func TestResourcesOtherKinds(t *testing.T) {
 	if len(cache.PendingUpdates) != 1 || cache.PendingUpdates[0].Severity != "important" || !cache.PendingUpdates[0].AvailableAt.Equal(*at(-24 * 30)) {
 		t.Errorf("pending updates = %+v", cache.PendingUpdates)
 	}
-	wantModified := map[string]string{"authTokenStatus": "ROTATING", "transitEncryptionMode": "required", "userGroupsToAdd": "g1,g2"}
+	wantModified := map[string]string{"authTokenStatus": "ROTATING", "transitEncryptionMode": "required", "userGroupsToAdd": "g1,g2",
+		"logDelivery": "slow-log -> cloudwatch-logs:/cache/slow (json), engine-log -> kinesis-firehose:cache-engine (text)"}
 	if !maps.Equal(cache.PendingModified, wantModified) || cache.AuthTokenLastModified == nil {
 		t.Errorf("pending modified = %v, auth token modified = %v", cache.PendingModified, cache.AuthTokenLastModified)
 	}
