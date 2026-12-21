@@ -438,17 +438,26 @@ type ResourceBinding struct {
 	S3Buckets []string
 }
 
-// DataBinding scopes a Contember source to one project stage. Entities is an optional allow
-// list; DenyFields hides fields, as "Entity.field" or "*.field".
+// DataBinding scopes a data source to one service. Exactly one variant is set, by source type:
+// a Contember project stage with an optional Entities allow list and DenyFields ("Entity.field"
+// or "*.field") (contember); one Database served by the sonda-sql-relay Lambda function
+// SQLFunction in the source's account and region (aws).
 type DataBinding struct {
-	Source     *Source
-	Project    string
-	Stage      string
-	Entities   []string
-	DenyFields []string
+	Source      *Source
+	Project     string
+	Stage       string
+	Entities    []string
+	DenyFields  []string
+	SQLFunction string
+	Database    string
 }
 
-func (b *DataBinding) Dialect() api.Dialect { return api.DialectContemberGraphQL }
+func (b *DataBinding) Dialect() api.Dialect {
+	if b.Source.Type == SourceAWS {
+		return api.DialectPostgresSQL
+	}
+	return api.DialectContemberGraphQL
+}
 
 func (e *Environment) Capabilities() []api.Capability {
 	var caps []api.Capability

@@ -1638,6 +1638,54 @@ func TestParseDataErrors(t *testing.T) {
 	}
 }
 
+const sqlDataConfig = `
+identity: { issuer: https://sonda.example.com }
+sources:
+  aws: { type: aws, region: eu-west-1 }
+projects:
+  shop:
+    services:
+      shop-db:
+        environments:
+          production:
+            data: { source: aws, sql_function: shop-sql-relay, database: shop }
+`
+
+func TestParseSQLData(t *testing.T) {
+	cfg, err := Parse([]byte(sqlDataConfig), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := cfg.Services["shop-db"].Environments["production"].Data
+	if data.SQLFunction != "shop-sql-relay" || data.Database != "shop" || data.Dialect() != api.DialectPostgresSQL {
+		t.Errorf("data binding = %+v, dialect %s", data, data.Dialect())
+	}
+}
+
+func TestParseSQLDataErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace [2]string
+		want    string
+	}{
+		{"no identity", [2]string{"identity: { issuer: https://sonda.example.com }", ""}, "needs the identity section"},
+		{"function ARN", [2]string{"sql_function: shop-sql-relay", "sql_function: arn:aws:lambda:eu-west-1:123456789012:function:shop"}, "must be a Lambda function name"},
+		{"no function", [2]string{"sql_function: shop-sql-relay, ", ""}, "must be a Lambda function name"},
+		{"no database", [2]string{", database: shop", ""}, "database must be a database name"},
+		{"contember fields", [2]string{"database: shop", "database: shop, project: shop"}, "belong to a contember source"},
+		{"sql fields on contember", [2]string{"aws: { type: aws, region: eu-west-1 }", "aws: { type: contember, url: https://api.example.com, auth: { type: bearer, token: x } }"}, "belong to an aws source"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := strings.Replace(sqlDataConfig, tt.replace[0], tt.replace[1], 1)
+			_, err := Parse([]byte(input), env(nil))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseSignalsNamedLikePerformanceInsights(t *testing.T) {
 	custom := strings.Replace(backendsConfig, "namespace: AWS/RDS, dimensions: { DBClusterIdentifier: engine } }", "namespace: MyApp, dimensions: { Service: api } }", 1)
 	custom = strings.Replace(custom, "{ metric: CPUUtilization, stat: p99 }", "{ metric: db.client.operation.duration, stat: p99 }", 1)

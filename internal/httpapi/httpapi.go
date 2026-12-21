@@ -63,6 +63,7 @@ func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, log *s
 	mux.Handle("GET /v1/services/{service}/costs", s.handle(s.costs))
 	mux.Handle("GET /v1/services/{service}/data/schema", s.handle(s.dataSchema))
 	mux.Handle("POST /v1/services/{service}/data/query", s.handle(s.queryData))
+	mux.Handle("POST /v1/services/{service}/data/sql", s.handle(s.querySQL))
 	mux.Handle("GET /v1/results/{id}", s.handle(s.result))
 	mux.Handle("GET /v1/handshake/tls", s.handle(s.handshakeTLS))
 	mux.Handle("GET /v1/handshake/ssh", s.handle(s.handshakeSSH))

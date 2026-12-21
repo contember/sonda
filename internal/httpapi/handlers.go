@@ -301,6 +301,14 @@ func (s *Server) queryData(r *http.Request) (any, error) {
 	return s.query.QueryData(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
 }
 
+func (s *Server) querySQL(r *http.Request) (any, error) {
+	var req api.DataSQLRequest
+	if err := decodeBody(r, &req); err != nil {
+		return nil, err
+	}
+	return s.query.QuerySQL(r.Context(), identityFrom(r.Context()), r.PathValue("service"), req)
+}
+
 // handshakeTLS and handshakeSSH take a host and port and no range: they read the server now.
 func (s *Server) handshakeTLS(r *http.Request) (any, error) {
 	params := r.URL.Query()

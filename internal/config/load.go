@@ -168,11 +168,13 @@ type rawResourceBinding struct {
 }
 
 type rawDataBinding struct {
-	Source     string   `yaml:"source"`
-	Project    string   `yaml:"project"`
-	Stage      string   `yaml:"stage"`
-	Entities   []string `yaml:"entities"`
-	DenyFields []string `yaml:"deny_fields"`
+	Source      string   `yaml:"source"`
+	Project     string   `yaml:"project"`
+	Stage       string   `yaml:"stage"`
+	Entities    []string `yaml:"entities"`
+	DenyFields  []string `yaml:"deny_fields"`
+	SQLFunction string   `yaml:"sql_function"`
+	Database    string   `yaml:"database"`
 }
 
 type rawErrorBinding struct {
@@ -265,6 +267,8 @@ type validator struct {
 	readFile  func(string) ([]byte, error)
 	errs      []error
 	warnings  []string
+	// identity is set when the identity section is configured, which SQL data bindings need.
+	hasIdentity bool
 }
 
 func (v *validator) fail(format string, args ...any) {
@@ -297,6 +301,7 @@ func (v *validator) config(raw rawConfig) *Config {
 	}
 	if raw.Identity != nil {
 		cfg.Identity = v.identity(*raw.Identity)
+		v.hasIdentity = true
 	}
 	if raw.Grafana != nil {
 		v.url("grafana.url", raw.Grafana.URL)
@@ -1366,7 +1371,13 @@ var (
 )
 
 func (v *validator) dataBinding(path string, raw rawDataBinding, sources map[string]*Source) *DataBinding {
-	src := v.sourceRef(path+".source", raw.Source, sources, SourceContember)
+	src := v.sourceRef(path+".source", raw.Source, sources, SourceContember, SourceAWS)
+	if src != nil && src.Type == SourceAWS {
+		return v.sqlDataBinding(path, raw, src)
+	}
+	if raw.SQLFunction != "" || raw.Database != "" {
+		v.fail("%s: sql_function and database belong to an aws source", path)
+	}
 	binding := &DataBinding{Source: src, Project: raw.Project, Stage: valueOr(raw.Stage, "live")}
 	if !contemberSlug.MatchString(binding.Project) {
 		v.fail("%s.project must be a Contember project slug, got %q", path, raw.Project)
@@ -1389,6 +1400,30 @@ func (v *validator) dataBinding(path string, raw rawDataBinding, sources map[str
 	binding.Entities = raw.Entities
 	binding.DenyFields = raw.DenyFields
 	return binding
+}
+
+var (
+	// lambdaFunctionName is a Lambda function name, not an ARN.
+	lambdaFunctionName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	postgresDatabase   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
+)
+
+// sqlDataBinding binds one database served by a sonda-sql-relay Lambda function in the aws
+// source's account and region.
+func (v *validator) sqlDataBinding(path string, raw rawDataBinding, src *Source) *DataBinding {
+	if raw.Project != "" || raw.Stage != "" || raw.Entities != nil || raw.DenyFields != nil {
+		v.fail("%s: project, stage, entities and deny_fields belong to a contember source", path)
+	}
+	if !lambdaFunctionName.MatchString(raw.SQLFunction) {
+		v.fail("%s.sql_function must be a Lambda function name (not an ARN), got %q", path, raw.SQLFunction)
+	}
+	if !postgresDatabase.MatchString(raw.Database) {
+		v.fail("%s.database must be a database name, got %q", path, raw.Database)
+	}
+	if !v.hasIdentity {
+		v.fail("%s: an SQL binding needs the identity section: the relay verifies the requests Sonda signs", path)
+	}
+	return &DataBinding{Source: src, SQLFunction: raw.SQLFunction, Database: raw.Database}
 }
 
 // bindingFields reports set fields that do not belong to the binding variant of the source.
