@@ -220,6 +220,9 @@ func renderDataQuery(w io.Writer, resp api.Response[api.DataQueryResult]) {
 
 // renderDataSQL prints a header, then one tab-separated line per row: JSON cells, strings
 // unquoted.
+// renderDataSQL prints the rows tab-separated in the text format of Postgres's COPY: NULL as \N,
+// and a backslash, tab, line break or other control character in a value escaped, so every
+// row is one line and a value cannot write to the terminal.
 func renderDataSQL(w io.Writer, resp api.Response[api.DataSQLResult]) {
 	fmt.Fprintf(w, "# %s/%s: %d rows in %.1f ms", resp.Meta.Service, resp.Meta.Environment, len(resp.Data.Rows), resp.Data.ExecutionMs)
 	if resp.Data.Truncated {
@@ -228,24 +231,48 @@ func renderDataSQL(w io.Writer, resp api.Response[api.DataSQLResult]) {
 	fmt.Fprintln(w)
 	names := make([]string, len(resp.Data.Columns))
 	for i, c := range resp.Data.Columns {
-		names[i] = c.Name
+		names[i] = copyEscape(c.Name)
 	}
 	fmt.Fprintln(w, strings.Join(names, "\t"))
 	for _, row := range resp.Data.Rows {
 		var cells []json.RawMessage
 		if err := json.Unmarshal(row, &cells); err != nil {
-			fmt.Fprintln(w, string(row))
+			fmt.Fprintln(w, copyEscape(string(row)))
 			continue
 		}
 		text := make([]string, len(cells))
 		for i, cell := range cells {
 			var s string
-			if json.Unmarshal(cell, &s) == nil {
-				text[i] = s
-			} else {
-				text[i] = string(cell)
+			switch {
+			case string(cell) == "null":
+				text[i] = `\N`
+			case json.Unmarshal(cell, &s) == nil:
+				text[i] = copyEscape(s)
+			default:
+				text[i] = copyEscape(string(cell))
 			}
 		}
 		fmt.Fprintln(w, strings.Join(text, "\t"))
 	}
+}
+
+func copyEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
