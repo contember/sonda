@@ -150,14 +150,19 @@ func GetJSON(ctx context.Context, client *http.Client, source, url string, out a
 	return nil
 }
 
-// InvalidJSON reports a body that does not decode. Syntax and type errors carry only an
-// offset, a JSON kind and a field path; any other error (a time that does not parse) can
-// quote the raw value, which may belong to another service, so its detail is dropped.
+// InvalidJSON reports a body that does not decode. The raw value can belong to another
+// service, so only a syntax error (one character at most) and a type error's JSON kind,
+// field path and Go type are kept; an overflowing number's literal or a time that does
+// not parse is dropped.
 func InvalidJSON(source string, err error) error {
 	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+	if errors.As(err, &syntaxErr) {
 		return apierr.Upstream("source %s returned invalid JSON: %v", source, err)
+	}
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		kind, _, _ := strings.Cut(typeErr.Value, " ")
+		return apierr.Upstream("source %s returned invalid JSON: %s in field %s, expected %v", source, kind, typeErr.Field, typeErr.Type)
 	}
 	return apierr.Upstream("source %s returned JSON with a value that does not decode", source)
 }

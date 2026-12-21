@@ -171,15 +171,17 @@ func TestGetJSONReportsOversizedBodyAsTooLarge(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// A body of exactly the limit is read whole.
-	if err := getJSON(t, body[:maxBodyBytes-1], &out); err == nil || strings.Contains(err.Error(), "more than") {
+	exact := append(body[:maxBodyBytes-1:maxBodyBytes-1], '"')
+	if err := getJSON(t, exact, &out); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestGetJSONDecodeErrorsDoNotQuoteValues(t *testing.T) {
 	var out struct {
-		At time.Time `json:"activeAt"`
-		N  int       `json:"count"`
+		At    time.Time `json:"activeAt"`
+		N     int       `json:"count"`
+		Small int8      `json:"small"`
 	}
 	err := getJSON(t, []byte(`{"activeAt":"other-service-rule"}`), &out)
 	if _, ok := apierr.As(err); !ok || strings.Contains(err.Error(), "other-service-rule") {
@@ -187,6 +189,10 @@ func TestGetJSONDecodeErrorsDoNotQuoteValues(t *testing.T) {
 	}
 	// Type and syntax errors keep their detail: a JSON kind and a field path, no value.
 	if err := getJSON(t, []byte(`{"count":"other-service-rule"}`), &out); err == nil || !strings.Contains(err.Error(), "count") || strings.Contains(err.Error(), "other-service-rule") {
+		t.Fatalf("err = %v", err)
+	}
+	// An overflowing number keeps its kind, not its literal.
+	if err := getJSON(t, []byte(`{"small":123456789}`), &out); err == nil || !strings.Contains(err.Error(), "number in field small") || strings.Contains(err.Error(), "123456789") {
 		t.Fatalf("err = %v", err)
 	}
 	if err := getJSON(t, []byte(`{`), &out); err == nil || !strings.Contains(err.Error(), "unexpected end of JSON input") {
