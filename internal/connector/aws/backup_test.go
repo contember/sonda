@@ -246,17 +246,49 @@ func TestBackupVaultNeverReturnsJobsOfOtherVaults(t *testing.T) {
 	}
 }
 
-func TestBackupVaultsShareTheListOfCopiesOut(t *testing.T) {
+// vaultsByName describes every vault under its own name and ARN.
+type vaultsByName struct{ *fakeBackup }
+
+func (f vaultsByName) DescribeBackupVault(_ context.Context, in *backup.DescribeBackupVaultInput, _ ...func(*backup.Options)) (*backup.DescribeBackupVaultOutput, error) {
+	arn := strings.TrimSuffix(vaultARN, "shop-daily") + *in.BackupVaultName
+	return &backup.DescribeBackupVaultOutput{BackupVaultName: in.BackupVaultName, BackupVaultArn: &arn}, nil
+}
+
+func TestBackupVaultsGetTheirOwnJobs(t *testing.T) {
 	_, scope := configurationScope(t)
-	c := backupClient(t, &fakeBackup{copies: []backuptypes.CopyJob{
-		copyJobOf(unboundVaultARN, airGappedARN, "other", 1), copyJobOf(vaultARN, airGappedARN, "daily", 2), copyJobOf(weeklyARN, airGappedARN, "weekly", 3),
-	}})
-	vaults := []api.BackupVault{{ARN: vaultARN}, {ARN: weeklyARN}}
-	if _, err := c.addCopiesOut(context.Background(), vaults, backupFrom, backupTo); err != nil {
-		t.Fatal(err)
+	fake := &fakeBackup{
+		jobs: []backuptypes.BackupJob{backupJobOf(vaultARN, "daily backup", 1), backupJobOf(weeklyARN, "weekly backup", 1)},
+		copies: []backuptypes.CopyJob{
+			copyJobOf(unboundVaultARN, airGappedARN, "other", 1), copyJobOf(vaultARN, airGappedARN, "daily out", 2),
+			copyJobOf(weeklyARN, airGappedARN, "weekly out", 3), copyJobOf(vaultARN, weeklyARN, "daily to weekly", 4),
+		},
 	}
-	if len(vaults[0].CopyJobs) != 1 || vaults[0].CopyJobs[0].ID != "daily" || len(vaults[1].CopyJobs) != 1 || vaults[1].CopyJobs[0].ID != "weekly" {
-		t.Errorf("copies = %+v and %+v", vaults[0].CopyJobs, vaults[1].CopyJobs)
+	c := backupClient(t, fake)
+	c.backup = vaultsByName{fake}
+	vaults, cut, err := c.BackupVaults(context.Background(), scope, []string{"shop-daily", "shop-weekly"}, backupFrom, backupTo)
+	if err != nil || cut {
+		t.Fatalf("cut = %t, err = %v", cut, err)
+	}
+	for i, want := range [][]string{{"daily backup", "daily to weekly", "daily out"}, {"weekly backup", "daily to weekly", "weekly out"}} {
+		var ids []string
+		for _, j := range vaults[i].BackupJobs {
+			ids = append(ids, j.ID)
+		}
+		for _, j := range vaults[i].CopyJobs {
+			ids = append(ids, j.ID)
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("%s: jobs = %q, want %q", vaults[i].Name, ids, want)
+		}
+	}
+	accountLists := 0
+	for _, call := range fake.requested {
+		if call == "copies " {
+			accountLists++
+		}
+	}
+	if accountLists != 1 {
+		t.Errorf("the copy jobs of the account were listed %d times", accountLists)
 	}
 	if _, _, err := c.BackupVaults(context.Background(), scope, []string{"shop-daily", "billing"}, backupFrom, backupTo); err == nil {
 		t.Error("an unbound vault beside a bound one is read")

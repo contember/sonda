@@ -270,7 +270,7 @@ func readResources(t *testing.T, reader resourceReader, binding string, kinds ..
 		t.Fatal(err)
 	}
 	read := &resourceRead{reader: reader, scope: testResourceScope(t, binding), kinds: kinds, redactor: redactor,
-		r: api.TimeRange{From: resourcesNow.Add(-24 * time.Hour), To: resourcesNow}, now: resourcesNow}
+		r: api.TimeRange{From: resourcesNow.Add(-24 * time.Hour), To: resourcesNow}, now: resourcesNow, budget: 48 * 1024}
 	data, truncated, err := read.read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -549,6 +549,24 @@ func TestResourcesFitBackupVaults(t *testing.T) {
 	small := full(1, 10, 5)
 	if fitBackupVaults(small, budget) || len(small.BackupVaults[0].RecoveryPoints) != 10 || len(small.BackupVaults[0].CopyJobs) != 5 {
 		t.Errorf("a response that fits was cut: %+v", small.BackupVaults[0])
+	}
+}
+
+type fullVaultReader struct{ fakeResourceReader }
+
+func (fullVaultReader) BackupVaults(_ context.Context, _ authz.ResourceScope, names []string, _, _ time.Time) ([]api.BackupVault, bool, error) {
+	vaults := make([]api.BackupVault, len(names))
+	for i, name := range names {
+		vaults[i] = api.BackupVault{Name: name, CopyJobs: slices.Repeat([]api.CopyJob{{Resource: strings.Repeat("r", 2000)}}, 50)}
+	}
+	return vaults, false, nil
+}
+
+func TestResourcesShortenBackupVaultsToTheResponseLimit(t *testing.T) {
+	data, truncated := readResources(t, fullVaultReader{}, configurationBinding, "backup_vaults")
+	encoded, err := json.Marshal(data)
+	if err != nil || len(encoded) > 48*1024 || !truncated || len(data.BackupVaults[0].CopyJobs) == 0 {
+		t.Errorf("%d bytes, truncated = %t, err = %v", len(encoded), truncated, err)
 	}
 }
 

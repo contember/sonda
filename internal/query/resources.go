@@ -127,12 +127,11 @@ func (s *Service) Resources(ctx context.Context, identity *authz.Identity, servi
 	}
 	query := resourcesQuery(scope, kinds)
 	recordQuery(ctx, scope.Target, query)
-	reader := resourceRead{reader: client, scope: scope, kinds: kinds, redactor: s.redactor, r: r, now: s.now()}
+	reader := resourceRead{reader: client, scope: scope, kinds: kinds, redactor: s.redactor, r: r, now: s.now(), budget: identity.Limits.MaxResponseBytes * 3 / 4}
 	data, truncated, err := reader.read(ctx)
 	if err != nil {
 		return api.Response[api.Resources]{}, err
 	}
-	truncated = fitBackupVaults(&data, identity.Limits.MaxResponseBytes*3/4) || truncated
 	meta := metaFor(scope.Target, r)
 	meta.Sources = []api.SourceRef{resourcesSourceRef(scope, kinds, query)}
 	meta.Untrusted = resourcesUntrusted
@@ -148,6 +147,7 @@ type resourceRead struct {
 	redactor *shape.Redactor
 	r        api.TimeRange
 	now      time.Time
+	budget   int // bytes of JSON the backup vault lists are shortened to
 
 	mu        sync.Mutex
 	truncated bool
@@ -333,7 +333,8 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	if data.Events == nil {
 		data.Events = []api.ResourceEvent{}
 	}
-	return data, b.truncated || len(b.events) > maxResourceEvents, nil
+	fitted := fitBackupVaults(&data, b.budget)
+	return data, b.truncated || fitted || len(b.events) > maxResourceEvents, nil
 }
 
 func (b *resourceRead) parameterGroup(ctx context.Context, name string, cluster bool) (api.ParameterGroup, error) {
