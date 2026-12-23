@@ -249,9 +249,13 @@ func (f fakeResourceReader) LogGroups(_ context.Context, _ authz.ResourceScope, 
 	return groups, nil
 }
 
-// BackupVault returns a point and jobs whose messages carry leak, and says a list was cut.
-func (f fakeResourceReader) BackupVault(_ context.Context, _ authz.ResourceScope, name string, _, _ time.Time) (api.BackupVault, bool, error) {
-	return api.BackupVault{Name: name, RecoveryPoints: []api.RecoveryPoint{{StatusMessage: leak}}, BackupJobs: []api.BackupJob{{StatusMessage: leak}}, CopyJobs: []api.CopyJob{{StatusMessage: leak}}}, true, nil
+// BackupVaults returns vaults with a point and jobs whose messages carry leak, and says a list was cut.
+func (f fakeResourceReader) BackupVaults(_ context.Context, _ authz.ResourceScope, names []string, _, _ time.Time) ([]api.BackupVault, bool, error) {
+	vaults := make([]api.BackupVault, len(names))
+	for i, name := range names {
+		vaults[i] = api.BackupVault{Name: name, RecoveryPoints: []api.RecoveryPoint{{StatusMessage: leak}}, BackupJobs: []api.BackupJob{{StatusMessage: leak}}, CopyJobs: []api.CopyJob{{StatusMessage: leak}}}
+	}
+	return vaults, true, nil
 }
 
 // Bucket returns a lifecycle rule whose ID, prefix and tag value carry leak.
@@ -509,6 +513,42 @@ func TestResourcesKindBackupVaults(t *testing.T) {
 	ref := resourcesSourceRef(scope, []string{"backup_vaults"}, "q")
 	if ref.URL != "https://eu-central-1.console.aws.amazon.com/backup/home?region=eu-central-1#/backupvaults/details/shop-daily" {
 		t.Errorf("url = %s", ref.URL)
+	}
+}
+
+// The most vaults a binding accepts, each with full lists, must stay readable under the default limit.
+func TestResourcesFitBackupVaults(t *testing.T) {
+	const budget = 48 * 1024
+	full := func(vaults, points, jobs int) *api.Resources {
+		data := &api.Resources{Secrets: []api.Secret{{Name: "shop/db"}}}
+		for i := range vaults {
+			v := api.BackupVault{Name: fmt.Sprintf("shop-%02d", i), RecoveryPointCount: 400}
+			for j := range points {
+				v.RecoveryPoints = append(v.RecoveryPoints, api.RecoveryPoint{ARN: fmt.Sprintf("arn:aws:rds:eu-central-1:123456789012:cluster-snapshot:awsbackup:job-%040d", j), Resource: "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db", Created: at(-j)})
+			}
+			for j := range jobs {
+				v.BackupJobs = append(v.BackupJobs, api.BackupJob{ID: fmt.Sprintf("backup-%040d", j), Resource: "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db", Created: at(-j)})
+				v.CopyJobs = append(v.CopyJobs, api.CopyJob{ID: fmt.Sprintf("copy-%040d", j), Resource: "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db", Created: at(-j)})
+			}
+			data.BackupVaults = append(data.BackupVaults, v)
+		}
+		return data
+	}
+	for name, data := range map[string]*api.Resources{"20 vaults with points only": full(20, 10, 0), "20 full vaults": full(20, 10, 50), "3 full vaults": full(3, 10, 50)} {
+		cut := fitBackupVaults(data, budget)
+		encoded, err := json.Marshal(data)
+		if err != nil || len(encoded) > budget || !cut || len(data.Secrets) != 1 {
+			t.Errorf("%s: %d bytes, cut = %t, err = %v", name, len(encoded), cut, err)
+		}
+		for _, v := range data.BackupVaults {
+			if len(v.RecoveryPoints) == 0 || !v.RecoveryPoints[0].Created.Equal(*at(0)) || v.RecoveryPointCount != 400 {
+				t.Fatalf("%s: vault %s lost its newest point: %+v", name, v.Name, v)
+			}
+		}
+	}
+	small := full(1, 10, 5)
+	if fitBackupVaults(small, budget) || len(small.BackupVaults[0].RecoveryPoints) != 10 || len(small.BackupVaults[0].CopyJobs) != 5 {
+		t.Errorf("a response that fits was cut: %+v", small.BackupVaults[0])
 	}
 }
 

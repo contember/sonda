@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 const (
 	vaultARN        = "arn:aws:backup:eu-central-1:123456789012:backup-vault:shop-daily"
 	unboundVaultARN = "arn:aws:backup:eu-central-1:123456789012:backup-vault:billing"
+	weeklyARN       = "arn:aws:backup:eu-central-1:123456789012:backup-vault:shop-weekly"
 	airGappedARN    = "arn:aws:backup:eu-central-1:210987654321:backup-vault:shop-airgapped"
 	shopDB          = "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db"
 )
@@ -37,38 +39,50 @@ type fakeBackup struct {
 	jobs          []backuptypes.BackupJob
 	copies        []backuptypes.CopyJob
 	ignoreFilters bool
-	endless       bool
+	endless       bool // recovery points
+	endlessJobs   bool
+	endlessCopies bool
+
+	mu sync.Mutex
 	// requested records each call with its vault filter.
 	requested []string
 }
 
+func (f *fakeBackup) record(call string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requested = append(f.requested, call)
+}
+
 func (f *fakeBackup) DescribeBackupVault(_ context.Context, in *backup.DescribeBackupVaultInput, _ ...func(*backup.Options)) (*backup.DescribeBackupVaultOutput, error) {
-	f.requested = append(f.requested, "vault "+*in.BackupVaultName)
+	f.record("vault " + *in.BackupVaultName)
 	if f.vaultErr != nil {
 		return nil, f.vaultErr
 	}
 	return &f.vault, nil
 }
 
-// ListRecoveryPointsByBackupVault returns one point per page.
+// ListRecoveryPointsByBackupVault returns two points per page.
 func (f *fakeBackup) ListRecoveryPointsByBackupVault(_ context.Context, in *backup.ListRecoveryPointsByBackupVaultInput, _ ...func(*backup.Options)) (*backup.ListRecoveryPointsByBackupVaultOutput, error) {
-	f.requested = append(f.requested, "points "+*in.BackupVaultName)
+	f.record("points " + *in.BackupVaultName)
 	page := 0
 	if in.NextToken != nil {
 		_, _ = fmt.Sscan(*in.NextToken, &page)
 	}
 	out := &backup.ListRecoveryPointsByBackupVaultOutput{}
-	if len(f.points) > 0 {
-		out.RecoveryPoints = f.points[page%len(f.points) : page%len(f.points)+1]
+	if f.endless {
+		out.RecoveryPoints = f.points
+	} else {
+		out.RecoveryPoints = f.points[min(2*page, len(f.points)):min(2*page+2, len(f.points))]
 	}
-	if f.endless || page+1 < len(f.points) {
+	if f.endless || 2*page+2 < len(f.points) {
 		out.NextToken = sdkaws.String(fmt.Sprint(page + 1))
 	}
 	return out, nil
 }
 
 func (f *fakeBackup) ListBackupJobs(_ context.Context, in *backup.ListBackupJobsInput, _ ...func(*backup.Options)) (*backup.ListBackupJobsOutput, error) {
-	f.requested = append(f.requested, "backups "+sdkaws.ToString(in.ByBackupVaultName))
+	f.record("backups " + sdkaws.ToString(in.ByBackupVaultName))
 	if !in.ByCreatedAfter.Equal(backupFrom) || !in.ByCreatedBefore.Equal(backupTo) {
 		return nil, fmt.Errorf("range %s to %s", in.ByCreatedAfter, in.ByCreatedBefore)
 	}
@@ -78,11 +92,14 @@ func (f *fakeBackup) ListBackupJobs(_ context.Context, in *backup.ListBackupJobs
 			out.BackupJobs = append(out.BackupJobs, j)
 		}
 	}
+	if f.endlessJobs {
+		out.NextToken = sdkaws.String("more")
+	}
 	return out, nil
 }
 
 func (f *fakeBackup) ListCopyJobs(_ context.Context, in *backup.ListCopyJobsInput, _ ...func(*backup.Options)) (*backup.ListCopyJobsOutput, error) {
-	f.requested = append(f.requested, "copies "+sdkaws.ToString(in.ByDestinationVaultArn))
+	f.record("copies " + sdkaws.ToString(in.ByDestinationVaultArn))
 	if !in.ByCreatedAfter.Equal(backupFrom) || !in.ByCreatedBefore.Equal(backupTo) {
 		return nil, fmt.Errorf("range %s to %s", in.ByCreatedAfter, in.ByCreatedBefore)
 	}
@@ -91,6 +108,9 @@ func (f *fakeBackup) ListCopyJobs(_ context.Context, in *backup.ListCopyJobsInpu
 		if f.ignoreFilters || in.ByDestinationVaultArn == nil || sdkaws.ToString(j.DestinationBackupVaultArn) == *in.ByDestinationVaultArn {
 			out.CopyJobs = append(out.CopyJobs, j)
 		}
+	}
+	if f.endlessCopies {
+		out.NextToken = sdkaws.String("more")
 	}
 	return out, nil
 }
@@ -101,6 +121,20 @@ func backupClient(t *testing.T, fake *fakeBackup) *Client {
 	c := newClient(cfg.Sources["aws"], &fakeLogs{}, nil, &fakeIdentity{})
 	c.backup = fake
 	return c
+}
+
+// readVault reads one vault.
+func readVault(t *testing.T, fake *fakeBackup, name string) (api.BackupVault, bool, error) {
+	t.Helper()
+	_, scope := configurationScope(t)
+	vaults, cut, err := backupClient(t, fake).BackupVaults(context.Background(), scope, []string{name}, backupFrom, backupTo)
+	if err != nil {
+		if len(vaults) != 0 {
+			t.Errorf("a failed read returned vaults: %+v", vaults)
+		}
+		return api.BackupVault{}, cut, err
+	}
+	return vaults[0], cut, nil
 }
 
 func createdAt(hour int) *time.Time {
@@ -138,7 +172,6 @@ func shopVault() backup.DescribeBackupVaultOutput {
 }
 
 func TestBackupVault(t *testing.T) {
-	_, scope := configurationScope(t)
 	fake := &fakeBackup{vault: shopVault()}
 	// AWS documents no order of the recovery points: the oldest come first here.
 	for hour := range 9 {
@@ -152,7 +185,7 @@ func TestBackupVault(t *testing.T) {
 	fake.jobs = []backuptypes.BackupJob{backupJobOf(vaultARN, "done", 2), failed}
 	fake.copies = []backuptypes.CopyJob{copyJobOf(airGappedARN, vaultARN, "in", 4), copyJobOf(vaultARN, airGappedARN, "out", 5)}
 
-	vault, cut, err := backupClient(t, fake).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
+	vault, cut, err := readVault(t, fake, "shop-daily")
 	if err != nil || cut {
 		t.Fatalf("cut = %t, err = %v", cut, err)
 	}
@@ -175,7 +208,6 @@ func TestBackupVault(t *testing.T) {
 }
 
 func TestBackupVaultNeverReturnsJobsOfOtherVaults(t *testing.T) {
-	_, scope := configurationScope(t)
 	fake := &fakeBackup{
 		vault: shopVault(),
 		jobs:  []backuptypes.BackupJob{backupJobOf(unboundVaultARN, "other backup", 1), backupJobOf(vaultARN, "backup", 2)},
@@ -185,7 +217,7 @@ func TestBackupVaultNeverReturnsJobsOfOtherVaults(t *testing.T) {
 			copyJobOf(vaultARN, vaultARN, "within", 3),
 		},
 	}
-	vault, _, err := backupClient(t, fake).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
+	vault, _, err := readVault(t, fake, "shop-daily")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,48 +241,79 @@ func TestBackupVaultNeverReturnsJobsOfOtherVaults(t *testing.T) {
 		"copy job":       {vault: shopVault(), ignoreFilters: true, copies: fake.copies},
 		"recovery point": {vault: shopVault(), points: []backuptypes.RecoveryPointByBackupVault{vaultPoint(unboundVaultARN, 1)}},
 	} {
-		vault, _, err := backupClient(t, broken).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
+		_, _, err := readVault(t, broken, "shop-daily")
 		wantCode(t, name+" of another vault", err, api.CodeInternal)
-		if len(vault.BackupJobs)+len(vault.CopyJobs)+len(vault.RecoveryPoints) != 0 {
-			t.Errorf("%s of another vault is returned: %+v", name, vault)
-		}
+	}
+}
+
+func TestBackupVaultsShareTheListOfCopiesOut(t *testing.T) {
+	_, scope := configurationScope(t)
+	c := backupClient(t, &fakeBackup{copies: []backuptypes.CopyJob{
+		copyJobOf(unboundVaultARN, airGappedARN, "other", 1), copyJobOf(vaultARN, airGappedARN, "daily", 2), copyJobOf(weeklyARN, airGappedARN, "weekly", 3),
+	}})
+	vaults := []api.BackupVault{{ARN: vaultARN}, {ARN: weeklyARN}}
+	if _, err := c.addCopiesOut(context.Background(), vaults, backupFrom, backupTo); err != nil {
+		t.Fatal(err)
+	}
+	if len(vaults[0].CopyJobs) != 1 || vaults[0].CopyJobs[0].ID != "daily" || len(vaults[1].CopyJobs) != 1 || vaults[1].CopyJobs[0].ID != "weekly" {
+		t.Errorf("copies = %+v and %+v", vaults[0].CopyJobs, vaults[1].CopyJobs)
+	}
+	if _, _, err := c.BackupVaults(context.Background(), scope, []string{"shop-daily", "billing"}, backupFrom, backupTo); err == nil {
+		t.Error("an unbound vault beside a bound one is read")
 	}
 }
 
 func TestBackupVaultCutsLongLists(t *testing.T) {
-	_, scope := configurationScope(t)
-	many := &fakeBackup{vault: shopVault()}
+	var points []backuptypes.RecoveryPointByBackupVault
+	for hour := range newestRecoveryPoints + 1 {
+		points = append(points, vaultPoint(vaultARN, hour))
+	}
+	var jobs []backuptypes.BackupJob
+	var copies []backuptypes.CopyJob
 	for hour := range maxBackupJobs + 1 {
-		many.copies = append(many.copies, copyJobOf(vaultARN, airGappedARN, fmt.Sprint(hour), hour))
+		jobs = append(jobs, backupJobOf(vaultARN, fmt.Sprint(hour), hour))
+		copies = append(copies, copyJobOf(vaultARN, airGappedARN, fmt.Sprint(hour), hour))
 	}
-	vault, cut, err := backupClient(t, many).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
-	if err != nil || !cut || len(vault.CopyJobs) != maxBackupJobs || vault.CopyJobs[0].ID != fmt.Sprint(maxBackupJobs) {
-		t.Errorf("cut = %t, %d copy jobs, err = %v", cut, len(vault.CopyJobs), err)
-	}
-	endless := &fakeBackup{vault: shopVault(), endless: true, points: []backuptypes.RecoveryPointByBackupVault{vaultPoint(vaultARN, 1)}}
-	vault, cut, err = backupClient(t, endless).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
-	if err != nil || !cut || len(vault.RecoveryPoints) != newestRecoveryPoints {
-		t.Errorf("endless pages: cut = %t, %d points, err = %v", cut, len(vault.RecoveryPoints), err)
+	for name, tc := range map[string]struct {
+		fake                 *fakeBackup
+		cut                  bool
+		points, jobs, copies int
+	}{
+		// recoveryPointCount says how many points there are, so listing the newest is no cut.
+		"recovery points":      {&fakeBackup{points: points}, false, newestRecoveryPoints, 0, 0},
+		"backup jobs":          {&fakeBackup{jobs: jobs}, true, 0, maxBackupJobs, 0},
+		"copy jobs":            {&fakeBackup{copies: copies}, true, 0, 0, maxBackupJobs},
+		"recovery point pages": {&fakeBackup{points: points[:1], endless: true}, true, newestRecoveryPoints, 0, 0},
+		"backup job pages":     {&fakeBackup{jobs: jobs[:1], endlessJobs: true}, true, 0, maxBackupPages, 0},
+		"copy job pages":       {&fakeBackup{copies: copies[:1], endlessCopies: true}, true, 0, 0, maxBackupPages},
+	} {
+		tc.fake.vault = shopVault()
+		vault, cut, err := readVault(t, tc.fake, "shop-daily")
+		if err != nil || cut != tc.cut || len(vault.RecoveryPoints) != tc.points || len(vault.BackupJobs) != tc.jobs || len(vault.CopyJobs) != tc.copies {
+			t.Errorf("%s: cut = %t, %d points, %d backup jobs, %d copy jobs, err = %v", name, cut, len(vault.RecoveryPoints), len(vault.BackupJobs), len(vault.CopyJobs), err)
+		}
+		if tc.jobs == maxBackupJobs && vault.BackupJobs[0].ID != fmt.Sprint(maxBackupJobs) || tc.copies == maxBackupJobs && vault.CopyJobs[0].ID != fmt.Sprint(maxBackupJobs) {
+			t.Errorf("%s: the newest job is not first", name)
+		}
 	}
 }
 
 func TestBackupVaultFailures(t *testing.T) {
-	_, scope := configurationScope(t)
 	fake := &fakeBackup{vault: shopVault()}
-	_, _, err := backupClient(t, fake).BackupVault(context.Background(), scope, "billing", backupFrom, backupTo)
+	_, _, err := readVault(t, fake, "billing")
 	wantCode(t, "unbound vault", err, api.CodeInternal)
 	if len(fake.requested) != 0 {
 		t.Errorf("an unbound vault reached AWS: %v", fake.requested)
 	}
 	other := shopVault()
 	other.BackupVaultName = sdkaws.String("billing")
-	_, _, err = backupClient(t, &fakeBackup{vault: other}).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
+	_, _, err = readVault(t, &fakeBackup{vault: other}, "shop-daily")
 	wantCode(t, "another vault described", err, api.CodeInternal)
 	for code, want := range map[string]string{
 		"ResourceNotFoundException": "backup vault shop-daily not found",
-		"AccessDeniedException":     "AWS denied DescribeBackupVault",
+		"AccessDeniedException":     "backup vault shop-daily does not exist, or",
 	} {
-		_, _, err := backupClient(t, &fakeBackup{vaultErr: &smithy.GenericAPIError{Code: code}}).BackupVault(context.Background(), scope, "shop-daily", backupFrom, backupTo)
+		_, _, err := readVault(t, &fakeBackup{vaultErr: &smithy.GenericAPIError{Code: code}}, "shop-daily")
 		wantCode(t, code, err, api.CodeUpstreamError)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error = %v, want %q", code, err, want)

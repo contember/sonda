@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -100,12 +101,12 @@ type resourceReader interface {
 	AutoScalingGroup(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.AutoScalingGroup, bool, error)
 	LogGroups(ctx context.Context, scope authz.ResourceScope, names []string) ([]api.CloudWatchLogGroup, error)
 	Bucket(ctx context.Context, scope authz.ResourceScope, name string) (api.Bucket, error)
-	BackupVault(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.BackupVault, bool, error)
+	BackupVaults(ctx context.Context, scope authz.ResourceScope, names []string, from, to time.Time) ([]api.BackupVault, bool, error)
 }
 
 // Resources returns the configuration state of the service's managed resources, and the
-// database events, alarm state changes, scaling activities, and backup and copy jobs in the range. kinds selects
-// binding lists (api.ResourceKinds); empty reads every bound resource.
+// database events, alarm state changes, scaling activities, and backup and copy jobs in the
+// range. kinds selects binding lists (api.ResourceKinds); empty reads every bound resource.
 func (s *Service) Resources(ctx context.Context, identity *authz.Identity, service string, w api.Window, kinds []string) (api.Response[api.Resources], error) {
 	for _, kind := range kinds {
 		if !slices.Contains(api.ResourceKinds, kind) {
@@ -131,6 +132,7 @@ func (s *Service) Resources(ctx context.Context, identity *authz.Identity, servi
 	if err != nil {
 		return api.Response[api.Resources]{}, err
 	}
+	truncated = fitBackupVaults(&data, identity.Limits.MaxResponseBytes*3/4) || truncated
 	meta := metaFor(scope.Target, r)
 	meta.Sources = []api.SourceRef{resourcesSourceRef(scope, kinds, query)}
 	meta.Untrusted = resourcesUntrusted
@@ -188,7 +190,6 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 		Alarms:            make([]api.Alarm, len(alarms)),
 		AutoScalingGroups: make([]api.AutoScalingGroup, len(groups)),
 		Buckets:           make([]api.Bucket, len(buckets)),
-		BackupVaults:      make([]api.BackupVault, len(vaults)),
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(resourceReads)
@@ -305,19 +306,21 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 			return err
 		})
 	}
-	for i, name := range vaults {
+	if len(vaults) > 0 {
 		g.Go(func() error {
-			vault, cut, err := b.reader.BackupVault(ctx, b.scope, name, b.r.From, b.r.To)
-			for j := range vault.RecoveryPoints {
-				vault.RecoveryPoints[j].StatusMessage = b.redactor.Redact(vault.RecoveryPoints[j].StatusMessage)
+			read, cut, err := b.reader.BackupVaults(ctx, b.scope, vaults, b.r.From, b.r.To)
+			for _, vault := range read {
+				for j := range vault.RecoveryPoints {
+					vault.RecoveryPoints[j].StatusMessage = b.redactor.Redact(vault.RecoveryPoints[j].StatusMessage)
+				}
+				for j := range vault.BackupJobs {
+					vault.BackupJobs[j].StatusMessage = b.redactor.Redact(vault.BackupJobs[j].StatusMessage)
+				}
+				for j := range vault.CopyJobs {
+					vault.CopyJobs[j].StatusMessage = b.redactor.Redact(vault.CopyJobs[j].StatusMessage)
+				}
 			}
-			for j := range vault.BackupJobs {
-				vault.BackupJobs[j].StatusMessage = b.redactor.Redact(vault.BackupJobs[j].StatusMessage)
-			}
-			for j := range vault.CopyJobs {
-				vault.CopyJobs[j].StatusMessage = b.redactor.Redact(vault.CopyJobs[j].StatusMessage)
-			}
-			data.BackupVaults[i] = vault
+			data.BackupVaults = read
 			b.markTruncated(cut)
 			return err
 		})
@@ -348,6 +351,29 @@ func (b *resourceRead) parameterGroup(ctx context.Context, name string, cluster 
 		group.Parameters = append(group.Parameters, p)
 	}
 	return group, nil
+}
+
+// fitBackupVaults halves the recovery points and jobs listed per vault, down to the newest one of
+// each, until the resources fit into budget bytes of JSON. It reports whether it cut any.
+func fitBackupVaults(data *api.Resources, budget int) bool {
+	longest := 0
+	for _, v := range data.BackupVaults {
+		longest = max(longest, len(v.RecoveryPoints), len(v.BackupJobs), len(v.CopyJobs))
+	}
+	cut := false
+	for keep := longest / 2; keep > 0; keep /= 2 {
+		if encoded, err := json.Marshal(data); err != nil || len(encoded) <= budget {
+			return cut
+		}
+		for i := range data.BackupVaults {
+			v := &data.BackupVaults[i]
+			v.RecoveryPoints = v.RecoveryPoints[:min(len(v.RecoveryPoints), keep)]
+			v.BackupJobs = v.BackupJobs[:min(len(v.BackupJobs), keep)]
+			v.CopyJobs = v.CopyJobs[:min(len(v.CopyJobs), keep)]
+		}
+		cut = true
+	}
+	return cut
 }
 
 func (b *resourceRead) markTruncated(cut bool) {

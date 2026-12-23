@@ -872,10 +872,15 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     `NumberOfObjects` of a `metrics` binding.
   - Backup vaults: `DescribeBackupVault` (type, state, Vault Lock with its lock date and retention
     bounds, recovery point count), the newest 10 recovery points of up to 10,000 read (AWS
-    documents no order), and the backup and copy jobs created in the range, at most 50 of each,
-    newest first. A copy job shows on a bound vault in both directions, with the ARNs of both
+    documents no order; `recoveryPointCount` counts them all, so listing the newest alone does not
+    mark the response truncated), and the backup and copy jobs created in the range, at most 50 of
+    each, newest first. AWS lists the backup jobs of the last 30 days only. When the resources do
+    not fit three quarters of `max_response_bytes`, the lists of every vault are halved down to the
+    newest entry of each and the response is marked truncated. A copy job shows on a bound vault in both directions, with the ARNs of both
     vaults. AWS can filter copy jobs by the destination vault only, so copies out of the vault are
-    picked from all copy jobs of the account in the range (at most 10,000 read). IAM cannot limit
+    picked from all copy jobs of the account in the range (at most 10,000 read), listed once for
+    all bound vaults. AWS answers a missing vault like a missing permission, so the error names
+    both. IAM cannot limit
     the job lists to a vault, so Sonda sends the vault filter where there is one and compares the
     vault ARN of every returned job and recovery point with the bound vault: a job of another
     vault in a filtered list fails the read, in the unfiltered one it is dropped.
