@@ -79,7 +79,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Workflows capability | A new capability `workflows`: the Cloudflare Workflows of the service's Worker script, their instances and one instance with its steps | Serve instances under `logs` or `traces` | An instance is a run with a status, steps and application values (params, outputs), not log lines or spans, and its outputs can be more sensitive than logs; a grant should name it. |
 | Workflows scope | The binding names a Worker script; the service's workflows are the account's Workflows whose `script_name` is that script, checked against the list read anew for every request | A binding per workflow name; a cached list | One script usually owns several Workflows, and a new one should not need a config change. Cloudflare's instance endpoints take any workflow name of the account, so the check against the list is the scope; a cached list would let a workflow moved to another script stay readable until it expires. |
 | Access unit | A project owns services; grants are `(project, environment, capability)` | Grants per service; named sets of service grants; a project with several bindings per capability instead of services | A product spans several platforms, and its agents need all of them. Grants per service must be repeated for every new service. A project with several bindings per capability would lose the one dialect per capability that native queries and signals rely on. |
-| Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source of this Sonda, the resolved address dialed directly. |
+| Handshake reads | `GET /v1/handshake/tls` and `/ssh`: Sonda itself connects to a public host and reports its certificate chain and key exchange, or its host keys | A capability of a service bound to a source; a separate prober service | A health checker that runs in a Cloudflare Worker cannot read a handshake, and Go reports the negotiated group (`ConnectionState.CurveID`, `X25519MLKEM768`) and SSH host keys. This is Sonda's first active read and its first not bound to a configured service; both are deliberate. The host is a request parameter, so the safety lies in what may be reached: public addresses only, never a source's own name or the address of a source configured as an IP address, the resolved address dialed directly. |
 | Handshake grant | A server-wide capability `handshake`, granted by name only and stored in `identity_server_grants` | A project grant; covered by `*` | It belongs to no project. An existing identity, wildcards included, must not start probing hosts after an upgrade. A separate table needs no migration, and an older Sonda ignores it. |
 | JWKS reads | `GET /v1/jwks` under the `handshake` grant: one credential-free GET of a public key set, answered with each key's public description and a `privateMembers` flag | A new capability; returning the body; following redirects | An identity that cannot reach a server itself needs to see which keys it publishes. It reaches the same public addresses as a handshake, so the same grant fits. The body may hold private members, so it never leaves Sonda. A redirect would need every hop re-vetted; refusing it keeps one vetted address per request, and a key set is served at its URL. |
 | Dashboard reads | `GET /v1/dashboards/{uid}` through the existing `grafana` source with a Viewer token: variables, panels and the query text of each target, never data | Running the panel queries through Grafana (`/api/ds/query`); a new source type | The agent reproduces a dashboard by running its queries itself through a service it is granted, so data stays scoped per service. Running them through Grafana would read data with a token that sees the whole organization. The alerts source already holds the right token. |
@@ -2159,14 +2159,18 @@ Rules:
   variables, which often hold credentials, and IAM cannot exclude them; Sonda drops them in the
   connector (section 4, Resources specifics), so the role is trusted with them.
 - **Handshake reads** make Sonda open connections to hosts an agent names. They reach only
-  public addresses that are not a source of this Sonda, on 443 or 8443 for TLS and any port for
-  SSH, and read only what any client on the internet gets before authenticating. Sonda holds no
-  key for them and returns public data only, never certificate or key bytes. What a firewall
-  opens to Sonda's egress address alone is visible to a granted identity. A source configured by
-  name is refused by that name only, so another name of the same server reaches it, with that
-  name in SNI and `Host` and never with the source's credentials. A JWKS read is one
-  credential-free `GET` to such an address; it returns only the public description of the keys,
-  so a response that is not a key set reveals no more than its status and that it is not one.
+  public addresses, never a source's own name or the address of a source configured as an IP
+  address, on 443 or 8443 for TLS and any port for SSH, and read only what any client on the
+  internet gets before authenticating. Sonda holds no key for them and returns public data only,
+  never certificate or key bytes. What a firewall opens to Sonda's egress address alone is
+  visible to a granted identity. A source configured by name is refused by that name only.
+  Another name of the same server reaches it, and a caller who knows its address can make one
+  (an own DNS record, a wildcard DNS service), so the rule is no barrier there. Such a read
+  sends that name in SNI and `Host`, never the source's credentials, and shows what any public
+  host shows: the handshake, the SSH banner, and which ports answer Sonda's egress address. A
+  JWKS read is one credential-free `GET` to such an address; it returns only the public
+  description of the keys, so a response that is not a key set reveals no more than its status
+  and that it is not one.
 - **Dashboards.** The `grafana` source's token sees every dashboard of the organization, and
   their queries name metrics, log streams, labels and tables of every project in it. So the
   `dashboards` grant is server-wide and must be named; no project grant or wildcard implies

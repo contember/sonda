@@ -557,9 +557,10 @@ func TestRefusesTheSourcesOfThisSonda(t *testing.T) {
 	p := New(Options{
 		Resolver: fakeResolver{
 			"logs.example.com.":    {netip.MustParseAddr("93.184.215.20")},
-			"direct4.example.com.": {netip.MustParseAddr("93.184.215.21")},
+			"ipv4.example.com.":    {netip.MustParseAddr("93.184.215.21")},
 			"mapped.example.com.":  {netip.MustParseAddr("::ffff:93.184.215.21")},
-			"direct6.example.com.": {netip.MustParseAddr("2606:4700:4700::1111")},
+			"ipv4in6.example.com.": {netip.MustParseAddr("93.184.215.22")},
+			"ipv6.example.com.":    {netip.MustParseAddr("2606:4700:4700::1111")},
 			"mixed.example.com.":   {publicAddr, netip.MustParseAddr("93.184.215.21")},
 		},
 		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
@@ -567,9 +568,9 @@ func TestRefusesTheSourcesOfThisSonda(t *testing.T) {
 			return nil, nil
 		},
 		// down.example.com does not resolve: its name alone refuses it.
-		SourceURLs: []string{"https://Logs.example.com./loki", "http://93.184.215.21:9090", "https://[2606:4700:4700::1111]:9090", "https://down.example.com"},
+		SourceURLs: []string{"https://Logs.example.com./loki", "http://93.184.215.21:9090", "https://[2606:4700:4700::1111]:9090", "http://[::ffff:93.184.215.22]:9090", "https://down.example.com"},
 	})
-	for _, raw := range []string{"logs.example.com", "LOGS.example.com.", "down.example.com", "direct4.example.com", "mapped.example.com", "direct6.example.com", "mixed.example.com"} {
+	for _, raw := range []string{"logs.example.com", "LOGS.example.com.", "down.example.com", "ipv4.example.com", "mapped.example.com", "ipv4in6.example.com", "ipv6.example.com", "mixed.example.com"} {
 		target, err := ParseTLSTarget(raw, "")
 		if err != nil {
 			t.Fatal(err)
