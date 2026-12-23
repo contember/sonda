@@ -690,9 +690,10 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
     carries only the last few events of each Machine (5 observed), so an older one is missing
     even when it is in the range.
 - A stopped or suspended Machine is not ready. When its last exit, if any, was one Fly asked
-  for, a clean one, or a crash it has started again after, it is at rest (autostop, a standby, likewise a `created` one) and the
-  overview does not list it as a problem; one left stopped by a crash stays a problem while
-  Fly still returns its exit event (it keeps only recent events per Machine).
+  for, a clean one, or a crash before the range that it has started again after, it is at rest
+  (autostop, a standby, likewise a `created` one) and the overview does not list it as a
+  problem; one left stopped by a crash stays a problem while Fly still returns its exit or crash
+  event (it keeps only recent events per Machine).
 - Objects are not supported: a Machine's config holds its environment, which Sonda does not
   read.
 - Logs are not read. The source link opens the app's Machines in the Fly.io dashboard.

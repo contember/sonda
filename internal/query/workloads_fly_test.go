@@ -314,15 +314,18 @@ func TestFlyCrashNeverCompletes(t *testing.T) {
 }
 
 func TestFlyRedactsExitErrorBeforeCut(t *testing.T) {
-	text := strings.Repeat("x", maxExitError-40) + " postgres://app:exit-secret-long-value@db:5432/app refused"
-	body := strings.Replace(flyRefusedStart, `"guest_error": ""`, `"guest_error": "token=guest-secret `+text+`"`, 1)
-	body = strings.Replace(body, "governor policy blocked start", "token=abc blocked start", 1)
-	out, err := json.Marshal(flyWorkloadsOf(t, body))
-	if err != nil {
-		t.Fatal(err)
+	// The URL credentials cross the cut: cut first, the "@" would be gone and the rule miss them.
+	text := "token=abc " + strings.Repeat("x", maxExitError-40) + " postgres://app:exit-secret-long-value@db:5432/app refused"
+	body := strings.Replace(flyRefusedStart, `"error": "governor policy`, `"error": "`+text+` governor policy`, 1)
+	data := flyWorkloadsOf(t, body)
+	for _, message := range []string{data.Pods[0].Containers[0].LastTermination.Message, data.Events[0].Message} {
+		if !strings.Contains(message, "xxx postgres://") || strings.Contains(message, "exit-secret") || strings.Contains(message, "token=abc") {
+			t.Errorf("message = %q", message)
+		}
 	}
-	if strings.Contains(string(out), "token=") || strings.Contains(string(out), "secret") || !strings.Contains(string(out), "mem_overcommit_exceeded") {
-		t.Errorf("output = %s", out)
+	guest := flyWorkloadsOf(t, strings.Replace(flyRefusedStart, `"guest_error": ""`, `"guest_error": "token=abc no init"`, 1))
+	if message := guest.Pods[0].Containers[0].LastTermination.Message; !strings.HasSuffix(message, "; [REDACTED] no init") {
+		t.Errorf("message with a guest error = %q", message)
 	}
 }
 

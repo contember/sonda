@@ -98,7 +98,7 @@ func TestRenderWorkloads(t *testing.T) {
 	at := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
 	resp := api.Response[api.Workloads]{Data: api.Workloads{
 		Pods: []api.Pod{{Name: "engine-api-7d9f-x2k4p", Phase: "Running", Restarts: 4, Containers: []api.Container{
-			{Name: "app", Image: "engine:1.4", Digest: "sha256:abc", State: "waiting", Reason: "CrashLoopBackOff", LastTermination: &api.Termination{Reason: "OOMKilled", ExitCode: 137, Finished: at}},
+			{Name: "app", Image: "engine:1.4", Digest: "sha256:abc", State: "waiting", Reason: "CrashLoopBackOff", LastTermination: &api.Termination{Reason: "OOMKilled", ExitCode: 137, Finished: at, Message: "heap limit\nreached\n" + strings.Repeat("x", 400)}},
 			{Name: "sidecar", Image: "proxy:2"},
 		}}},
 		Rollouts: []api.Rollout{{Name: "engine-api-7d9f", Revision: "12", Created: at, Replicas: 2, ReadyReplicas: 1, Images: []string{"engine:1.4"}}},
@@ -110,7 +110,7 @@ func TestRenderWorkloads(t *testing.T) {
 	want := []string{
 		"",
 		"PODS",
-		"  engine-api-7d9f-x2k4p  Running  not ready  restarts=4  -  app: CrashLoopBackOff; app last exit: OOMKilled (137) at 2026-10-26T10:00:00Z",
+		"  engine-api-7d9f-x2k4p  Running  not ready  restarts=4  -  app: CrashLoopBackOff; app last exit: OOMKilled (137) at 2026-10-26T10:00:00Z: heap limit reached " + strings.Repeat("x", 281) + "…",
 		"",
 		"IMAGES",
 		"  engine:1.4 sha256:abc  containers=1",
