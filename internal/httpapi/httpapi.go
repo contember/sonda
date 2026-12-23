@@ -137,6 +137,10 @@ func (s *Server) run(r *http.Request, h handlerFunc) (*authz.Identity, []byte, e
 // clientError converts any error into one that is safe to return. Unexpected errors are
 // logged and reported without details.
 func (s *Server) clientError(err error) *apierr.Error {
+	var closed *query.ClosedBindingError
+	if errors.As(err, &closed) {
+		s.log.Error("data binding closed", "error", closed)
+	}
 	if e, ok := apierr.As(err); ok {
 		return e
 	}

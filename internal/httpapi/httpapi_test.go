@@ -195,6 +195,25 @@ type testEnv struct {
 	server   *httptest.Server
 	upstream *upstreams
 	dbPath   string
+	log      *logBuffer
+}
+
+// logBuffer collects the server's log; requests write it while a test reads it.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -340,9 +359,10 @@ projects:
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(New(q, authorizer, st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	log := &logBuffer{}
+	server := httptest.NewServer(New(q, authorizer, st, slog.New(slog.NewTextHandler(log, nil))))
 	t.Cleanup(server.Close)
-	return &testEnv{server: server, upstream: up, dbPath: dbPath}
+	return &testEnv{server: server, upstream: up, dbPath: dbPath, log: log}
 }
 
 func (e *testEnv) call(t *testing.T, token, method, path string, body any, out any) int {
@@ -838,6 +858,9 @@ func TestDataRefusesWriteKey(t *testing.T) {
 	}, &resp)
 	if status != http.StatusServiceUnavailable || !strings.Contains(resp.Error.Message, "can write") {
 		t.Fatalf("status %d, error %+v", status, resp.Error)
+	}
+	if log := env.log.String(); !strings.Contains(log, `level=ERROR msg="data binding closed"`) || !strings.Contains(log, "can write") {
+		t.Errorf("log = %s", log)
 	}
 }
 

@@ -439,14 +439,17 @@ type ResourceBinding struct {
 }
 
 // DataBinding scopes a data source to one service. Exactly one variant is set, by source type:
-// a Contember project stage with an optional Entities allow list and DenyFields ("Entity.field"
-// or "*.field") (contember); one Database served by the sonda-sql-relay Lambda function
+// a Contember project stage with an optional Entities allow list, AllowFields and DenyFields
+// ("Entity.field" or "*.field") (contember); one Database served by the sonda-sql-relay Lambda function
 // SQLFunction in the source's account and region (aws).
 type DataBinding struct {
-	Source      *Source
-	Project     string
-	Stage       string
-	Entities    []string
+	Source   *Source
+	Project  string
+	Stage    string
+	Entities []string
+	// AllowFields lists the readable fields of an entity in Entities. An entity without an entry
+	// opens every field, also one added later. DenyFields still applies to a listed field.
+	AllowFields map[string][]string
 	DenyFields  []string
 	SQLFunction string
 	Database    string

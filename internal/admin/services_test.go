@@ -20,7 +20,7 @@ func TestBindingsCoverEveryVariant(t *testing.T) {
 		Traces:    &config.TraceBinding{Source: sentry, Project: "api", Environment: "production"},
 		Workloads: &config.WorkloadBinding{Source: src("k8s", config.SourceKubernetes), Namespace: "api", Labels: map[string]string{"app": "api"}},
 		Alerts:    &config.AlertBinding{Source: src("prom", config.SourcePrometheus), Selector: &config.Selector{Text: `{service="api"}`}, LokiRuler: src("loki", config.SourceLoki)},
-		Data:      &config.DataBinding{Source: src("content", config.SourceContember), Project: "shop", Stage: "live", Entities: []string{"Order"}, DenyFields: []string{"*.email"}},
+		Data:      &config.DataBinding{Source: src("content", config.SourceContember), Project: "shop", Stage: "live", Entities: []string{"Order", "Customer"}, AllowFields: map[string][]string{"Order": {"id", "total"}}, DenyFields: []string{"*.email"}},
 	}
 	var got []string
 	for _, b := range bindings(env) {
@@ -33,7 +33,7 @@ func TestBindingsCoverEveryVariant(t *testing.T) {
 		"traces: project api, environment production",
 		"workloads: namespace api, app=api",
 		`alerts: {service="api"}, also the ruler of loki`,
-		"data: project shop, stage live, entities Order, denied *.email",
+		"data: project shop, stage live, entities Order (id, total), Customer, denied *.email",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("bindings:\n got %q\nwant %q", got, want)

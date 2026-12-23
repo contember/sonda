@@ -59,7 +59,7 @@ func checkCmd(configPath *string) *cobra.Command {
 		Use:   "check",
 		Short: "Validate the configuration file",
 		Long: "Validate the configuration file. With --online, also connect to every data source and\n" +
-			"check that its API key cannot write, that allow-listed entities and deny_fields exist,\n" +
+			"check that its API key cannot write, that the listed entities and fields exist,\n" +
 			"and warn about readable fields that may hold personal data.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -113,18 +113,22 @@ func newQueryService(cfg *config.Config) (*query.Service, error) {
 	return query.New(cfg, authz.New(cfg, nil), connectors, nil)
 }
 
-// checkData refuses to start when a data source's API key can write, or when a binding names
-// entities or deny_fields that do not exist (a typo would leave a field readable). An
-// unreachable source
-// only logs a warning, so one engine outage does not take telemetry down; requests to it
-// fail until it is back, and every schema refresh repeats the write check.
+// checkData refuses to start when a data source's API key can write. A binding that names
+// entities or fields that do not exist only logs an error: every request to it fails, so a
+// rename in one application does not take Sonda down for the others. An unreachable source
+// only logs a warning; requests to it fail until it is back, and every schema refresh repeats
+// the write check.
 func checkData(ctx context.Context, q *query.Service, log *slog.Logger) error {
 	for _, check := range q.CheckData(ctx) {
 		attrs := []any{"service", check.Service, "environment", check.Environment, "source", check.Source}
-		if check.WriteAccess || check.Misconfigured {
+		if check.WriteAccess {
 			return fmt.Errorf("data %s/%s: %s", check.Service, check.Environment, strings.Join(check.Errors, "; "))
 		}
 		for _, e := range check.Errors {
+			if check.Misconfigured {
+				log.Error("data binding closed", append(attrs, "error", e)...)
+				continue
+			}
 			log.Warn("data source check failed", append(attrs, "error", e)...)
 		}
 		for _, w := range check.Warnings {

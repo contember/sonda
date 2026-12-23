@@ -294,8 +294,10 @@ projects:
 
   # Read-only application data from a Contember project (the "data" capability). The
   # source's API key must have one membership, in a role that can only read; Sonda refuses
-  # a key that can write in the bound project stage. entities is an optional allow list, deny_fields hides fields also from filters;
-  # a denied relation is hidden on both sides.
+  # a key that can write in the bound project stage. entities is an optional allow list;
+  # allow_fields lists the readable fields of an entity in it, so a field added later stays
+  # closed; deny_fields wins over it. A hidden field cannot be used in a filter either, and a
+  # relation needs both its sides. An entity or field that does not exist closes this binding.
   # A data grant names one service: it opens this service's data, not the project's.
   # shop:
   #   services:
@@ -306,8 +308,11 @@ projects:
   #             source: shop-content
   #             project: shop
   #             stage: live
-  #             entities: [Order, Product]
-  #             deny_fields: ["*.email", Customer.phone]
+  #             entities: [Order, Product, Customer]
+  #             allow_fields:
+  #               Order: [id, state, total, customer]
+  #               Customer: [id, orders]
+  #             deny_fields: ["*.email", Product.cost]
   #
   # An aws source serves the data capability as read-only SQL (dialect postgres-sql) through a
   # sonda-sql-relay Lambda function in the database's VPC (docs/design.md section 6,

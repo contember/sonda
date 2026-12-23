@@ -249,7 +249,7 @@ projects:
             logs: { source: aws, log_groups: [/aws/rds/db], aggregate_fields: [country, labels.*.name] }
             metrics: { source: aws, namespace: AWS/RDS, dimensions: { DBClusterIdentifier: db } }
             traces: { source: tempo, service: db }
-            data: { source: content, project: db, entities: [Order], deny_fields: ["*.email", Order.note] }
+            data: { source: content, project: db, entities: [Order], allow_fields: { Order: [id, note, email] }, deny_fields: ["*.email", Order.note] }
   api:
     services:
       api:
@@ -515,6 +515,9 @@ func TestDataScope(t *testing.T) {
 	}
 	if !cs.Denied("Customer", "email") || !cs.Denied("Order", "note") || cs.Denied("Customer", "note") {
 		t.Error("deny_fields not applied")
+	}
+	if cs.Denied("Order", "id") || !cs.Denied("Order", "total") || !cs.Denied("Order", "email") || cs.Denied("Customer", "total") {
+		t.Error("allow_fields not applied, or it wins over deny_fields")
 	}
 	entities := cs.Entities()
 	entities[0] = "Changed"
