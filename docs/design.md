@@ -1788,8 +1788,9 @@ the `handshake` grant gets `not_found`, as for an unknown service.
   unspecified, reserved, IPv6 outside `2000::/3`, IPv6 documentation, or an IPv6 form
   embedding IPv4 (mapped, translated, NAT64, Teredo, 6to4); one such address refuses the host
   with `not_public`. So does a host that names a configured source of
-  this Sonda or resolves to an address of one (the source hosts are resolved on each request; a
-  source host that does not resolve is matched by name only).
+  this Sonda, or resolves to the address of a source configured as an IP address. A source
+  configured by name is matched by name only: unrelated hosts share its address behind one
+  ingress or CDN.
   Sonda dials the vetted address (IPv4 first), never the name again, so a second DNS answer
   cannot redirect it. Tests inject the resolver and the dialer; the server has no option that
   allows another address.
@@ -1826,8 +1827,8 @@ reach the server itself, e.g. to check which keys an issuer publishes. It needs 
 
 - **URL.** `https` only, a DNS name (not an IP address), no user information; port 443
   unless the URL names another. The fragment is dropped; path and query are sent as given.
-- **Address.** As for the handshakes: resolved once, every address public and none a source of
-  this Sonda (`not_public`), the vetted address dialed directly. The TLS chain is verified for
+- **Address.** As for the handshakes: resolved once, every address public, the host not a source
+  of this Sonda (`not_public`), the vetted address dialed directly. The TLS chain is verified for
   the host against the system roots; a chain that does not verify fails with `connect_failed`.
 - **Request.** One `GET` with `Accept: application/json` and `User-Agent: sonda`; no cookies,
   no `Authorization`, no proxy, no keep-alive. Redirects are not followed: a `3xx` is
@@ -2161,11 +2162,11 @@ Rules:
   public addresses that are not a source of this Sonda, on 443 or 8443 for TLS and any port for
   SSH, and read only what any client on the internet gets before authenticating. Sonda holds no
   key for them and returns public data only, never certificate or key bytes. What a firewall
-  opens to Sonda's egress address alone is visible to a granted identity. Refusing the addresses
-  of the sources also refuses other hosts that share such an address, e.g. sites on the same
-  CDN address as a source's API. A JWKS read is one credential-free `GET` to such an address;
-  it returns only the public description of the keys, so a response that is not a key set
-  reveals no more than its status and that it is not one.
+  opens to Sonda's egress address alone is visible to a granted identity. A source configured by
+  name is refused by that name only, so another name of the same server reaches it, with that
+  name in SNI and `Host` and never with the source's credentials. A JWKS read is one
+  credential-free `GET` to such an address; it returns only the public description of the keys,
+  so a response that is not a key set reveals no more than its status and that it is not one.
 - **Dashboards.** The `grafana` source's token sees every dashboard of the organization, and
   their queries name metrics, log streams, labels and tables of every project in it. So the
   `dashboards` grant is server-wide and must be named; no project grant or wildcard implies

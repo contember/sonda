@@ -21,7 +21,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -58,8 +57,8 @@ type Options struct {
 	Dial DialFunc
 	// Roots verify served TLS chains; nil uses the system roots.
 	Roots *x509.CertPool
-	// SourceURLs are the URLs of Sonda's configured sources. Their hosts and addresses are
-	// never probed.
+	// SourceURLs are the URLs of Sonda's configured sources. Their host names, and the
+	// addresses of those configured as an IP address, are never probed.
 	SourceURLs []string
 }
 
@@ -67,7 +66,8 @@ type Prober struct {
 	resolver    Resolver
 	dial        DialFunc
 	roots       *x509.CertPool
-	sourceHosts []string
+	sourceHosts map[string]bool
+	sourceAddrs map[netip.Addr]bool
 	now         func() time.Time
 
 	connectTimeout time.Duration
@@ -82,6 +82,8 @@ func New(o Options) *Prober {
 		resolver:       o.Resolver,
 		dial:           o.Dial,
 		roots:          o.Roots,
+		sourceHosts:    map[string]bool{},
+		sourceAddrs:    map[netip.Addr]bool{},
 		now:            time.Now,
 		connectTimeout: connectTimeout,
 		tlsTimeout:     tlsTimeout,
@@ -101,8 +103,10 @@ func New(o Options) *Prober {
 			continue
 		}
 		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		if !slices.Contains(p.sourceHosts, host) {
-			p.sourceHosts = append(p.sourceHosts, host)
+		if addr, err := netip.ParseAddr(host); err == nil {
+			p.sourceAddrs[addr.Unmap()] = true
+		} else {
+			p.sourceHosts[host] = true
 		}
 	}
 	return p
@@ -218,9 +222,11 @@ func Public(addr netip.Addr) bool {
 }
 
 // vet resolves the host once and returns the address to connect to. Every resolved address must
-// be public and none may belong to a source, so a second answer cannot point inside.
+// be public and none may be a source configured as an IP address, so a second answer cannot
+// point inside. A source configured by name is matched by name only: unrelated hosts share
+// addresses behind one ingress or CDN.
 func (p *Prober) vet(ctx context.Context, host string) (netip.Addr, error) {
-	if slices.Contains(p.sourceHosts, host) {
+	if p.sourceHosts[host] {
 		return netip.Addr{}, notPublic("host %q is a source of this Sonda", host)
 	}
 	// The trailing dot keeps the resolver from trying search domains.
@@ -242,10 +248,7 @@ func (p *Prober) vet(ctx context.Context, host string) (netip.Addr, error) {
 		if !Public(addr) {
 			return netip.Addr{}, notPublic("host %q resolves to an address that is not public", host)
 		}
-	}
-	sources := p.sourceAddresses(ctx)
-	for _, addr := range addrs {
-		if sources[addr.Unmap()] {
+		if p.sourceAddrs[addr.Unmap()] {
 			return netip.Addr{}, notPublic("host %q resolves to an address of a source of this Sonda", host)
 		}
 	}
@@ -256,33 +259,6 @@ func (p *Prober) vet(ctx context.Context, host string) (netip.Addr, error) {
 		}
 	}
 	return addrs[0], nil
-}
-
-// sourceAddresses resolves the source hosts now, so a moved source is still recognized. A host
-// that does not resolve is left out; its name is still refused.
-func (p *Prober) sourceAddresses(ctx context.Context) map[netip.Addr]bool {
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	result := map[netip.Addr]bool{}
-	for _, host := range p.sourceHosts {
-		if addr, err := netip.ParseAddr(host); err == nil {
-			result[addr.Unmap()] = true
-			continue
-		}
-		wg.Go(func() {
-			addrs, err := p.resolver.LookupNetIP(ctx, "ip", host+".")
-			if err != nil {
-				return
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			for _, addr := range addrs {
-				result[addr.Unmap()] = true
-			}
-		})
-	}
-	wg.Wait()
-	return result
 }
 
 // connect dials the vetted address itself, never the name, so a second DNS answer cannot
