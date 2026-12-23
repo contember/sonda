@@ -554,18 +554,51 @@ func TestRefusesAddressesThatAreNotPublic(t *testing.T) {
 }
 
 func TestRefusesTheSourcesOfThisSonda(t *testing.T) {
-	sourceAddr := netip.MustParseAddr("93.184.215.20")
 	p := New(Options{
 		Resolver: fakeResolver{
-			"logs.example.com.":   {sourceAddr},
-			"alias.example.com.":  {sourceAddr},
-			"direct.example.com.": {netip.MustParseAddr("93.184.215.21")},
+			"logs.example.com.":    {netip.MustParseAddr("93.184.215.20")},
+			"ipv4.example.com.":    {netip.MustParseAddr("93.184.215.21")},
+			"mapped.example.com.":  {netip.MustParseAddr("::ffff:93.184.215.21")},
+			"ipv4in6.example.com.": {netip.MustParseAddr("93.184.215.22")},
+			"ipv6.example.com.":    {netip.MustParseAddr("2606:4700:4700::1111")},
+			"mixed.example.com.":   {publicAddr, netip.MustParseAddr("93.184.215.21")},
 		},
-		SourceURLs: []string{"https://logs.example.com/loki", "http://93.184.215.21:9090", "https://down.example.com"},
+		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			t.Fatalf("dialed %s", address)
+			return nil, nil
+		},
+		// down.example.com does not resolve: its name alone refuses it.
+		SourceURLs: []string{"https://Logs.example.com./loki", "http://93.184.215.21:9090", "https://[2606:4700:4700::1111]:9090", "http://[::ffff:93.184.215.22]:9090", "https://down.example.com"},
 	})
-	for _, host := range []string{"logs.example.com", "alias.example.com", "direct.example.com", "down.example.com"} {
-		_, err := p.TLS(context.Background(), Target{Host: host, Port: 443})
+	for _, raw := range []string{"logs.example.com", "LOGS.example.com.", "down.example.com", "ipv4.example.com", "mapped.example.com", "ipv4in6.example.com", "ipv6.example.com", "mixed.example.com"} {
+		target, err := ParseTLSTarget(raw, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.TLS(context.Background(), target)
 		wantReason(t, err, api.CodeInvalidRequest, api.ReasonNotPublic)
+		_, err = p.SSH(context.Background(), Target{Host: target.Host, Port: 22})
+		wantReason(t, err, api.CodeInvalidRequest, api.ReasonNotPublic)
+		_, err = fetchJWKS(p, "https://"+raw+"/jwks")
+		wantReason(t, err, api.CodeInvalidRequest, api.ReasonNotPublic)
+	}
+}
+
+// Hosts behind one ingress or CDN share its address, a source's name among them.
+func TestReadsAHostThatSharesAnAddressWithANamedSource(t *testing.T) {
+	dialed := ""
+	p := New(Options{
+		Resolver: fakeResolver{"logs.example.com.": {publicAddr}, "www.example.com.": {publicAddr}},
+		Dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = address
+			return nil, net.ErrClosed
+		},
+		SourceURLs: []string{"https://logs.example.com/loki"},
+	})
+	_, err := p.TLS(context.Background(), Target{Host: "www.example.com", Port: 443})
+	wantReason(t, err, api.CodeUpstreamError, api.ReasonConnectFailed)
+	if want := netip.AddrPortFrom(publicAddr, 443).String(); dialed != want {
+		t.Errorf("dialed %q, want %q", dialed, want)
 	}
 }
 
