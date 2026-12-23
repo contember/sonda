@@ -1272,6 +1272,7 @@ projects:
               autoscaling_groups: [shop-ci-runners, "shop ci spot"]
               log_groups: [/aws/eks/shop-prod/cluster, /aws/lambda/shop-resize]
               s3_buckets: [shop-prod-logs]
+              backup_vaults: [shop-prod-daily]
 `
 
 func TestParseResources(t *testing.T) {
@@ -1295,7 +1296,7 @@ func TestParseResources(t *testing.T) {
 		!slices.Equal(b.VPCs, []string{"vpc-0123456789abcdef0"}) || !slices.Equal(b.ECRRepositories, []string{"shop/api"}) ||
 		!slices.Equal(b.Alarms, []string{"shop-prod order sync lag"}) || !slices.Equal(b.AutoScalingGroups, []string{"shop-ci-runners", "shop ci spot"}) ||
 		!slices.Equal(b.LogGroups, []string{"/aws/eks/shop-prod/cluster", "/aws/lambda/shop-resize"}) ||
-		!slices.Equal(b.S3Buckets, []string{"shop-prod-logs"}) {
+		!slices.Equal(b.S3Buckets, []string{"shop-prod-logs"}) || !slices.Equal(b.BackupVaults, []string{"shop-prod-daily"}) {
 		t.Errorf("binding = %+v", b)
 	}
 }
@@ -1321,6 +1322,7 @@ func TestParseResourcesErrors(t *testing.T) {
 		{"load balancer region", [2]string{"elasticloadbalancing:eu-central-1", "elasticloadbalancing:us-east-1"}, "load_balancers: \"arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/shop/50dc6c495c0c9188\" is not in the region"},
 		{"uppercase parameter group", [2]string{"[shop-db-params]", "[Shop-DB-Params]"}, "must be a lowercase DB cluster parameter group name"},
 		{"secret ARN", [2]string{"[shop/db-password]", "['arn:aws:secretsmanager:eu-central-1:123456789012:secret:shop/db-password-AbCdEf']"}, "must be a Secrets Manager secret name"},
+		{"backup vault ARN", [2]string{"[shop-prod-daily]", "['arn:aws:backup:eu-central-1:123456789012:backup-vault:shop-prod-daily']"}, "must be an AWS Backup vault name (not an ARN)"},
 		{"security group name", [2]string{"[sg-0123456789abcdef0]", "[shop-web]"}, "must be a security group ID"},
 		{"vpc name", [2]string{"[vpc-0123456789abcdef0]", "[shop-vpc]"}, "must be a VPC ID"},
 		{"ecr URI", [2]string{"[shop/api]", "[123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop/api]"}, "must be an ECR repository name"},

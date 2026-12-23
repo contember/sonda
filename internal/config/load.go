@@ -165,6 +165,7 @@ type rawResourceBinding struct {
 	AutoScalingGroups         []string `yaml:"autoscaling_groups"`
 	LogGroups                 []string `yaml:"log_groups"`
 	S3Buckets                 []string `yaml:"s3_buckets"`
+	BackupVaults              []string `yaml:"backup_vaults"`
 }
 
 type rawDataBinding struct {
@@ -1304,6 +1305,7 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		{"autoscaling_groups", raw.AutoScalingGroups, notARN(autoScalingGroup.MatchString), "an Auto Scaling group name (not an ARN)", maxBoundResources},
 		{"log_groups", raw.LogGroups, logGroupName.MatchString, "a CloudWatch Logs log group name (not an ARN or pattern)", maxBoundResources},
 		{"s3_buckets", raw.S3Buckets, bucketName.MatchString, "an S3 bucket name (not an ARN)", maxBoundResources},
+		{"backup_vaults", raw.BackupVaults, backupVaultName.MatchString, "an AWS Backup vault name (not an ARN)", maxBoundResources},
 	}
 	total := 0
 	for _, list := range lists {
@@ -1362,6 +1364,7 @@ func (v *validator) resourceBinding(path string, raw rawResourceBinding, sources
 		AutoScalingGroups:         raw.AutoScalingGroups,
 		LogGroups:                 raw.LogGroups,
 		S3Buckets:                 raw.S3Buckets,
+		BackupVaults:              raw.BackupVaults,
 	}
 }
 
@@ -1642,7 +1645,9 @@ func (v *validator) aggregateFields(path string, node yaml.Node) []string {
 var (
 	albARN     = regexp.MustCompile(`^arn:aws[a-z-]*:elasticloadbalancing:([a-z0-9-]+):([0-9]{12}):loadbalancer/app/([A-Za-z0-9-]{1,32})/([0-9a-f]{1,32})$`)
 	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	s3Prefix   = regexp.MustCompile(`^[A-Za-z0-9!_.'()-]+(/[A-Za-z0-9!_.'()-]+)*$`)
+	// backupVaultName is the documented form of an AWS Backup vault name.
+	backupVaultName = regexp.MustCompile(`^[a-zA-Z0-9_-]{2,50}$`)
+	s3Prefix        = regexp.MustCompile(`^[A-Za-z0-9!_.'()-]+(/[A-Za-z0-9!_.'()-]+)*$`)
 )
 
 // r2Prefix is a key prefix of letters, digits and !_.'()=- segments, each followed by a slash.

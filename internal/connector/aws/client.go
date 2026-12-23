@@ -1,9 +1,9 @@
 // Package aws queries CloudWatch Logs Insights, CloudWatch Metrics, RDS Performance Insights,
 // load balancer access logs in S3, the tasks of ECS services, ECR images with their scan
 // findings, and the configuration of RDS, ElastiCache, ACM, Lambda, EKS, load balancer, Secrets
-// Manager (metadata only), VPC, ECR repository, CloudWatch alarm, Auto Scaling and CloudWatch
-// Logs log group (metadata only) resources, and an account's GuardDuty findings, CloudTrail
-// events, costs and budgets.
+// Manager (metadata only), VPC, ECR repository, CloudWatch alarm, Auto Scaling, CloudWatch Logs
+// log group (metadata only) and AWS Backup vault resources, and an account's GuardDuty findings,
+// CloudTrail events, costs and budgets.
 package aws
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/acm"
 	"github.com/aws/aws-sdk-go-v2/service/autoscaling"
+	"github.com/aws/aws-sdk-go-v2/service/backup"
 	"github.com/aws/aws-sdk-go-v2/service/budgets"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
@@ -86,6 +87,7 @@ type Client struct {
 	repositories repositoryAPI
 	alarms       alarmAPI
 	autoscaling  autoScalingAPI
+	backup       backupAPI
 	guardDuty    guardDutyAPI
 	cloudTrail   cloudTrailAPI
 	costExplorer costExplorerAPI
@@ -122,6 +124,7 @@ func New(src *config.Source, cfg sdkaws.Config) *Client {
 	c.resolver = route53resolver.NewFromConfig(cfg)
 	c.alarms = metrics
 	c.autoscaling = autoscaling.NewFromConfig(cfg)
+	c.backup = backup.NewFromConfig(cfg)
 	c.guardDuty = guardduty.NewFromConfig(cfg)
 	c.cloudTrail = cloudtrail.NewFromConfig(cfg)
 	c.costExplorer = costexplorer.NewFromConfig(cfg, func(o *costexplorer.Options) { o.Region = billingRegion })

@@ -213,6 +213,7 @@ func bindings(env *config.Environment) []bindingView {
 			{"secrets (metadata)", b.Secrets}, {"security groups", b.SecurityGroups}, {"VPCs", b.VPCs},
 			{"ECR repositories", b.ECRRepositories}, {"alarms", b.Alarms}, {"Auto Scaling groups", b.AutoScalingGroups},
 			{"log groups (metadata)", b.LogGroups}, {"S3 buckets (lifecycle)", b.S3Buckets},
+			{"backup vaults", b.BackupVaults},
 		} {
 			if len(kind.items) > 0 {
 				parts = append(parts, kind.name+" "+strings.Join(kind.items, ", "))

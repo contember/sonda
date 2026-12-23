@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -61,6 +62,9 @@ var resourcesUntrusted = []string{
 	"data.buckets[].lifecycle[].id",
 	"data.buckets[].lifecycle[].prefix",
 	"data.buckets[].lifecycle[].tags",
+	"data.backupVaults[].recoveryPoints[].statusMessage",
+	"data.backupVaults[].backupJobs[].statusMessage",
+	"data.backupVaults[].copyJobs[].statusMessage",
 }
 
 // resourceReader is the part of the AWS connector the resources use case reads through. Every
@@ -97,11 +101,12 @@ type resourceReader interface {
 	AutoScalingGroup(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.AutoScalingGroup, bool, error)
 	LogGroups(ctx context.Context, scope authz.ResourceScope, names []string) ([]api.CloudWatchLogGroup, error)
 	Bucket(ctx context.Context, scope authz.ResourceScope, name string) (api.Bucket, error)
+	BackupVaults(ctx context.Context, scope authz.ResourceScope, names []string, from, to time.Time) ([]api.BackupVault, bool, error)
 }
 
 // Resources returns the configuration state of the service's managed resources, and the
-// database events, alarm state changes and scaling activities in the range. kinds selects
-// binding lists (api.ResourceKinds); empty reads every bound resource.
+// database events, alarm state changes, scaling activities, and backup and copy jobs in the
+// range. kinds selects binding lists (api.ResourceKinds); empty reads every bound resource.
 func (s *Service) Resources(ctx context.Context, identity *authz.Identity, service string, w api.Window, kinds []string) (api.Response[api.Resources], error) {
 	for _, kind := range kinds {
 		if !slices.Contains(api.ResourceKinds, kind) {
@@ -122,7 +127,7 @@ func (s *Service) Resources(ctx context.Context, identity *authz.Identity, servi
 	}
 	query := resourcesQuery(scope, kinds)
 	recordQuery(ctx, scope.Target, query)
-	reader := resourceRead{reader: client, scope: scope, kinds: kinds, redactor: s.redactor, r: r, now: s.now()}
+	reader := resourceRead{reader: client, scope: scope, kinds: kinds, redactor: s.redactor, r: r, now: s.now(), budget: identity.Limits.MaxResponseBytes * 3 / 4}
 	data, truncated, err := reader.read(ctx)
 	if err != nil {
 		return api.Response[api.Resources]{}, err
@@ -142,6 +147,7 @@ type resourceRead struct {
 	redactor *shape.Redactor
 	r        api.TimeRange
 	now      time.Time
+	budget   int // bytes of JSON the backup vault lists are shortened to
 
 	mu        sync.Mutex
 	truncated bool
@@ -167,7 +173,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	securityGroups, vpcs := b.selected("security_groups", b.scope.SecurityGroups()), b.selected("vpcs", b.scope.VPCs())
 	repositories, alarms := b.selected("ecr_repositories", b.scope.ECRRepositories()), b.selected("alarms", b.scope.Alarms())
 	groups, logGroups := b.selected("autoscaling_groups", b.scope.AutoScalingGroups()), b.selected("log_groups", b.scope.LogGroups())
-	buckets := b.selected("s3_buckets", b.scope.S3Buckets())
+	buckets, vaults := b.selected("s3_buckets", b.scope.S3Buckets()), b.selected("backup_vaults", b.scope.BackupVaults())
 	data := api.Resources{
 		Databases:         make([]api.Database, len(clusters)+len(instances)),
 		Caches:            make([]api.Cache, len(caches)),
@@ -300,6 +306,25 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 			return err
 		})
 	}
+	if len(vaults) > 0 {
+		g.Go(func() error {
+			read, cut, err := b.reader.BackupVaults(ctx, b.scope, vaults, b.r.From, b.r.To)
+			for _, vault := range read {
+				for j := range vault.RecoveryPoints {
+					vault.RecoveryPoints[j].StatusMessage = b.redactor.Redact(vault.RecoveryPoints[j].StatusMessage)
+				}
+				for j := range vault.BackupJobs {
+					vault.BackupJobs[j].StatusMessage = b.redactor.Redact(vault.BackupJobs[j].StatusMessage)
+				}
+				for j := range vault.CopyJobs {
+					vault.CopyJobs[j].StatusMessage = b.redactor.Redact(vault.CopyJobs[j].StatusMessage)
+				}
+			}
+			data.BackupVaults = read
+			b.markTruncated(cut)
+			return err
+		})
+	}
 	if err := g.Wait(); err != nil {
 		return api.Resources{}, false, err
 	}
@@ -308,7 +333,8 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	if data.Events == nil {
 		data.Events = []api.ResourceEvent{}
 	}
-	return data, b.truncated || len(b.events) > maxResourceEvents, nil
+	fitted := fitBackupVaults(&data, b.budget)
+	return data, b.truncated || fitted || len(b.events) > maxResourceEvents, nil
 }
 
 func (b *resourceRead) parameterGroup(ctx context.Context, name string, cluster bool) (api.ParameterGroup, error) {
@@ -326,6 +352,29 @@ func (b *resourceRead) parameterGroup(ctx context.Context, name string, cluster 
 		group.Parameters = append(group.Parameters, p)
 	}
 	return group, nil
+}
+
+// fitBackupVaults halves the recovery points and jobs listed per vault, down to the newest one of
+// each, until the resources fit into budget bytes of JSON. It reports whether it cut any.
+func fitBackupVaults(data *api.Resources, budget int) bool {
+	longest := 0
+	for _, v := range data.BackupVaults {
+		longest = max(longest, len(v.RecoveryPoints), len(v.BackupJobs), len(v.CopyJobs))
+	}
+	cut := false
+	for keep := longest / 2; keep > 0; keep /= 2 {
+		if encoded, err := json.Marshal(data); err != nil || len(encoded) <= budget {
+			return cut
+		}
+		for i := range data.BackupVaults {
+			v := &data.BackupVaults[i]
+			v.RecoveryPoints = v.RecoveryPoints[:min(len(v.RecoveryPoints), keep)]
+			v.BackupJobs = v.BackupJobs[:min(len(v.BackupJobs), keep)]
+			v.CopyJobs = v.CopyJobs[:min(len(v.CopyJobs), keep)]
+		}
+		cut = true
+	}
+	return cut
 }
 
 func (b *resourceRead) markTruncated(cut bool) {
@@ -960,7 +1009,7 @@ func resourcesQuery(scope authz.ResourceScope, kinds []string) string {
 		{"rds_parameter_groups", scope.RDSParameterGroups()}, {"eks_access_entries", scope.EKSAccessEntries()},
 		{"secrets", scope.Secrets()}, {"security_groups", scope.SecurityGroups()}, {"vpcs", scope.VPCs()},
 		{"ecr_repositories", scope.ECRRepositories()}, {"alarms", scope.Alarms()}, {"autoscaling_groups", scope.AutoScalingGroups()},
-		{"log_groups", scope.LogGroups()}, {"s3_buckets", scope.S3Buckets()},
+		{"log_groups", scope.LogGroups()}, {"s3_buckets", scope.S3Buckets()}, {"backup_vaults", scope.BackupVaults()},
 	} {
 		if len(kind.items) > 0 && (len(kinds) == 0 || slices.Contains(kinds, kind.name)) {
 			parts = append(parts, kind.name+"="+strings.Join(kind.items, ","))
@@ -1023,6 +1072,8 @@ func resourcesSourceRef(scope authz.ResourceScope, kinds []string, query string)
 		ref.URL = console + "/cloudwatch/home" + q + "#logsV2:log-groups/log-group/" + consoleLogGroup(scope.LogGroups()[0])
 	case on("s3_buckets", scope.S3Buckets()):
 		ref.URL = "https://console.aws.amazon.com/s3/buckets/" + url.PathEscape(scope.S3Buckets()[0]) + q + "&tab=management"
+	case on("backup_vaults", scope.BackupVaults()):
+		ref.URL = console + "/backup/home" + q + "#/backupvaults/details/" + url.PathEscape(scope.BackupVaults()[0])
 	}
 	return ref
 }

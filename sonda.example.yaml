@@ -230,6 +230,7 @@ projects:
       #         autoscaling_groups: [ci-runners]
       #         log_groups: [/aws/eks/prod/cluster]
       #         s3_buckets: [example-prod-logs]
+      #         backup_vaults: [example-daily]
       #   # With CloudWatch metrics, a signal is a mapping with a metric name and a statistic.
       #   signals:
       #     cpu: { metric: CPUUtilization, stat: Average }

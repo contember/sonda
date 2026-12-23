@@ -268,6 +268,31 @@ func TestRenderBucketLifecycle(t *testing.T) {
 	}
 }
 
+func TestRenderBackupVault(t *testing.T) {
+	at := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
+	days := int64(7)
+	resp := api.Response[api.Resources]{Data: api.Resources{BackupVaults: []api.BackupVault{
+		{Name: "shop-airgapped", Type: "LOGICALLY_AIR_GAPPED_BACKUP_VAULT", State: "AVAILABLE", Locked: true, LockDate: &at, MinRetentionDays: &days, RecoveryPointCount: 3,
+			RecoveryPoints: []api.RecoveryPoint{{Resource: "db", Status: "COMPLETED", Created: &at, SourceVault: "vault-a"}},
+			BackupJobs:     []api.BackupJob{{Resource: "db", State: "FAILED", Created: &at, StatusMessage: "no permission"}},
+			CopyJobs:       []api.CopyJob{{Resource: "db", State: "COMPLETED", Created: &at, Completed: &at, SourceVault: "vault-a", DestinationVault: "vault-b"}}},
+		{Name: "shop-daily", Type: "BACKUP_VAULT"},
+	}}}
+	var out bytes.Buffer
+	renderResources(&out, resp)
+	for _, want := range []string{
+		"backup vault shop-airgapped  LOGICALLY_AIR_GAPPED_BACKUP_VAULT AVAILABLE  lock=on, permanent from 2026-10-26T10:00:00Z  retention days min=7 max=-  3 recovery points",
+		"point db  COMPLETED  created=2026-10-26T10:00:00Z completed=- delete at=-  from vault-a",
+		"backup db  FAILED  created=2026-10-26T10:00:00Z completed=-: no permission",
+		"copy db  COMPLETED  created=2026-10-26T10:00:00Z completed=2026-10-26T10:00:00Z  vault-a -> vault-b",
+		"backup vault shop-daily  BACKUP_VAULT -  lock=none  retention days min=- max=-  0 recovery points",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestRenderEmptyOverviewSaysWhy(t *testing.T) {
 	var out bytes.Buffer
 	renderOverview(&out, api.Response[api.Overview]{})

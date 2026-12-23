@@ -66,6 +66,7 @@ projects:
               autoscaling_groups: [shop-runners]
               log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize]
               s3_buckets: [shop-logs, shop-assets]
+              backup_vaults: [shop-daily, shop-weekly]
 `), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)

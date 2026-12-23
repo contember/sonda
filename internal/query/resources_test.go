@@ -249,6 +249,15 @@ func (f fakeResourceReader) LogGroups(_ context.Context, _ authz.ResourceScope, 
 	return groups, nil
 }
 
+// BackupVaults returns vaults with a point and jobs whose messages carry leak, and says a list was cut.
+func (f fakeResourceReader) BackupVaults(_ context.Context, _ authz.ResourceScope, names []string, _, _ time.Time) ([]api.BackupVault, bool, error) {
+	vaults := make([]api.BackupVault, len(names))
+	for i, name := range names {
+		vaults[i] = api.BackupVault{Name: name, RecoveryPoints: []api.RecoveryPoint{{StatusMessage: leak}}, BackupJobs: []api.BackupJob{{StatusMessage: leak}}, CopyJobs: []api.CopyJob{{StatusMessage: leak}}}
+	}
+	return vaults, true, nil
+}
+
 // Bucket returns a lifecycle rule whose ID, prefix and tag value carry leak.
 func (f fakeResourceReader) Bucket(_ context.Context, _ authz.ResourceScope, name string) (api.Bucket, error) {
 	return api.Bucket{Name: name, Lifecycle: []api.LifecycleRule{{ID: leak, Prefix: leak, Tags: map[string]string{"k": leak}}}}, nil
@@ -261,7 +270,7 @@ func readResources(t *testing.T, reader resourceReader, binding string, kinds ..
 		t.Fatal(err)
 	}
 	read := &resourceRead{reader: reader, scope: testResourceScope(t, binding), kinds: kinds, redactor: redactor,
-		r: api.TimeRange{From: resourcesNow.Add(-24 * time.Hour), To: resourcesNow}, now: resourcesNow}
+		r: api.TimeRange{From: resourcesNow.Add(-24 * time.Hour), To: resourcesNow}, now: resourcesNow, budget: 48 * 1024}
 	data, truncated, err := read.read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +412,7 @@ const configurationBinding = `{ source: aws, rds_clusters: [shop-db],
   rds_cluster_parameter_groups: [shop-db-params], rds_parameter_groups: [shop-params], eks_access_entries: [shop-prod],
   secrets: [shop/db], security_groups: [sg-0123456789abcdef0], vpcs: [vpc-0123456789abcdef0], ecr_repositories: [shop/api],
   alarms: [shop-lag], autoscaling_groups: [shop-runners], log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize],
-  s3_buckets: [shop-logs] }`
+  s3_buckets: [shop-logs], backup_vaults: [shop-daily] }`
 
 func TestResourcesConfigurationKinds(t *testing.T) {
 	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding)
@@ -412,7 +421,7 @@ func TestResourcesConfigurationKinds(t *testing.T) {
 	}
 	if len(data.LoadBalancers) != 1 || len(data.ParameterGroups) != 2 || data.ParameterGroups[0].Kind != "cluster" || data.ParameterGroups[1].Kind != "instance" ||
 		len(data.ClusterAccess) != 1 || data.ClusterAccess[0].Cluster != "shop-prod" || len(data.Secrets) != 1 || len(data.SecurityGroups) != 1 ||
-		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 || len(data.Buckets) != 1 {
+		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 || len(data.Buckets) != 1 || len(data.BackupVaults) != 1 {
 		t.Fatalf("resources = %+v", data)
 	}
 	encoded, err := json.Marshal(data)
@@ -483,6 +492,81 @@ func TestResourcesKindS3Buckets(t *testing.T) {
 	ref := resourcesSourceRef(scope, []string{"s3_buckets"}, "q")
 	if ref.URL != "https://console.aws.amazon.com/s3/buckets/shop-logs?region=eu-central-1&tab=management" {
 		t.Errorf("url = %s", ref.URL)
+	}
+}
+
+func TestResourcesKindBackupVaults(t *testing.T) {
+	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding, "backup_vaults")
+	if len(data.BackupVaults) != 1 || data.BackupVaults[0].Name != "shop-daily" || len(data.Buckets) != 0 || !truncated {
+		t.Fatalf("resources = %+v, truncated = %t", data, truncated)
+	}
+	v := data.BackupVaults[0]
+	for _, message := range []string{v.RecoveryPoints[0].StatusMessage, v.BackupJobs[0].StatusMessage, v.CopyJobs[0].StatusMessage} {
+		if !strings.Contains(message, "[REDACTED]") || strings.Contains(message, "hunter2") {
+			t.Errorf("message = %q", message)
+		}
+	}
+	scope := testResourceScope(t, configurationBinding)
+	if got := resourcesQuery(scope, []string{"backup_vaults"}); got != "backup_vaults=shop-daily" {
+		t.Errorf("query = %q", got)
+	}
+	ref := resourcesSourceRef(scope, []string{"backup_vaults"}, "q")
+	if ref.URL != "https://eu-central-1.console.aws.amazon.com/backup/home?region=eu-central-1#/backupvaults/details/shop-daily" {
+		t.Errorf("url = %s", ref.URL)
+	}
+}
+
+// The most vaults a binding accepts, each with full lists, must stay readable under the default limit.
+func TestResourcesFitBackupVaults(t *testing.T) {
+	const budget = 48 * 1024
+	full := func(vaults, points, jobs int) *api.Resources {
+		data := &api.Resources{Secrets: []api.Secret{{Name: "shop/db"}}}
+		for i := range vaults {
+			v := api.BackupVault{Name: fmt.Sprintf("shop-%02d", i), RecoveryPointCount: 400}
+			for j := range points {
+				v.RecoveryPoints = append(v.RecoveryPoints, api.RecoveryPoint{ARN: fmt.Sprintf("arn:aws:rds:eu-central-1:123456789012:cluster-snapshot:awsbackup:job-%040d", j), Resource: "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db", Created: at(-j)})
+			}
+			for j := range jobs {
+				v.BackupJobs = append(v.BackupJobs, api.BackupJob{ID: fmt.Sprintf("backup-%040d", j), Resource: "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db", Created: at(-j)})
+				v.CopyJobs = append(v.CopyJobs, api.CopyJob{ID: fmt.Sprintf("copy-%040d", j), Resource: "arn:aws:rds:eu-central-1:123456789012:cluster:shop-db", Created: at(-j)})
+			}
+			data.BackupVaults = append(data.BackupVaults, v)
+		}
+		return data
+	}
+	for name, data := range map[string]*api.Resources{"20 vaults with points only": full(20, 10, 0), "20 full vaults": full(20, 10, 50), "3 full vaults": full(3, 10, 50)} {
+		cut := fitBackupVaults(data, budget)
+		encoded, err := json.Marshal(data)
+		if err != nil || len(encoded) > budget || !cut || len(data.Secrets) != 1 {
+			t.Errorf("%s: %d bytes, cut = %t, err = %v", name, len(encoded), cut, err)
+		}
+		for _, v := range data.BackupVaults {
+			if len(v.RecoveryPoints) == 0 || !v.RecoveryPoints[0].Created.Equal(*at(0)) || v.RecoveryPointCount != 400 {
+				t.Fatalf("%s: vault %s lost its newest point: %+v", name, v.Name, v)
+			}
+		}
+	}
+	small := full(1, 10, 5)
+	if fitBackupVaults(small, budget) || len(small.BackupVaults[0].RecoveryPoints) != 10 || len(small.BackupVaults[0].CopyJobs) != 5 {
+		t.Errorf("a response that fits was cut: %+v", small.BackupVaults[0])
+	}
+}
+
+type fullVaultReader struct{ fakeResourceReader }
+
+func (fullVaultReader) BackupVaults(_ context.Context, _ authz.ResourceScope, names []string, _, _ time.Time) ([]api.BackupVault, bool, error) {
+	vaults := make([]api.BackupVault, len(names))
+	for i, name := range names {
+		vaults[i] = api.BackupVault{Name: name, CopyJobs: slices.Repeat([]api.CopyJob{{Resource: strings.Repeat("r", 2000)}}, 50)}
+	}
+	return vaults, false, nil
+}
+
+func TestResourcesShortenBackupVaultsToTheResponseLimit(t *testing.T) {
+	data, truncated := readResources(t, fullVaultReader{}, configurationBinding, "backup_vaults")
+	encoded, err := json.Marshal(data)
+	if err != nil || len(encoded) > 48*1024 || !truncated || len(data.BackupVaults[0].CopyJobs) == 0 {
+		t.Errorf("%d bytes, truncated = %t, err = %v", len(encoded), truncated, err)
 	}
 }
 

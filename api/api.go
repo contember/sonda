@@ -960,6 +960,7 @@ type Resources struct {
 	AutoScalingGroups []AutoScalingGroup   `json:"autoScalingGroups,omitempty"`
 	LogGroups         []CloudWatchLogGroup `json:"logGroups,omitempty"`
 	Buckets           []Bucket             `json:"buckets,omitempty"`
+	BackupVaults      []BackupVault        `json:"backupVaults,omitempty"`
 }
 
 // ResourceKinds are the binding lists of a resources binding, in the order the response lists
@@ -968,7 +969,7 @@ var ResourceKinds = []string{
 	"rds_clusters", "rds_instances", "elasticache", "certificates", "lambdas", "eks_clusters",
 	"load_balancers", "rds_cluster_parameter_groups", "rds_parameter_groups", "eks_access_entries",
 	"secrets", "security_groups", "vpcs", "ecr_repositories", "alarms", "autoscaling_groups", "log_groups",
-	"s3_buckets",
+	"s3_buckets", "backup_vaults",
 }
 
 // LoadBalancer is an Application or Network Load Balancer with its listeners.
@@ -1133,6 +1134,77 @@ type LifecycleTransition struct {
 	Date                    *time.Time `json:"date,omitempty"`
 	Noncurrent              bool       `json:"noncurrent,omitempty"`
 	NewerNoncurrentVersions *int       `json:"newerNoncurrentVersions,omitempty"`
+}
+
+// BackupVault is an AWS Backup vault with its newest recovery points, and its backup and copy jobs
+// created in the range, newest first.
+type BackupVault struct {
+	Name string `json:"name"`
+	ARN  string `json:"arn"`
+	// Type is BACKUP_VAULT, LOGICALLY_AIR_GAPPED_BACKUP_VAULT or RESTORE_ACCESS_BACKUP_VAULT.
+	Type    string     `json:"type"`
+	State   string     `json:"state,omitempty"`
+	Created *time.Time `json:"created,omitempty"`
+	// Locked says Vault Lock protects the vault. From LockDate on, nobody can change or remove the
+	// lock (compliance mode); without a date, a privileged identity can (governance mode).
+	Locked           bool       `json:"locked"`
+	LockDate         *time.Time `json:"lockDate,omitempty"`
+	MinRetentionDays *int64     `json:"minRetentionDays,omitempty"`
+	MaxRetentionDays *int64     `json:"maxRetentionDays,omitempty"`
+	// RecoveryPointCount counts every recovery point; RecoveryPoints lists the newest.
+	RecoveryPointCount int64           `json:"recoveryPointCount"`
+	RecoveryPoints     []RecoveryPoint `json:"recoveryPoints"`
+	BackupJobs         []BackupJob     `json:"backupJobs"`
+	// CopyJobs are the copies into the vault and out of it. AWS lists a copy job in the account
+	// that started it.
+	CopyJobs []CopyJob `json:"copyJobs"`
+}
+
+type RecoveryPoint struct {
+	ARN           string     `json:"arn"`
+	Resource      string     `json:"resource"` // ARN of the backed up resource
+	ResourceType  string     `json:"resourceType,omitempty"`
+	Status        string     `json:"status"` // e.g. COMPLETED, PARTIAL, EXPIRED
+	StatusMessage string     `json:"statusMessage,omitempty"`
+	Created       *time.Time `json:"created,omitempty"`
+	Completed     *time.Time `json:"completed,omitempty"`
+	SizeBytes     *int64     `json:"sizeBytes,omitempty"`
+	Encrypted     bool       `json:"encrypted"`
+	// SourceVault is the ARN of the vault a copy came from.
+	SourceVault          string     `json:"sourceVault,omitempty"`
+	DeleteAfterDays      *int64     `json:"deleteAfterDays,omitempty"`
+	ColdStorageAfterDays *int64     `json:"coldStorageAfterDays,omitempty"`
+	DeleteAt             *time.Time `json:"deleteAt,omitempty"`
+}
+
+type BackupJob struct {
+	ID            string     `json:"id"`
+	State         string     `json:"state"` // e.g. COMPLETED, FAILED, EXPIRED
+	StatusMessage string     `json:"statusMessage,omitempty"`
+	Resource      string     `json:"resource"`
+	ResourceType  string     `json:"resourceType,omitempty"`
+	Created       *time.Time `json:"created,omitempty"`
+	Completed     *time.Time `json:"completed,omitempty"`
+	SizeBytes     *int64     `json:"sizeBytes,omitempty"`
+	RecoveryPoint string     `json:"recoveryPoint,omitempty"`
+}
+
+// CopyJob copies a recovery point between two vaults, named by ARN because one of them can be in
+// another account or region.
+type CopyJob struct {
+	ID                       string     `json:"id"`
+	State                    string     `json:"state"`
+	StatusMessage            string     `json:"statusMessage,omitempty"`
+	Resource                 string     `json:"resource"`
+	ResourceType             string     `json:"resourceType,omitempty"`
+	Created                  *time.Time `json:"created,omitempty"`
+	Completed                *time.Time `json:"completed,omitempty"`
+	SizeBytes                *int64     `json:"sizeBytes,omitempty"`
+	SourceVault              string     `json:"sourceVault"`
+	SourceRecoveryPoint      string     `json:"sourceRecoveryPoint,omitempty"`
+	DestinationVault         string     `json:"destinationVault"`
+	DestinationVaultType     string     `json:"destinationVaultType,omitempty"`
+	DestinationRecoveryPoint string     `json:"destinationRecoveryPoint,omitempty"`
 }
 
 type SecurityGroup struct {
