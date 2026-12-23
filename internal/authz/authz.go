@@ -960,7 +960,7 @@ func (s SQLScope) Function() string       { return s.binding.SQLFunction }
 func (s SQLScope) Database() string       { return s.binding.Database }
 
 // ContemberScope restricts a Contember engine to one project stage, the allowed entities and
-// the fields that are not denied. The API key's role is the primary boundary; this scope
+// the fields that are allowed and not denied. The API key's role is the primary boundary; this scope
 // narrows it further.
 type ContemberScope struct {
 	Target
@@ -974,9 +974,18 @@ func (s ContemberScope) Stage() string          { return s.binding.Stage }
 // Entities returns a copy of the allow list; empty allows every entity the role can read.
 func (s ContemberScope) Entities() []string { return slices.Clone(s.binding.Entities) }
 
-// Denied reports whether a field is hidden by deny_fields (Entity.field or *.field).
+// Denied reports whether a field is hidden: missing in the entity's allow_fields, or named by
+// deny_fields (Entity.field or *.field). The stricter list wins.
 func (s ContemberScope) Denied(entity, field string) bool {
+	if allowed, ok := s.binding.AllowFields[entity]; ok && !slices.Contains(allowed, field) {
+		return true
+	}
 	return slices.Contains(s.binding.DenyFields, entity+"."+field) || slices.Contains(s.binding.DenyFields, "*."+field)
+}
+
+// AllowFields returns a copy of the entity's field allow list; nil opens every field of it.
+func (s ContemberScope) AllowFields(entity string) []string {
+	return slices.Clone(s.binding.AllowFields[entity])
 }
 
 // DenyFields returns a copy of the configured deny list.

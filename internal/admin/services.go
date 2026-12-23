@@ -239,7 +239,13 @@ func bindings(env *config.Environment) []bindingView {
 	if b := env.Data; b != nil {
 		scope := "project " + b.Project + ", stage " + b.Stage
 		if len(b.Entities) > 0 {
-			scope += ", entities " + strings.Join(b.Entities, ", ")
+			entities := slices.Clone(b.Entities)
+			for i, entity := range entities {
+				if fields := b.AllowFields[entity]; len(fields) > 0 {
+					entities[i] += " (" + strings.Join(fields, ", ") + ")"
+				}
+			}
+			scope += ", entities " + strings.Join(entities, ", ")
 		}
 		if len(b.DenyFields) > 0 {
 			scope += ", denied " + strings.Join(b.DenyFields, ", ")

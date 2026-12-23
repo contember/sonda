@@ -153,7 +153,7 @@ Identity ──< Grant (projects × environments × capabilities)
   | `resources` | `aws` | any of `rds_clusters`, `rds_instances` (standalone instances), `elasticache` (replication group IDs), `certificates` (ACM certificate ARNs in the source's region), `lambdas` (function names), `eks_clusters`, `load_balancers` (ARNs of Application or Network Load Balancers in the source's region), `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster names), `secrets` (names), `security_groups` (`sg-…`), `vpcs` (`vpc-…`), `ecr_repositories`, `alarms` (CloudWatch alarm names), `autoscaling_groups`, `log_groups` (CloudWatch Logs log group names), `s3_buckets` (S3 bucket names in the source's region): at least one entry, each list unique and at most 20 long (certificates and alarms 50), exact identifiers (RDS and ElastiCache lowercase, as AWS stores them), no ARNs except certificates and load balancers |
   | `workflows` | `cloudflare` | `script`: the Worker script whose Workflows the service sees |
   | `alerts` | `prometheus`, `grafana` | `selector` over the alert and rule labels, e.g. `{service="engine"}`; optional `loki_source`, a loki source whose ruler is read too |
-  | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list and `deny_fields` (`Entity.field` or `*.field`) |
+  | `data` | `contember` | `project` + `stage` (default `live`), optional `entities` allow list, `allow_fields` (entity → its readable fields) and `deny_fields` (`Entity.field` or `*.field`) |
   | `data` | `aws` | `sql_function` (a `sonda-sql-relay` Lambda function name in the source's region) + `database`; needs the `identity` section |
   | `audit` | `aws` | `source` only: the whole account of the source's credentials, in its region |
   | `costs` | `aws` | `source` only: the costs and budgets of the account of the source's credentials |
@@ -296,7 +296,8 @@ an `r2` block without both keys or on a source whose `account_id` is not 32 hex 
 R2 logs binding with `script` too, without the `r2` block or with an invalid bucket or prefix,
 signals whose form does not match the metrics backend, an alerts `loki_source` that is not a
 loki source, data bindings without a valid project
-slug or with `deny_fields` not in `Entity.field` or `*.field` form, a Contember source without
+slug, with `deny_fields` not in `Entity.field` or `*.field` form, or with `allow_fields` that are
+empty or name an entity missing in `entities`, a Contember source without
 a bearer key, a Better Stack source without a bearer token or with a `team_id` not like `t123`,
 Better Stack errors bindings without a numeric `application` or with `project` or `query`, a
 `max_metric_points` that is not positive or above 11,000, and an admin token shorter than 32
@@ -1443,9 +1444,27 @@ layers, each of which must hold on its own:
    write. The binding then serves nothing. `serve` checks every binding in parallel, each
    with its own 15-second timeout, and refuses to start with such a key; an unreachable
    engine only logs a warning, and its first request repeats the check;
-   `sonda-server check --online` reports it. Allow-listed entities and `deny_fields` that
-   do not exist in the schema are treated the same way, at startup and on every request,
-   because a typo in `deny_fields` would leave the field readable.
+   `sonda-server check --online` reports it.
+
+The binding narrows what the role can read:
+
+- `entities` lists the readable entities; without it, every entity of the role is.
+- `allow_fields` lists the readable fields of an entity in `entities`. A field the application
+  adds later stays closed until it is listed. An entity without an entry opens every field,
+  also one added later, so list the fields of every entity that may hold personal data.
+- `deny_fields` closes `Entity.field`, or a field of every entity with `*.field`. It also
+  applies to a field in `allow_fields`: the stricter list wins.
+- A relation is readable only when both its sides are. With `allow_fields` on both entities,
+  both sides must be listed. A side the role cannot read cannot be listed, so a field list on
+  that entity hides the relation. `check --online` and the startup log warn about a listed field
+  that stays hidden.
+
+An entity or field named in the binding that the schema does not have closes this binding,
+and only it: every request to it fails with an error that names the entry, because a typo in
+`deny_fields` would leave the field readable and Sonda cannot tell a typo from a rename. The
+server starts and the other bindings answer. It is checked on every request against the cached
+schema, so a rename in the application closes the binding within 10 minutes. The server logs
+`data binding closed` at startup and for every refused request, and `check --online` fails.
 
 `internal/gqlguard` loads the introspection result into `gqlparser` (MIT) and checks each
 query in three steps:
@@ -2027,7 +2046,7 @@ Rules:
   the statement timeout and the function's reserved concurrency bound its load. The relay's
   execution role may read only its roles' secrets.
 - **Application data** is often personal. The role's ACL decides which rows and fields leave
-  Contember; `deny_fields` narrows further. Query results and the audited query text (with
+  Contember; `allow_fields` and `deny_fields` narrow further. Query results and the audited query text (with
   inlined filter values) can contain personal data, and so can the audit log in the
   database. `check --online` warns about readable fields with names like `email` or `phone`.
   Redaction covers secrets, not personal data.

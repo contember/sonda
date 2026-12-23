@@ -44,7 +44,7 @@ func (b *contemberData) schema(ctx context.Context) (*gqlguard.Schema, gqlguard.
 		// Schemas are shared by bindings on the same project stage; the binding's own entries
 		// are checked on every request, also when the engine was down at startup.
 		if errs := bindingErrors(schema, b.scope); len(errs) > 0 {
-			err = apierr.Upstream("data binding %s/%s is misconfigured: %s", b.scope.Service(), b.scope.Environment(), strings.Join(errs, "; "))
+			err = &ClosedBindingError{err: apierr.Upstream("data binding %s/%s is misconfigured and serves nothing: %s", b.scope.Service(), b.scope.Environment(), strings.Join(errs, "; "))}
 		}
 	}
 	return schema, policy.DataRules(b.scope, b.limits), err
@@ -90,7 +90,7 @@ func LoadContemberSchema(ctx context.Context, client *contember.Client, scope au
 	}
 	if write := schema.WriteFields(); len(write) > 0 {
 		shown := write[:min(len(write), 3)]
-		return nil, &writeAccessError{err: apierr.Upstream("source %s is disabled: its API key can write (%s); give it a read-only role", scope.Source().Name, strings.Join(shown, ", "))}
+		return nil, &ClosedBindingError{writeAccess: true, err: apierr.Upstream("source %s is disabled: its API key can write (%s); give it a read-only role", scope.Source().Name, strings.Join(shown, ", "))}
 	}
 	relations, err := client.Relations(ctx, scope)
 	if err != nil {
@@ -102,10 +102,13 @@ func LoadContemberSchema(ctx context.Context, client *contember.Client, scope au
 	return schema, nil
 }
 
-// writeAccessError marks a key that can write, so the server can refuse to start.
-type writeAccessError struct {
-	err *apierr.Error
+// ClosedBindingError marks a data binding that serves nothing until an operator acts: its key
+// can write, or it names entities or fields the live schema does not have. A schema can change
+// at any time, so the server logs it for every refused request, not only at startup.
+type ClosedBindingError struct {
+	err         *apierr.Error
+	writeAccess bool
 }
 
-func (e *writeAccessError) Error() string { return e.err.Error() }
-func (e *writeAccessError) Unwrap() error { return e.err }
+func (e *ClosedBindingError) Error() string { return e.err.Error() }
+func (e *ClosedBindingError) Unwrap() error { return e.err }

@@ -194,8 +194,8 @@ parts that matter for security:
     Optional `loki_source` names a loki source whose ruler is read too, for a service whose log
     alerts run in Loki. Rules (`sonda rules`) belong to the service when their own labels match
     the selector, or, for an alerting rule, when one of its active alerts does.
-  - Contember `project` and `stage`, with an optional `entities` allow list and
-    `deny_fields`. The API key's role is the main boundary (see below).
+  - Contember `project` and `stage`, with an optional `entities` allow list,
+    `allow_fields` and `deny_fields`. The API key's role is the main boundary (see below).
   - AWS `audit`: only the `source`; it reads the GuardDuty findings, CloudTrail events and
     trails of that source's account, so put it on a service that stands for the account.
   - AWS `costs`: only the `source`; it reads the Cost Explorer costs and budgets of that
@@ -417,8 +417,11 @@ projects:
               source: shop-content
               project: shop             # Contember project slug
               stage: live               # default
-              entities: [Order, Product] # optional allow list; empty = everything the role reads
-              deny_fields: ["*.email", Customer.phone] # a denied relation hides both its sides
+              entities: [Order, Product, Customer] # optional allow list; empty = everything the role reads
+              allow_fields:             # optional, per entity in entities; a field added later stays closed
+                Order: [id, state, total, customer]
+                Customer: [id, orders]  # a relation needs both its sides
+              deny_fields: ["*.email", Product.cost] # wins over allow_fields; a denied relation hides both its sides
 
 limits:
   data_max_rows: 500                    # row budget: list limits, nested lists multiplied
@@ -429,9 +432,12 @@ predicates to hide rows agents must not see. Contember then generates no mutatio
 key. Create the key with this one membership: Sonda can only see what the key may do in the
 bound project and stage. It introspects the schema at startup and on every schema refresh
 (10 minutes), and refuses a key that can write there: `serve` does not start, and requests
-fail. Allow-listed entities and `deny_fields` that do not exist are refused the same way,
-because a typo would leave a field readable. `sonda-server check --online` reports both and
-warns about readable fields that look like personal data. Query results and the audited query text
+fail. An entity or field named in the binding that does not exist closes only this binding, because
+a typo in `deny_fields` would leave a field readable: its requests fail with an error that names
+the entry, the server logs `data binding closed`, and the other bindings answer.
+`sonda-server check --online` reports both and warns about readable fields that look like
+personal data. An entity without `allow_fields` opens every field, also one the application adds
+later. Query results and the audited query text
 can contain personal data; treat the audit log accordingly.
 
 `data` grants are stored in their own table, `identity_service_grants`. An older Sonda ignores

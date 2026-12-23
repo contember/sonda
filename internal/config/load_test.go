@@ -1587,6 +1587,7 @@ projects:
               source: content
               project: shop
               entities: [Order, Customer]
+              allow_fields: { Order: [id, total] }
               deny_fields: ["*.email", Customer.phone]
 limits:
   data_max_rows: 100
@@ -1598,7 +1599,7 @@ func TestParseData(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := cfg.Services["shop"].Environments["production"].Data
-	if data.Project != "shop" || data.Stage != "live" || len(data.Entities) != 2 || len(data.DenyFields) != 2 || data.Source.Auth.Token != "key" {
+	if data.Project != "shop" || data.Stage != "live" || len(data.Entities) != 2 || !slices.Equal(data.AllowFields["Order"], []string{"id", "total"}) || len(data.DenyFields) != 2 || data.Source.Auth.Token != "key" {
 		t.Errorf("data binding = %+v", data)
 	}
 	if data.Dialect() != api.DialectContemberGraphQL {
@@ -1623,6 +1624,15 @@ func TestParseDataErrors(t *testing.T) {
 		{"missing project", [2]string{"project: shop", ""}, "project must be a Contember project slug"},
 		{"bad stage", [2]string{"project: shop", "project: shop\n              stage: Live!"}, "stage must be a Contember stage slug"},
 		{"bad entity", [2]string{"[Order, Customer]", "[Order, Order]"}, "must be a unique entity name"},
+		{"allow_fields of an unlisted entity", [2]string{"[Order, Customer]", "[Customer]"}, `allow_fields: "Order" must be listed in entities`},
+		{"allow_fields without entities", [2]string{"entities: [Order, Customer]", ""}, `allow_fields: "Order" must be listed in entities`},
+		{"empty allow_fields", [2]string{"{ Order: [id, total] }", "{}"}, "allow_fields must map at least one entity"},
+		{"blank allow_fields", [2]string{"{ Order: [id, total] }", ""}, "allow_fields must map at least one entity"},
+		{"allow_fields as a list", [2]string{"{ Order: [id, total] }", "[Order.id]"}, "allow_fields must map at least one entity"},
+		{"empty field allow list", [2]string{"[id, total]", "[]"}, "allow_fields.Order must list at least one field"},
+		{"missing field allow list", [2]string{"Order: [id, total]", "Order:"}, "allow_fields.Order must list at least one field"},
+		{"bad allowed field", [2]string{"[id, total]", "[Order.id]"}, "must be a unique field name"},
+		{"duplicate allowed field", [2]string{"[id, total]", "[id, id]"}, "must be a unique field name"},
 		{"bad deny field", [2]string{"Customer.phone", "phone"}, "must be Entity.field or *.field"},
 		{"wrong source type", [2]string{"type: contember", "type: loki"}, "expected contember"},
 		{"data limit", [2]string{"data_max_rows: 100", "data_max_rows: 0"}, "data_max_rows must be positive"},
