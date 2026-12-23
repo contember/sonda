@@ -16,8 +16,12 @@ import (
 	"github.com/contember/sonda/internal/shape"
 )
 
-// maxCheckOutput bounds the output of a failing health check shown in a container's message.
-const maxCheckOutput = 300
+const (
+	// maxCheckOutput bounds the output of a failing health check shown in a container's message.
+	maxCheckOutput = 300
+	// maxExitError bounds the error of an exit shown in a termination and an event.
+	maxExitError = 300
+)
 
 // flyWorkloads reads the Machines of one Fly.io app as pods, the images they run as rollouts and
 // their lifecycle events as events.
@@ -110,25 +114,35 @@ func (b flyWorkloads) shapeMachine(m fly.Machine) api.Pod {
 		case e.Type == "start" && e.Status == "started" && (pod.Started == nil || e.Time().After(*pod.Started)):
 			started := e.Time()
 			pod.Started = &started
-		case e.Type == "exit" && e.Exit() != nil && (container.LastTermination == nil || e.Time().After(container.LastTermination.Finished)):
-			container.LastTermination = flyTermination(e)
+		case e.Ended() && (container.LastTermination == nil || e.Time().After(container.LastTermination.Finished)):
+			container.LastTermination = b.flyTermination(e)
 		}
 	}
 	pod.Containers = []api.Container{container}
 	return pod
 }
 
-func flyTermination(e fly.Event) *api.Termination {
+func (b flyWorkloads) flyTermination(e fly.Event) *api.Termination {
 	exit := e.Exit()
+	if exit == nil {
+		return &api.Termination{Reason: "Error", Finished: e.Time(), Message: "crash without exit details"}
+	}
 	reason := "Error"
 	switch {
 	case exit.OOMKilled:
 		reason = "OOMKilled"
-	case exit.RequestedStop || exit.ExitCode == 0:
+	case !e.Crash() && (exit.RequestedStop || exit.ExitCode == 0):
 		// A stop Fly asked for (autostop, a deploy) is a normal end, not a crash.
 		reason = "Completed"
 	}
-	return &api.Termination{Reason: reason, ExitCode: exit.ExitCode, Finished: e.Time()}
+	return &api.Termination{Reason: reason, ExitCode: exit.ExitCode, Finished: e.Time(), Message: b.exitError(exit)}
+}
+
+// exitError returns the free text of an exit, e.g. why Fly refused a start, redacted before
+// the cut.
+func (b flyWorkloads) exitError(exit *fly.ExitEvent) string {
+	texts := slices.DeleteFunc([]string{strings.TrimSpace(exit.Error), strings.TrimSpace(exit.GuestError)}, func(s string) bool { return s == "" })
+	return upstream.Truncate(b.redactor.Redact(strings.Join(texts, "; ")), maxExitError)
 }
 
 // flyImage names the image as registry/repository:tag, or @digest without a tag.
@@ -178,8 +192,8 @@ func flyRollouts(machines []fly.Machine, pods []api.Pod) []api.Rollout {
 	return rollouts
 }
 
-// flyEvents returns the Machine's lifecycle events in the range. An exit that Fly did not ask
-// for with a non-zero code or an OOM kill is a Warning.
+// flyEvents returns the Machine's lifecycle events in the range. A crash is a Warning, and so is
+// an exit that Fly did not ask for with a non-zero code or an OOM kill.
 func (b flyWorkloads) flyEvents(m fly.Machine, r api.TimeRange) []api.WorkloadEvent {
 	var events []api.WorkloadEvent
 	for _, e := range m.Events {
@@ -196,10 +210,16 @@ func (b flyWorkloads) flyEvents(m fly.Machine, r api.TimeRange) []api.WorkloadEv
 			FirstSeen: at,
 			LastSeen:  at,
 		}
-		if exit := e.Exit(); e.Type == "exit" && exit != nil {
+		if e.Crash() {
+			event.Type = "Warning"
+		}
+		if exit := e.Exit(); e.Ended() && exit != nil {
 			event.Message += fmt.Sprintf(", exit code %d", exit.ExitCode)
 			if exit.OOMKilled {
 				event.Message += ", OOM killed"
+			}
+			if text := b.exitError(exit); text != "" {
+				event.Message += ": " + text
 			}
 			if !exit.RequestedStop && (exit.ExitCode != 0 || exit.OOMKilled) {
 				event.Type = "Warning"

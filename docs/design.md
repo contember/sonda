@@ -668,7 +668,7 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - The connector decodes only ID, name, state, region, the image reference (registry,
   repository, tag, digest), timestamps, the process group from the config metadata, health
   check name, status and output, and per event its type, status, source, time and exit code,
-  OOM kill and requested stop (from `request.MonitorEvent.exit_event`, else
+  OOM kill, requested stop and error texts (from `request.MonitorEvent.exit_event`, else
   `request.exit_event`, as Fly's own client reads them). The rest of the config (environment variables, files, mounts,
   services), image labels and the requests of launch and update events, which carry the whole
   config, are never decoded.
@@ -676,22 +676,28 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   - a Machine is a pod with one container: its name, its state as the phase, the region as the
     node, `ProcessGroup/<group>` as the owner. It is ready when `started` and every health
     check passes; the failing checks are its reason and their output, redacted and then cut to
-    300 bytes, the container's message. The latest exit event is the container's last
-    termination: `OOMKilled`, `Completed` for a stop Fly asked for or exit code 0, `Error`
-    otherwise;
+    300 bytes, the container's message. The latest `exit` or `crash` event is the container's
+    last termination: `OOMKilled`, `Completed` for an `exit` Fly asked for or with exit code 0,
+    `Error` otherwise. A `crash` is never `Completed`: Fly reports a start it refused (its host
+    is out of memory) as a crash with exit code 0. The reason of a refused start is only in the
+    free text of the exit, so that text is shown, redacted and then cut to 300 bytes, as the
+    termination's message and in the event;
   - the Machines that run one image digest are a rollout, newest first. Fly has no deployment
     object; a rollout's time is the earliest last update of its Machines, an approximation of
     when the image was deployed;
-  - a Machine event in the range is an event of `Machine/<id>`; an exit with a non-zero code or
-    an OOM kill that Fly did not ask for is a `Warning`.
+  - a Machine event in the range is an event of `Machine/<id>`; a crash is a `Warning`, and so
+    is an exit with a non-zero code or an OOM kill that Fly did not ask for. The Machine list
+    carries only the last few events of each Machine (5 observed), so an older one is missing
+    even when it is in the range.
 - A stopped or suspended Machine is not ready. When its last exit, if any, was one Fly asked
-  for or a clean one, it is at rest (autostop, a standby, likewise a `created` one) and the
+  for, a clean one, or a crash it has started again after, it is at rest (autostop, a standby, likewise a `created` one) and the
   overview does not list it as a problem; one left stopped by a crash stays a problem while
   Fly still returns its exit event (it keeps only recent events per Machine).
 - Objects are not supported: a Machine's config holds its environment, which Sonda does not
   read.
 - Logs are not read. The source link opens the app's Machines in the Fly.io dashboard.
-- Not yet verified against the live API: the field names follow Fly's Machines API reference.
+- The Machine list and the `start`, `suspension` and `crash` events were checked against the
+  live API; an OOM kill and `MonitorEvent` follow Fly's Machines API reference and client.
 
 ### ECR images specifics
 
