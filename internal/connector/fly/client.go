@@ -65,6 +65,13 @@ type Event struct {
 	} `json:"request"`
 }
 
+// Crash reports whether Fly judged the end of the Machine a crash. A refused start is one too,
+// with exit code 0.
+func (e Event) Crash() bool { return e.Type == "crash" }
+
+// Ended reports whether the event is an end of the Machine: an exit or a crash.
+func (e Event) Ended() bool { return e.Crash() || e.Type == "exit" && e.Exit() != nil }
+
 // Time returns the event's timestamp.
 func (e Event) Time() time.Time { return time.UnixMilli(e.Timestamp).UTC() }
 
@@ -78,6 +85,9 @@ type ExitEvent struct {
 	ExitCode      int  `json:"exit_code"`
 	OOMKilled     bool `json:"oom_killed"`
 	RequestedStop bool `json:"requested_stop"`
+	// Error and GuestError are free text: why Fly refused a start, what the guest reported.
+	Error      string `json:"error"`
+	GuestError string `json:"guest_error"`
 }
 
 // Check is the state of one health check of a Machine: passing, warning or critical.

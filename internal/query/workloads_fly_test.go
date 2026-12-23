@@ -243,6 +243,102 @@ func TestFlyIdleMachineIsNoProblem(t *testing.T) {
 	}
 }
 
+// flyRefusedStart is a stopped Machine whose start Fly refused, with the crash event as recorded
+// from the live API: exit code 0, no exit time, the reason only in the free text.
+const flyRefusedStart = `[
+  {"id": "3d8d413b29d089", "name": "web-1", "state": "stopped", "region": "ams",
+   "image_ref": {"registry": "registry.fly.io", "repository": "web", "tag": "deployment-01", "digest": "` + flyDigest + `"},
+   "created_at": "2026-10-20T10:00:00Z", "updated_at": "2026-10-26T08:00:00Z",
+   "config": {"metadata": {"fly_process_group": "app"}},
+   "checks": [],
+   "events": [
+     {"id": "01J00000000000000000000002", "type": "crash", "status": "stopped", "source": "flyd", "timestamp": 1793006400000,
+      "request": {"exit_event": {"requested_stop": false, "restarting": false, "guest_exit_code": 0, "guest_signal": 0, "guest_error": "",
+        "exit_code": 0, "signal": 0, "oom_killed": false, "exited_at": "1970-01-01T00:00:00Z",
+        "error": "governor policy blocked start: hard gate failed: mem_overcommit_exceeded (memory allocation would exceed max overcommit)"}}},
+     {"id": "01J00000000000000000000001", "type": "start", "status": "starting", "source": "proxy", "timestamp": 1793006399500}
+   ]}
+]`
+
+func flyWorkloadsOf(t *testing.T, body string) api.Workloads {
+	t.Helper()
+	s, identity, _ := fakeFlyService(t, 0, body)
+	resp, err := s.Workloads(context.Background(), identity, "web", api.Window{Environment: "staging", Since: "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.Data
+}
+
+func TestFlyCrashWithExitCodeZero(t *testing.T) {
+	const reason = "governor policy blocked start: hard gate failed: mem_overcommit_exceeded (memory allocation would exceed max overcommit)"
+	data := flyWorkloadsOf(t, flyRefusedStart)
+	pod := data.Pods[0]
+	term := pod.Containers[0].LastTermination
+	if term == nil || term.Reason != "Error" || term.ExitCode != 0 || term.Message != reason || !term.Finished.Equal(time.UnixMilli(1793006400000)) {
+		t.Errorf("termination = %+v", term)
+	}
+	if e := data.Events[0]; e.Type != "Warning" || e.Reason != "crash" || e.Message != "stopped (flyd), exit code 0: "+reason {
+		t.Errorf("event = %+v", e)
+	}
+	if e := data.Events[1]; e.Type != "Normal" {
+		t.Errorf("start event = %+v", e)
+	}
+	if problem := podProblem(pod, workloadRange); problem != "app stopped after Error (exit 0)" {
+		t.Errorf("problem = %q", problem)
+	}
+	// The crash is before the range, but the Machine is still down.
+	later := api.TimeRange{From: workloadRange.To, To: workloadRange.To.Add(time.Hour)}
+	if problem := podProblem(pod, later); problem != "not ready, stopped" {
+		t.Errorf("later problem = %q", problem)
+	}
+}
+
+func TestFlyCrashNeverCompletes(t *testing.T) {
+	for name, exit := range map[string]string{
+		"requested stop":  `{"exit_event": {"exit_code": 0, "requested_stop": true}}`,
+		"no exit details": `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `[{"id": "3d8d413b29d089", "name": "web-1", "state": "stopped", "events": [
+				{"type": "crash", "status": "stopped", "source": "flyd", "timestamp": 1793006400000, "request": ` + exit + `}]}]`
+			data := flyWorkloadsOf(t, body)
+			if term := data.Pods[0].Containers[0].LastTermination; term == nil || term.Reason != "Error" {
+				t.Errorf("termination = %+v", term)
+			}
+			if data.Events[0].Type != "Warning" {
+				t.Errorf("event = %+v", data.Events[0])
+			}
+		})
+	}
+}
+
+func TestFlyRedactsExitErrorBeforeCut(t *testing.T) {
+	// The URL credentials cross the cut: cut first, the "@" would be gone and the rule miss them.
+	text := "token=abc " + strings.Repeat("x", maxExitError-40) + " postgres://app:exit-secret-long-value@db:5432/app refused"
+	body := strings.Replace(flyRefusedStart, `"error": "governor policy`, `"error": "`+text+` governor policy`, 1)
+	data := flyWorkloadsOf(t, body)
+	for _, message := range []string{data.Pods[0].Containers[0].LastTermination.Message, data.Events[0].Message} {
+		if !strings.Contains(message, "xxx postgres://") || strings.Contains(message, "exit-secret") || strings.Contains(message, "token=abc") {
+			t.Errorf("message = %q", message)
+		}
+	}
+	guest := flyWorkloadsOf(t, strings.Replace(flyRefusedStart, `"guest_error": ""`, `"guest_error": "token=abc no init"`, 1))
+	if message := guest.Pods[0].Containers[0].LastTermination.Message; !strings.HasSuffix(message, "; [REDACTED] no init") {
+		t.Errorf("message with a guest error = %q", message)
+	}
+}
+
+func TestFlyIdleAfterRecoveredCrash(t *testing.T) {
+	started := workloadRange.From.Add(-time.Hour)
+	pod := api.Pod{Name: "web-1", Phase: "suspended", Started: &started, Containers: []api.Container{
+		{Name: "app", LastTermination: &api.Termination{Reason: "Error", Finished: started.Add(-time.Minute)}},
+	}}
+	if problem := podProblem(pod, workloadRange); problem != "" {
+		t.Errorf("suspended after a start that followed the crash: problem = %q", problem)
+	}
+}
+
 func TestFlyHasNoObjects(t *testing.T) {
 	s, identity, requests := fakeFlyService(t, 0, flyMachines)
 	_, err := s.Objects(context.Background(), identity, "web", "staging")

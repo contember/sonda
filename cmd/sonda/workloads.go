@@ -144,6 +144,9 @@ func runningImages(pods []api.Pod) []string {
 	return lines
 }
 
+// maxTerminationText bounds the message of a last exit in the text output; JSON has all of it.
+const maxTerminationText = 300
+
 // podDetail names the container states that explain an unhealthy pod.
 func podDetail(pod api.Pod) string {
 	var parts []string
@@ -155,7 +158,14 @@ func podDetail(pod api.Pod) string {
 			parts = append(parts, c.Name+": "+c.Reason)
 		}
 		if t := c.LastTermination; t != nil {
-			parts = append(parts, fmt.Sprintf("%s last exit: %s (%d) at %s", c.Name, t.Reason, t.ExitCode, t.Finished.Format(time.RFC3339)))
+			exit := fmt.Sprintf("%s last exit: %s (%d) at %s", c.Name, t.Reason, t.ExitCode, t.Finished.Format(time.RFC3339))
+			// A Kubernetes termination message can be a multi-line log tail of 4 kB.
+			if message := []rune(strings.Join(strings.Fields(t.Message), " ")); len(message) > maxTerminationText {
+				exit += ": " + string(message[:maxTerminationText]) + "…"
+			} else if len(message) > 0 {
+				exit += ": " + string(message)
+			}
+			parts = append(parts, exit)
 		}
 	}
 	return strings.Join(parts, "; ")

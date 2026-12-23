@@ -144,7 +144,11 @@ func podProblem(pod api.Pod, r api.TimeRange) string {
 			reasons = append(reasons, c.Name+" "+c.Reason)
 		}
 		if t := c.LastTermination; t != nil && t.Reason != "Completed" && !t.Finished.Before(r.From) {
-			reasons = append(reasons, fmt.Sprintf("%s restarted after %s (exit %d)", c.Name, t.Reason, t.ExitCode))
+			verb := "restarted"
+			if !startedAfter(pod, t) && idleMachines[pod.Phase] {
+				verb = "stopped"
+			}
+			reasons = append(reasons, fmt.Sprintf("%s %s after %s (exit %d)", c.Name, verb, t.Reason, t.ExitCode))
 		}
 	}
 	if len(reasons) == 0 && !pod.Ready && !idleMachine(pod) {
@@ -160,15 +164,20 @@ func podProblem(pod api.Pod, r api.TimeRange) string {
 var idleMachines = map[string]bool{"stopped": true, "suspended": true, "created": true}
 
 // idleMachine reports whether pod is a Fly.io Machine at rest: idle, and its last exit, if
-// any, one Fly asked for or a clean one. A crash shows through its termination instead.
+// any, one Fly asked for, a clean one, or a crash it has started again after. A crash shows
+// through its termination instead.
 func idleMachine(pod api.Pod) bool {
 	if !idleMachines[pod.Phase] {
 		return false
 	}
 	for _, c := range pod.Containers {
-		if c.LastTermination != nil && c.LastTermination.Reason != "Completed" {
+		if t := c.LastTermination; t != nil && t.Reason != "Completed" && !startedAfter(pod, t) {
 			return false
 		}
 	}
 	return true
+}
+
+func startedAfter(pod api.Pod, t *api.Termination) bool {
+	return pod.Started != nil && pod.Started.After(t.Finished)
 }
