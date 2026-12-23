@@ -249,6 +249,11 @@ func (f fakeResourceReader) LogGroups(_ context.Context, _ authz.ResourceScope, 
 	return groups, nil
 }
 
+// BackupVault returns a point and jobs whose messages carry leak, and says a list was cut.
+func (f fakeResourceReader) BackupVault(_ context.Context, _ authz.ResourceScope, name string, _, _ time.Time) (api.BackupVault, bool, error) {
+	return api.BackupVault{Name: name, RecoveryPoints: []api.RecoveryPoint{{StatusMessage: leak}}, BackupJobs: []api.BackupJob{{StatusMessage: leak}}, CopyJobs: []api.CopyJob{{StatusMessage: leak}}}, true, nil
+}
+
 // Bucket returns a lifecycle rule whose ID, prefix and tag value carry leak.
 func (f fakeResourceReader) Bucket(_ context.Context, _ authz.ResourceScope, name string) (api.Bucket, error) {
 	return api.Bucket{Name: name, Lifecycle: []api.LifecycleRule{{ID: leak, Prefix: leak, Tags: map[string]string{"k": leak}}}}, nil
@@ -403,7 +408,7 @@ const configurationBinding = `{ source: aws, rds_clusters: [shop-db],
   rds_cluster_parameter_groups: [shop-db-params], rds_parameter_groups: [shop-params], eks_access_entries: [shop-prod],
   secrets: [shop/db], security_groups: [sg-0123456789abcdef0], vpcs: [vpc-0123456789abcdef0], ecr_repositories: [shop/api],
   alarms: [shop-lag], autoscaling_groups: [shop-runners], log_groups: [/aws/eks/prod/cluster, /aws/lambda/shop-resize],
-  s3_buckets: [shop-logs] }`
+  s3_buckets: [shop-logs], backup_vaults: [shop-daily] }`
 
 func TestResourcesConfigurationKinds(t *testing.T) {
 	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding)
@@ -412,7 +417,7 @@ func TestResourcesConfigurationKinds(t *testing.T) {
 	}
 	if len(data.LoadBalancers) != 1 || len(data.ParameterGroups) != 2 || data.ParameterGroups[0].Kind != "cluster" || data.ParameterGroups[1].Kind != "instance" ||
 		len(data.ClusterAccess) != 1 || data.ClusterAccess[0].Cluster != "shop-prod" || len(data.Secrets) != 1 || len(data.SecurityGroups) != 1 ||
-		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 || len(data.Buckets) != 1 {
+		len(data.Networks) != 1 || len(data.Repositories) != 1 || len(data.Alarms) != 1 || len(data.AutoScalingGroups) != 1 || len(data.LogGroups) != 2 || len(data.Buckets) != 1 || len(data.BackupVaults) != 1 {
 		t.Fatalf("resources = %+v", data)
 	}
 	encoded, err := json.Marshal(data)
@@ -482,6 +487,27 @@ func TestResourcesKindS3Buckets(t *testing.T) {
 	}
 	ref := resourcesSourceRef(scope, []string{"s3_buckets"}, "q")
 	if ref.URL != "https://console.aws.amazon.com/s3/buckets/shop-logs?region=eu-central-1&tab=management" {
+		t.Errorf("url = %s", ref.URL)
+	}
+}
+
+func TestResourcesKindBackupVaults(t *testing.T) {
+	data, truncated := readResources(t, fakeResourceReader{}, configurationBinding, "backup_vaults")
+	if len(data.BackupVaults) != 1 || data.BackupVaults[0].Name != "shop-daily" || len(data.Buckets) != 0 || !truncated {
+		t.Fatalf("resources = %+v, truncated = %t", data, truncated)
+	}
+	v := data.BackupVaults[0]
+	for _, message := range []string{v.RecoveryPoints[0].StatusMessage, v.BackupJobs[0].StatusMessage, v.CopyJobs[0].StatusMessage} {
+		if !strings.Contains(message, "[REDACTED]") || strings.Contains(message, "hunter2") {
+			t.Errorf("message = %q", message)
+		}
+	}
+	scope := testResourceScope(t, configurationBinding)
+	if got := resourcesQuery(scope, []string{"backup_vaults"}); got != "backup_vaults=shop-daily" {
+		t.Errorf("query = %q", got)
+	}
+	ref := resourcesSourceRef(scope, []string{"backup_vaults"}, "q")
+	if ref.URL != "https://eu-central-1.console.aws.amazon.com/backup/home?region=eu-central-1#/backupvaults/details/shop-daily" {
 		t.Errorf("url = %s", ref.URL)
 	}
 }

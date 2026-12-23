@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,9 +28,10 @@ func (a *app) resourcesCmd() *cobra.Command {
 			"listeners with TLS policies and certificates, RDS parameter values, EKS access entries, secret\n" +
 			"metadata (never values), security groups, VPC NAT gateways, endpoints and Resolver settings,\n" +
 			"ECR repository settings, CloudWatch alarms, Auto Scaling groups, CloudWatch Logs log group\n" +
-			"metadata (retention, size, encryption; never events) and S3 bucket versioning and lifecycle\n" +
-			"rules (never objects). Database events, alarm state changes and scaling activities are those\n" +
-			"in the range.",
+			"metadata (retention, size, encryption; never events), S3 bucket versioning and lifecycle\n" +
+			"rules (never objects) and AWS Backup vaults with their lock and newest recovery points.\n" +
+			"Database events, alarm state changes, scaling activities, and backup and copy jobs are\n" +
+			"those in the range.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := window.query()
@@ -164,7 +166,7 @@ func writeHealth(w io.Writer, indent string, issues []api.HealthIssue) {
 
 // renderConfiguration writes the kinds a binding names explicitly: load balancers, parameter
 // groups, access entries, secrets, security groups, networks, repositories, alarms, Auto
-// Scaling groups, log groups and S3 buckets.
+// Scaling groups, log groups, S3 buckets and backup vaults.
 func renderConfiguration(w io.Writer, d api.Resources) {
 	for _, lb := range d.LoadBalancers {
 		fmt.Fprintf(w, "\nload balancer %s  %s %s  %s  %s\n", lb.Name, lb.Type, lb.Scheme, valueOrDash(lb.State), lb.DNSName)
@@ -288,6 +290,48 @@ func renderConfiguration(w io.Writer, d api.Resources) {
 			fmt.Fprintf(w, "  rule %s  enabled=%t  prefix=%s%s\n", valueOrDash(r.ID), r.Enabled, valueOrDash(r.Prefix), lifecycleActions(r))
 		}
 	}
+	for _, v := range d.BackupVaults {
+		writeBackupVault(w, v)
+	}
+}
+
+func writeBackupVault(w io.Writer, v api.BackupVault) {
+	lock := "none"
+	if v.Locked {
+		lock = "on"
+		if v.LockDate != nil {
+			lock += ", permanent from " + formatTime(v.LockDate)
+		}
+	}
+	fmt.Fprintf(w, "\nbackup vault %s  %s %s  lock=%s  retention days min=%s max=%s  %d recovery points\n",
+		v.Name, v.Type, valueOrDash(v.State), lock, numberOrDash(v.MinRetentionDays), numberOrDash(v.MaxRetentionDays), v.RecoveryPointCount)
+	for _, p := range v.RecoveryPoints {
+		line := fmt.Sprintf("  point %s  %s  created=%s completed=%s delete at=%s", p.Resource, p.Status, formatTime(p.Created), formatTime(p.Completed), formatTime(p.DeleteAt))
+		if p.SourceVault != "" {
+			line += "  from " + p.SourceVault
+		}
+		fmt.Fprintln(w, withMessage(line, p.StatusMessage))
+	}
+	for _, j := range v.BackupJobs {
+		fmt.Fprintln(w, withMessage(fmt.Sprintf("  backup %s  %s  created=%s completed=%s", j.Resource, j.State, formatTime(j.Created), formatTime(j.Completed)), j.StatusMessage))
+	}
+	for _, j := range v.CopyJobs {
+		fmt.Fprintln(w, withMessage(fmt.Sprintf("  copy %s  %s  created=%s completed=%s  %s -> %s", j.Resource, j.State, formatTime(j.Created), formatTime(j.Completed), j.SourceVault, j.DestinationVault), j.StatusMessage))
+	}
+}
+
+func withMessage(line, message string) string {
+	if message == "" {
+		return line
+	}
+	return line + ": " + message
+}
+
+func numberOrDash(n *int64) string {
+	if n == nil {
+		return "-"
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 // lifecycleActions writes the actions of a lifecycle rule that are set, each as key=value.

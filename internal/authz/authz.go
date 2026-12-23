@@ -812,6 +812,7 @@ func (s ResourceScope) Alarms() []string            { return slices.Clone(s.bind
 func (s ResourceScope) AutoScalingGroups() []string { return slices.Clone(s.binding.AutoScalingGroups) }
 func (s ResourceScope) LogGroups() []string         { return slices.Clone(s.binding.LogGroups) }
 func (s ResourceScope) S3Buckets() []string         { return slices.Clone(s.binding.S3Buckets) }
+func (s ResourceScope) BackupVaults() []string      { return slices.Clone(s.binding.BackupVaults) }
 
 func (s ResourceScope) HasLoadBalancer(arn string) bool {
 	return slices.Contains(s.binding.LoadBalancers, arn)
@@ -848,6 +849,9 @@ func (s ResourceScope) HasLogGroup(name string) bool {
 }
 func (s ResourceScope) HasS3Bucket(name string) bool {
 	return slices.Contains(s.binding.S3Buckets, name)
+}
+func (s ResourceScope) HasBackupVault(name string) bool {
+	return slices.Contains(s.binding.BackupVaults, name)
 }
 
 // LogGroupScope restricts an AWS account to the service's CloudWatch log groups.

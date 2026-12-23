@@ -9,6 +9,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.20.9
 	github.com/aws/aws-sdk-go-v2/service/acm v1.52.0
 	github.com/aws/aws-sdk-go-v2/service/autoscaling v1.83.1
+	github.com/aws/aws-sdk-go-v2/service/backup v1.73.1
 	github.com/aws/aws-sdk-go-v2/service/budgets v1.55.0
 	github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.66.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.73.3

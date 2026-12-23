@@ -61,6 +61,9 @@ var resourcesUntrusted = []string{
 	"data.buckets[].lifecycle[].id",
 	"data.buckets[].lifecycle[].prefix",
 	"data.buckets[].lifecycle[].tags",
+	"data.backupVaults[].recoveryPoints[].statusMessage",
+	"data.backupVaults[].backupJobs[].statusMessage",
+	"data.backupVaults[].copyJobs[].statusMessage",
 }
 
 // resourceReader is the part of the AWS connector the resources use case reads through. Every
@@ -97,10 +100,11 @@ type resourceReader interface {
 	AutoScalingGroup(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.AutoScalingGroup, bool, error)
 	LogGroups(ctx context.Context, scope authz.ResourceScope, names []string) ([]api.CloudWatchLogGroup, error)
 	Bucket(ctx context.Context, scope authz.ResourceScope, name string) (api.Bucket, error)
+	BackupVault(ctx context.Context, scope authz.ResourceScope, name string, from, to time.Time) (api.BackupVault, bool, error)
 }
 
 // Resources returns the configuration state of the service's managed resources, and the
-// database events, alarm state changes and scaling activities in the range. kinds selects
+// database events, alarm state changes, scaling activities, and backup and copy jobs in the range. kinds selects
 // binding lists (api.ResourceKinds); empty reads every bound resource.
 func (s *Service) Resources(ctx context.Context, identity *authz.Identity, service string, w api.Window, kinds []string) (api.Response[api.Resources], error) {
 	for _, kind := range kinds {
@@ -167,7 +171,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 	securityGroups, vpcs := b.selected("security_groups", b.scope.SecurityGroups()), b.selected("vpcs", b.scope.VPCs())
 	repositories, alarms := b.selected("ecr_repositories", b.scope.ECRRepositories()), b.selected("alarms", b.scope.Alarms())
 	groups, logGroups := b.selected("autoscaling_groups", b.scope.AutoScalingGroups()), b.selected("log_groups", b.scope.LogGroups())
-	buckets := b.selected("s3_buckets", b.scope.S3Buckets())
+	buckets, vaults := b.selected("s3_buckets", b.scope.S3Buckets()), b.selected("backup_vaults", b.scope.BackupVaults())
 	data := api.Resources{
 		Databases:         make([]api.Database, len(clusters)+len(instances)),
 		Caches:            make([]api.Cache, len(caches)),
@@ -184,6 +188,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 		Alarms:            make([]api.Alarm, len(alarms)),
 		AutoScalingGroups: make([]api.AutoScalingGroup, len(groups)),
 		Buckets:           make([]api.Bucket, len(buckets)),
+		BackupVaults:      make([]api.BackupVault, len(vaults)),
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(resourceReads)
@@ -297,6 +302,23 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 				}
 			}
 			data.Buckets[i] = bucket
+			return err
+		})
+	}
+	for i, name := range vaults {
+		g.Go(func() error {
+			vault, cut, err := b.reader.BackupVault(ctx, b.scope, name, b.r.From, b.r.To)
+			for j := range vault.RecoveryPoints {
+				vault.RecoveryPoints[j].StatusMessage = b.redactor.Redact(vault.RecoveryPoints[j].StatusMessage)
+			}
+			for j := range vault.BackupJobs {
+				vault.BackupJobs[j].StatusMessage = b.redactor.Redact(vault.BackupJobs[j].StatusMessage)
+			}
+			for j := range vault.CopyJobs {
+				vault.CopyJobs[j].StatusMessage = b.redactor.Redact(vault.CopyJobs[j].StatusMessage)
+			}
+			data.BackupVaults[i] = vault
+			b.markTruncated(cut)
 			return err
 		})
 	}
@@ -960,7 +982,7 @@ func resourcesQuery(scope authz.ResourceScope, kinds []string) string {
 		{"rds_parameter_groups", scope.RDSParameterGroups()}, {"eks_access_entries", scope.EKSAccessEntries()},
 		{"secrets", scope.Secrets()}, {"security_groups", scope.SecurityGroups()}, {"vpcs", scope.VPCs()},
 		{"ecr_repositories", scope.ECRRepositories()}, {"alarms", scope.Alarms()}, {"autoscaling_groups", scope.AutoScalingGroups()},
-		{"log_groups", scope.LogGroups()}, {"s3_buckets", scope.S3Buckets()},
+		{"log_groups", scope.LogGroups()}, {"s3_buckets", scope.S3Buckets()}, {"backup_vaults", scope.BackupVaults()},
 	} {
 		if len(kind.items) > 0 && (len(kinds) == 0 || slices.Contains(kinds, kind.name)) {
 			parts = append(parts, kind.name+"="+strings.Join(kind.items, ","))
@@ -1023,6 +1045,8 @@ func resourcesSourceRef(scope authz.ResourceScope, kinds []string, query string)
 		ref.URL = console + "/cloudwatch/home" + q + "#logsV2:log-groups/log-group/" + consoleLogGroup(scope.LogGroups()[0])
 	case on("s3_buckets", scope.S3Buckets()):
 		ref.URL = "https://console.aws.amazon.com/s3/buckets/" + url.PathEscape(scope.S3Buckets()[0]) + q + "&tab=management"
+	case on("backup_vaults", scope.BackupVaults()):
+		ref.URL = console + "/backup/home" + q + "#/backupvaults/details/" + url.PathEscape(scope.BackupVaults()[0])
 	}
 	return ref
 }

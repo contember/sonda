@@ -40,6 +40,8 @@ github.com/aws/aws-sdk-go-v2/service/acm v1.52.0 h1:jE6EjC+CeVPthk8lD0Z9H+D/hV8f
 github.com/aws/aws-sdk-go-v2/service/acm v1.52.0/go.mod h1:X+vU8ajhUQBywA7lCt6KDD+6jmOmYpWY/jIv/niZgRM=
 github.com/aws/aws-sdk-go-v2/service/autoscaling v1.83.1 h1:h1lWEDJsjmurRNYklOLquCojuyNTkgsLx1JqZMGWCxY=
 github.com/aws/aws-sdk-go-v2/service/autoscaling v1.83.1/go.mod h1:yGJDvrQt8eeFJhCaaJHBtBmCCce0FhKmQNs+/05AiH4=
+github.com/aws/aws-sdk-go-v2/service/backup v1.73.1 h1:x7F5vqNtd42ScI4ae+yI7CBqXDRoszZz9MgA/T4c3f0=
+github.com/aws/aws-sdk-go-v2/service/backup v1.73.1/go.mod h1:EmMYSbnqBh2EjTkpX2b20Cmy5lCM1NUGYyRMhTifJus=
 github.com/aws/aws-sdk-go-v2/service/budgets v1.55.0 h1:rjSgpDLuqDQ70UlWumAJj/TLrTPs33x93p6yT42HQYE=
 github.com/aws/aws-sdk-go-v2/service/budgets v1.55.0/go.mod h1:Y46uxp54fkQNEKIf41lGJ4S5gbn5YhKTe93lbBeAL6c=
 github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.66.1 h1:Dm8uo5BsSLGws9Zg8FwGhFylVi945Qw8SM+xFVMhh7I=

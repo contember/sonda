@@ -20,7 +20,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **AWS Application Load Balancer** access logs in S3 | logs |
 | **AWS ECS** running tasks, deployments, service events and task definitions (variable names only) | workloads |
 | **AWS ECR** images and their scan findings | images |
-| **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry; load balancer listeners and TLS policies, RDS parameters, EKS access entries, secret metadata, security groups, VPC NAT/endpoints/Resolver, ECR repository settings, CloudWatch alarms, Auto Scaling activity, log group retention and encryption, S3 bucket versioning and lifecycle rules | resources |
+| **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry; load balancer listeners and TLS policies, RDS parameters, EKS access entries, secret metadata, security groups, VPC NAT/endpoints/Resolver, ECR repository settings, CloudWatch alarms, Auto Scaling activity, log group retention and encryption, S3 bucket versioning and lifecycle rules, AWS Backup vaults with their lock, recovery points, backup and copy jobs | resources |
 | **Grafana Tempo** | traces |
 | **Kubernetes** pods with their usage, ReplicaSets, events, the controllers and the Services, Ingresses, Traefik IngressRoutes and Middlewares, network policies, budgets, autoscalers, ConfigMap keys and Argo CD Applications that relate to them; nodes | workloads |
 | **Grafana** managed alerting; dashboard panels and queries, never their data | alerts and rules; dashboards (server-wide grant) |
@@ -181,7 +181,8 @@ parts that matter for security:
     `rds_cluster_parameter_groups`, `rds_parameter_groups`, `eks_access_entries` (cluster names),
     `secrets` (names), `security_groups` and `vpcs` (IDs), `ecr_repositories`, `alarms`,
     `autoscaling_groups`, `log_groups` (CloudWatch Logs log group names, e.g.
-    `/aws/eks/prod/cluster`) and `s3_buckets` (bucket names in the source's region), exact
+    `/aws/eks/prod/cluster`), `s3_buckets` (bucket names in the source's region) and
+    `backup_vaults` (AWS Backup vault names in the source's account and region), exact
     identifiers, at most 20 per kind (50 certificates and alarms). Sonda reads only their
     descriptions; it keeps the names of Lambda environment variables and drops their values, never
     reads a secret's value, and reads a log group's retention, size, KMS key, class and protection

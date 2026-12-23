@@ -436,6 +436,8 @@ type ResourceBinding struct {
 	LogGroups []string
 	// S3Buckets names S3 buckets whose versioning and lifecycle (never their objects) are read.
 	S3Buckets []string
+	// BackupVaults names AWS Backup vaults whose recovery points and jobs are read.
+	BackupVaults []string
 }
 
 // DataBinding scopes a data source to one service. Exactly one variant is set, by source type:
