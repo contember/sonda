@@ -15,15 +15,15 @@ import (
 	"github.com/contember/sonda/internal/config"
 )
 
-// startupCheck runs the check serve runs before it listens, for one binding of an engine with
-// the given schema that lists a field the schema does not have, and one valid binding.
+// startupCheck runs the check serve runs before it listens, for a binding that lists a field the
+// schema does not have, and then a binding without a fault but on the given schema.
 func startupCheck(t *testing.T, schema string) (string, error) {
 	t.Helper()
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		fixture := schema
-		if r.URL.Path == "/content/valid/live" {
-			fixture = "contember_reader"
+		fixture := "contember_reader"
+		if r.URL.Path == "/content/other/live" {
+			fixture = schema
 		}
 		if strings.Contains(string(body), "_Relation") {
 			fixture += "_relations"
@@ -43,7 +43,7 @@ projects:
   shop:
     services:
       a-renamed: { environments: { production: { data: { source: content, project: renamed, entities: [Article], allow_fields: { Article: [renamed] } } } } }
-      b-valid: { environments: { production: { data: { source: content, project: valid } } } }
+      b-other: { environments: { production: { data: { source: content, project: other } } } }
 `, engine.URL)), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)
@@ -67,9 +67,13 @@ func TestMissingFieldDoesNotStopTheServer(t *testing.T) {
 	}
 }
 
+// The misconfigured binding is checked first and must not hide the key that can write.
 func TestWriteKeyStopsTheServer(t *testing.T) {
-	_, err := startupCheck(t, "contember_writer")
-	if err == nil || !strings.Contains(err.Error(), "can write") {
+	log, err := startupCheck(t, "contember_writer")
+	if err == nil || !strings.Contains(err.Error(), "b-other/production") || !strings.Contains(err.Error(), "can write") {
 		t.Fatalf("err = %v, want a refused start", err)
+	}
+	if !strings.Contains(log, `"service":"a-renamed"`) {
+		t.Errorf("log = %s", log)
 	}
 }

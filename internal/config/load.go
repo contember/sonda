@@ -168,14 +168,14 @@ type rawResourceBinding struct {
 }
 
 type rawDataBinding struct {
-	Source      string              `yaml:"source"`
-	Project     string              `yaml:"project"`
-	Stage       string              `yaml:"stage"`
-	Entities    []string            `yaml:"entities"`
-	AllowFields map[string][]string `yaml:"allow_fields"`
-	DenyFields  []string            `yaml:"deny_fields"`
-	SQLFunction string              `yaml:"sql_function"`
-	Database    string              `yaml:"database"`
+	Source      string    `yaml:"source"`
+	Project     string    `yaml:"project"`
+	Stage       string    `yaml:"stage"`
+	Entities    []string  `yaml:"entities"`
+	AllowFields yaml.Node `yaml:"allow_fields"`
+	DenyFields  []string  `yaml:"deny_fields"`
+	SQLFunction string    `yaml:"sql_function"`
+	Database    string    `yaml:"database"`
 }
 
 type rawErrorBinding struct {
@@ -1393,15 +1393,17 @@ func (v *validator) dataBinding(path string, raw rawDataBinding, sources map[str
 		}
 		seen[name] = true
 	}
-	if raw.AllowFields != nil && len(raw.AllowFields) == 0 {
-		v.fail("%s.allow_fields must name at least one entity", path)
+	var allowed map[string][]string
+	// A key that is present but null or empty fails, so a blank allowlist never opens every field.
+	if hasKey(raw.AllowFields) && (raw.AllowFields.Decode(&allowed) != nil || len(allowed) == 0) {
+		v.fail("%s.allow_fields must map at least one entity to a list of its fields", path)
 	}
-	for _, entity := range slices.Sorted(maps.Keys(raw.AllowFields)) {
+	for _, entity := range slices.Sorted(maps.Keys(allowed)) {
 		// Without this rule, an allow_fields entry alone would leave every other entity open.
 		if !seen[entity] {
 			v.fail("%s.allow_fields: %q must be listed in entities", path, entity)
 		}
-		fields := raw.AllowFields[entity]
+		fields := allowed[entity]
 		if len(fields) == 0 {
 			v.fail("%s.allow_fields.%s must list at least one field", path, entity)
 		}
@@ -1417,7 +1419,7 @@ func (v *validator) dataBinding(path string, raw rawDataBinding, sources map[str
 		}
 	}
 	binding.Entities = raw.Entities
-	binding.AllowFields = raw.AllowFields
+	binding.AllowFields = allowed
 	binding.DenyFields = raw.DenyFields
 	return binding
 }
@@ -1431,7 +1433,7 @@ var (
 // sqlDataBinding binds one database served by a sonda-sql-relay Lambda function in the aws
 // source's account and region.
 func (v *validator) sqlDataBinding(path string, raw rawDataBinding, src *Source) *DataBinding {
-	if raw.Project != "" || raw.Stage != "" || raw.Entities != nil || raw.AllowFields != nil || raw.DenyFields != nil {
+	if raw.Project != "" || raw.Stage != "" || raw.Entities != nil || hasKey(raw.AllowFields) || raw.DenyFields != nil {
 		v.fail("%s: project, stage, entities, allow_fields and deny_fields belong to a contember source", path)
 	}
 	if !lambdaFunctionName.MatchString(raw.SQLFunction) {

@@ -1455,7 +1455,8 @@ The binding narrows what the role can read:
 - `deny_fields` closes `Entity.field`, or a field of every entity with `*.field`. It also
   applies to a field in `allow_fields`: the stricter list wins.
 - A relation is readable only when both its sides are. With `allow_fields` on both entities,
-  both sides must be listed. `check --online` and the startup log warn about a listed field
+  both sides must be listed. A side the role cannot read cannot be listed, so a field list on
+  that entity hides the relation. `check --online` and the startup log warn about a listed field
   that stays hidden.
 
 An entity or field named in the binding that the schema does not have closes this binding,
