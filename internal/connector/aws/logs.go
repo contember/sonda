@@ -339,7 +339,8 @@ func valueColumns(rows [][]resultField) map[string]bool {
 	numeric := map[string]bool{}
 	for _, row := range rows {
 		for _, f := range row {
-			if strings.HasPrefix(f.name, "bin(") || f.value == "" || telemetry.SecretName(f.name) {
+			secret := telemetry.SecretName(f.name) && !telemetry.TokenMeasure(f.name)
+			if strings.HasPrefix(f.name, "bin(") || f.value == "" || secret {
 				continue
 			}
 			_, err := strconv.ParseFloat(f.value, 64)

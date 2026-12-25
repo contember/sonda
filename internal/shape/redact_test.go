@@ -1,6 +1,11 @@
 package shape
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestRedact(t *testing.T) {
 	r, err := NewRedactor([]string{`cust-[0-9]+`})
@@ -43,6 +48,13 @@ func TestRedact(t *testing.T) {
 		{`{"password":"none"}`, `{"password":"[REDACTED]"}`},
 		{`password='\Hunter2' n=1`, `password='[REDACTED]' n=1`},
 		{`password="}abc" n=1`, `password="[REDACTED]" n=1`},
+		{`password=")]abc" n=1`, `password="[REDACTED]" n=1`},
+		{`user="bob" token="::secret" n=1`, `user="bob" token="[REDACTED]" n=1`},
+		{`password=" abc" n=1`, `password="[REDACTED]" n=1`},
+		{`{'password': 'a"b c', 'n': 1}`, `{'password': '[REDACTED]', 'n': 1}`},
+		{`DB_PASSWORD='"abc"' n=1`, `DB_PASSWORD='[REDACTED]' n=1`},
+		{`{"msg":"password='a\"b c'"}`, `{"msg":"password='[REDACTED]'"}`},
+		{`admin-token=12345678`, `admin-token=[REDACTED]`},
 		{`password="cut off`, `password="[REDACTED]`},
 
 		// A JSON line stays valid.
@@ -50,6 +62,8 @@ func TestRedact(t *testing.T) {
 		{`{"log":"{\"otp_token\":482913}"}`, `{"log":"{\"otp_token\":\"[REDACTED]\"}"}`},
 		{`{"msg":"password='abc","status":"failed"}`, `{"msg":"password='[REDACTED]","status":"failed"}`},
 		{`{"msg":"password=\"abc","status":"failed"}`, `{"msg":"password=\"[REDACTED]","status":"failed"}`},
+
+		{`{"log":"{\"password\":\"abc\\","u":"bob"}`, `{"log":"{\"password\":\"[REDACTED]","u":"bob"}`},
 
 		// JSON nested in a string keeps its quotes, so the line stays valid JSON.
 		{`{"log":"{\"password\":\"hunter2\",\"user\":\"bob\"}"}`, `{"log":"{\"password\":\"[REDACTED]\",\"user\":\"bob\"}"}`},
@@ -67,6 +81,43 @@ func TestRedact(t *testing.T) {
 		}
 		if got := r.Redact(tt.want); got != tt.want {
 			t.Errorf("Redact(%q) = %q, want it unchanged", tt.want, got)
+		}
+	}
+}
+
+// TestRedactKeepsJSONValid puts pieces of quoted text into a JSON field.
+func TestRedactKeepsJSONValid(t *testing.T) {
+	r, err := NewRedactor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := []string{`password=`, `"token":`, `"`, `'`, `\`, `\"`, ` `, `,`, `}`, `:`, `abc`, `12`}
+	for i := range 40_000 {
+		var text strings.Builder
+		for n := i; n > 0; n /= len(pieces) {
+			text.WriteString(pieces[n%len(pieces)])
+		}
+		line, err := json.Marshal(map[string]string{"msg": text.String(), "user": "bob"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Redact(string(line)); !json.Valid([]byte(got)) || !strings.HasSuffix(got, `"user":"bob"}`) {
+			t.Fatalf("Redact(%q) = %q, want valid JSON with the user", line, got)
+		}
+	}
+}
+
+func TestRedactTimeIsLinear(t *testing.T) {
+	r, err := NewRedactor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{`token::`, `token:" `, `"token:",`, `token='"`, `token=\`, `"token":[`, `token=true `, `password.`} {
+		start := time.Now()
+		r.Redact(strings.Repeat(piece, 200_000/len(piece)))
+		// Linear is about 0.1 s, quadratic over a minute.
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("200 kB of %q took %s", piece, took)
 		}
 	}
 }
@@ -124,6 +175,9 @@ func TestRedactValue(t *testing.T) {
 		{"account", "abc", "[REDACTED]"},
 		{"input_token", "12", "12"},
 		{"input_token", "12ab", "[REDACTED]"},
+		{"avg(time_to_first_token)", "230.5", "230.5"},
+		{"costPerToken", "0.002", "0.002"},
+		{"admin-token", "12345678", "[REDACTED]"},
 		{"token_count", "5", "5"},
 		{"has_password", "true", "true"},
 		{"url", "redis://:hunter2@cache:6379", "redis://[REDACTED]@cache:6379"},

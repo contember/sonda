@@ -11,6 +11,9 @@ const SecretNamePattern = `(?:password|passwd|pwd|secret(?:[_-]?key(?:[_-]?base)
 var (
 	secretName = regexp.MustCompile(`(?i)` + SecretNamePattern + `\)?$`)
 	countOf    = regexp.MustCompile(`(?i)^count\w*\(`)
+	// The word stands alone or, in camel case, after a small letter: admin_token is no minimum.
+	tokenMeasure = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?i:per|first|last|max|min|avg|total|num|input|output|prompt|completion|cached?|reasoning|image|audio)` +
+		`|[a-z](?:Per|First|Last|Max|Min|Avg|Total|Num|Input|Output|Prompt|Completion|Cached?|Reasoning|Image|Audio))(?i:[_.-]?token\)?)$`)
 )
 
 // SecretName reports whether a field or a column such as latest(password) holds a secret by its
@@ -18,3 +21,7 @@ var (
 func SecretName(name string) bool {
 	return secretName.MatchString(name) && !countOf.MatchString(name)
 }
+
+// TokenMeasure reports whether a field named like a token can hold a number about tokens, such as
+// max_token or avg(time_to_first_token).
+func TokenMeasure(name string) bool { return tokenMeasure.MatchString(name) }
