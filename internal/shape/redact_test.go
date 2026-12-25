@@ -71,6 +71,8 @@ func TestRedact(t *testing.T) {
 		{"password='abc status=\"failed\" n=1\nnext line", "password='[REDACTED]\nnext line"},
 		{`password="ab"cd" n=1`, `password="[REDACTED]`},
 		{`password='a''b' n=1`, `password='[REDACTED]`},
+		{`password='ab'\''cd' n=1`, `password='[REDACTED]`},
+		{`password="token='a" b n=1`, `password="[REDACTED]`},
 		{`{"msg":"password='a\\'b c'","n":1}`, `{"msg":"password='[REDACTED]`},
 		{`{"msg":"password='abc","status":"failed"}`, `{"msg":"password='[REDACTED]`},
 		{`{"msg":"Invalid access_token:","user":"bob"}`, `{"msg":"Invalid access_token:"[REDACTED]`},
@@ -80,6 +82,8 @@ func TestRedact(t *testing.T) {
 		{`token::abc max-token=4096`, `token:[REDACTED] max-token=[REDACTED]`},
 
 		// A JSON line stays valid.
+		{`{"token":[1,2],"secret":[3],"n":1}`, `{"token":["[REDACTED]",2],"secret":["[REDACTED]"],"n":1}`},
+		{`{"log":"{\"token\":[1,2]}"}`, `{"log":"{\"token\":[\"[REDACTED]\",2]}"}`},
 		{`{"otp_token":482913,"n":1}`, `{"otp_token":"[REDACTED]","n":1}`},
 		{`{"log":"{\"otp_token\":482913}"}`, `{"log":"{\"otp_token\":\"[REDACTED]\"}"}`},
 		{`{"msg":"password=\"abc","status":"failed"}`, `{"msg":"password=\"[REDACTED]","status":"failed"}`},
@@ -171,7 +175,7 @@ func TestRedactKeepsJSONValid(t *testing.T) {
 		return string(line)
 	}
 	pieces := []string{`"`, `'`, `\`, `\"`, ` `, `,`, `}`, `:`, `abc`, `12`, `password=`, `"token":`}
-	const names = 2
+	const names = 2 // Left out of a value: its own field could reach past the closing quote.
 	for i := range 40_000 {
 		var value, text strings.Builder
 		for n := i; n > 0; n /= len(pieces) {
@@ -196,7 +200,7 @@ func TestRedactTimeIsLinear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, piece := range []string{`token::`, `token:" `, `"token:",`, `token='"`, `token=\`, `"token":[`, `token=true `, `password.`, `token="`, `token='token="`, `token=\"a `, `x_token= `} {
+	for _, piece := range []string{`token::`, `token:" `, `"token:",`, `token='"`, `token=\`, `"token":[`, `token=true `, `password.`, `token="`, `token='token="`, `token=\"a `, `x_token= `, `x_token\:[`, `"token":[`} {
 		start := time.Now()
 		r.Redact(strings.Repeat(piece, 200_000/len(piece)))
 		// Linear is about 0.1 s, quadratic over a minute.

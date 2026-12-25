@@ -2089,8 +2089,8 @@ Rules:
   of the line is hidden: `{"msg":"Invalid token:","n":1}` loses all after the message and is no
   JSON any more. JSON nested in a string counts too, and JSON fields keep their quotes. Names
   such as `token_count`, `max_tokens` or `secret_name` do not match. Unquoted `true`, `false`,
-  `null` and `none`, a number under a name such as `max_token`, and an array or object under a
-  prefixed name stay.
+  `null`, `nil`, `none` and `undefined`, a number under a name such as `max_token`, and an array
+  or object under a prefixed name stay.
 - **Log labels** (Loki labels, also those `| json` parses from the line, group-by fields of
   LogQL and Logs Insights, and the label values of `logs fields`) are redacted by name and
   value: under the name of a secret the whole value is replaced, except `true`, `false` and

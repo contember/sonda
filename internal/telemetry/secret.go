@@ -13,7 +13,7 @@ var (
 	countOf    = regexp.MustCompile(`(?i)^count\w*\(`)
 	// The word stands alone or, in camel case, after a small letter: admin_token is no minimum.
 	tokenMeasure = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?i:per|first|last|max|min|avg|total|num|input|output|prompt|completion|cached?|reasoning|image|audio)` +
-		`|[a-z](?:Per|First|Last|Max|Min|Avg|Total|Num|Input|Output|Prompt|Completion|Cached?|Reasoning|Image|Audio))(?i:_?token\)?)$`)
+		`|[a-z](?:Per|First|Last|Max|Min|Avg|Total|Num|Input|Output|Prompt|Completion|Cached?|Reasoning|Image|Audio))(?i:[_.-]?token\)?)$`)
 )
 
 // SecretName reports whether a field or a column such as latest(password) holds a secret by its

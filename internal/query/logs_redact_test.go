@@ -75,7 +75,7 @@ func redactService(t *testing.T) (*Service, *authz.Identity, *store.Store) {
 			id := "events"
 			if strings.Contains(string(body), "count(db_password)") {
 				id = "numeric"
-			} else if strings.Contains(string(body), "input_token") {
+			} else if strings.Contains(string(body), "first_token") {
 				id = "measured"
 			} else if strings.Contains(string(body), "latest(") {
 				id = "lines"
@@ -95,7 +95,7 @@ func redactService(t *testing.T) (*Service, *authz.Identity, *store.Store) {
 			case "numeric":
 				rows = "[" + field("db_password", "482913") + "," + field("count(db_password)", "3") + "]"
 			case "measured":
-				rows = "[" + field("country", "CZ") + "," + field("avg(time_to_first_token)", "230.5") + "," + field("sum(input_token)", "1200") + "]"
+				rows = "[" + field("country", "CZ") + "," + field("avg(time_to_first_token)", "230.5") + "," + field("sum(usage.input.token)", "1200") + "]"
 			case "series":
 				rows = "[" + field("db_password", secretValue) + "," + field("country", "CZ") + "," + field("count(*)", "3") + "]"
 			}
@@ -255,7 +255,7 @@ func TestLogLabelsAreRedacted(t *testing.T) {
 		if len(series) != 1 || series[0].Labels["__name__"] != "count(db_password)" || series[0].Labels["db_password"] != "[REDACTED]" || *series[0].Summary.Max != 3 {
 			t.Errorf("series = %s, want one with the group redacted", encode(t, series))
 		}
-		if got := query("stats avg(time_to_first_token), sum(input_token) by country").Series; len(got) != 2 || *got[0].Summary.Max != 230.5 || *got[1].Summary.Max != 1200 {
+		if got := query("stats avg(time_to_first_token), sum(usage.input.token) by country").Series; len(got) != 2 || *got[0].Summary.Max != 230.5 || *got[1].Summary.Max != 1200 {
 			t.Errorf("series = %s, want the token metrics as values", encode(t, got))
 		}
 	})

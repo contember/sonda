@@ -12,7 +12,7 @@ var (
 	// secretField matches the name of a secret with its closing quote, and the separator.
 	secretField = regexp.MustCompile(`(?i)([\w.-]*` + telemetry.SecretNamePattern + `)(\\*["']?)(?:\)=|\s*(?:=>|:|={1,3}))\s*`)
 	// bareName is a name without a prefix or a suffix, for which more values count as a secret.
-	bareName      = regexp.MustCompile(`(?i)(?:^|[.-])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)$`)
+	bareName      = regexp.MustCompile(`(?i)(?:^|[^0-9A-Za-z_])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)$`)
 	unquotedValue = regexp.MustCompile(`^(?:[^\s"'&,;}\\]|\\+[^\s"'&,;}\\])+`)
 	jsonNumber    = regexp.MustCompile(`^-?[0-9][0-9.eE+-]*$`)
 	// presence says only whether there is a value.
@@ -61,11 +61,18 @@ func secretValue(s string, at int, name, nameQuote string) (from, to int, mark s
 	if !bare && strings.HasPrefix(rest, ":") && s[at-1] == ':' {
 		return at, at, ""
 	}
-	value := unquotedValue.FindString(rest)
-	switch {
-	case strings.Trim(value, "[]{=") == "", presence.MatchString(value), measured(name, value),
-		// A JSON array or object.
-		!bare && nameQuote != "" && strings.IndexByte("[{", value[0]) >= 0:
+	inJSON := strings.HasSuffix(nameQuote, `"`) || strings.HasSuffix(nameQuote, "'")
+	if inJSON && (strings.HasPrefix(rest, "[") || strings.HasPrefix(rest, "{")) {
+		if !bare {
+			return at, at, ""
+		}
+		at += len(rest) - len(strings.TrimLeft(rest, "[{"))
+	}
+	value := unquotedValue.FindString(s[at:])
+	if inJSON {
+		value = strings.TrimRight(value, "]")
+	}
+	if strings.Trim(value, "[]{=") == "" || presence.MatchString(value) || !bare && measured(name, value) {
 		return at, at, ""
 	}
 	mark = redacted
@@ -107,7 +114,7 @@ func quotedLength(s, opening string) int {
 		}
 		if d := quoteDepth(slashes); certain && c == quote && d <= depth {
 			after := s[i+1:]
-			if after == "" || strings.IndexByte(" \t\r\n,;&)]}\"'\\", after[0]) >= 0 && !strings.HasPrefix(after, opening) {
+			if after == "" || strings.IndexByte(" \t\r\n,;&)]}\"'\\", after[0]) >= 0 && !reopens(after, opening) {
 				return i - quoteSlashes(d)
 			}
 			certain = false
@@ -119,6 +126,12 @@ func quotedLength(s, opening string) int {
 		}
 	}
 	return len(s)
+}
+
+// reopens reports whether a value goes on after its closing quote, as in 'a”b' or 'a'\”b'.
+func reopens(after, opening string) bool {
+	next := leadingQuote(after)
+	return len(next) >= len(opening) && next[len(next)-1] == opening[len(opening)-1]
 }
 
 // measured reports whether the field is a number about a token rather than a token.
