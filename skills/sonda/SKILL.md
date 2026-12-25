@@ -300,6 +300,30 @@ write the service name, selector, script, log group or namespace yourself.
   the newest matching spans grouped into traces, each named by its root transaction; the
   service of a Sentry span is its project slug.
 
+## Long log ranges
+
+A log store reads every line of the selected streams in the range, and others wait meanwhile. For
+a Loki service (dialect `logql`):
+
+1. Avoid the long range. Find the time first with `sonda errors`, a signal or `sonda metrics
+   query`, which can cover days, then read the logs around it.
+2. Narrow each query: add stream labels to the selector (`sonda logs fields` lists them), put a
+   line filter before the parser: `{level="error"} |= "order-123" | json`. This makes a query
+   cheaper; it does not raise the limit.
+3. If you still need the whole range, split it into consecutive pieces within the limit:
+   `sonda logs search <svc> --from 2026-12-05T00:00:00Z --to 2026-12-05T03:00:00Z …`, then 03:00 to
+   06:00, and add up the totals. In a metric query the window counts too: `[1h]` with `--step 1h` over
+   2 hours reads 3 hours and returns the hours ending at each of its 3 points, so the next piece
+   starts one step after the last point. Percentiles and distinct counts of pieces do not add up.
+4. Run the pieces one after another, never in parallel or in several processes, and stop once you have
+   the answer. Before you read more than a day this way, check a few pieces and ask the user whether
+   the rest is needed.
+
+A query that reads over 2 hours (default) is heavy: your identity runs one at a time, and sessions
+that share the token share the place. `rate_limited` with "another heavy log query" means that one is
+running: wait 10 seconds or more before you retry, do something else, or use a shorter range, which is never
+blocked by it.
+
 ## Data queries
 
 The `contember-graphql` dialect is the Contember Content API, read-only:
@@ -358,6 +382,9 @@ The `postgres-sql` dialect is one read-only PostgreSQL statement on the service'
 - Ranges longer than the server limit fail with `limit_exceeded`; narrow the range. A
   CloudWatch query that scans too much data also fails with `limit_exceeded`; narrow the range
   or filter more.
+- Loki log queries have a smaller limit, 3 hours by default; the error names it. A query reads
+  the time range plus the `[..]` window, once per stream selector: `--since 1m` with `[24h]` reads
+  a day, and a ratio of two selectors reads twice the range. See "Long log ranges".
 - Without `--step`, metric and LogQL metric queries return at most 60 points per series. A
   finer `--step` is allowed up to your identity's points limit (60 by default; an
   administrator can raise it); a range r at step s gives r/s + 1 points. A step over it fails
@@ -377,6 +404,7 @@ The `postgres-sql` dialect is one read-only PostgreSQL statement on the service'
   readable with Sonda's Grafana token; its `type` still tells the dialect. A target without
   query text shows only its field names (`fields`) and `queryType`, never their values.
 - Exit codes: 1 usage or invalid query, 2 not found or not authenticated, 3 limit or rate
-  limit (wait and retry), 4 upstream or server error.
+  limit, 4 upstream or server error. After `rate_limited`, wait and retry; after
+  `limit_exceeded`, change the query, because the same one always fails.
 - `meta.sources` holds links to Sentry, Better Stack, Grafana, Cloudflare or the AWS console for a human to
   verify findings; cite them.
