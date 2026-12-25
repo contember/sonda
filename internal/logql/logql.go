@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -23,6 +24,8 @@ type Query struct {
 	// comments holds the byte spans of comments outside selectors, which Rewrite replaces
 	// with a space. Comments inside a selector disappear when it is serialized.
 	comments []span
+	// windows holds the "[...]" range of every range aggregation, in query order.
+	windows  []time.Duration
 	tokens   int
 	logQuery bool
 }
@@ -46,7 +49,7 @@ func Parse(query string) (Query, error) {
 	if err := l.run(); err != nil {
 		return Query{}, err
 	}
-	return Query{text: query, selectors: l.selectors, comments: l.comments, tokens: l.tokens, logQuery: l.logQuery}, nil
+	return Query{text: query, selectors: l.selectors, comments: l.comments, windows: l.windows, tokens: l.tokens, logQuery: l.logQuery}, nil
 }
 
 // ParseSelector parses a query that consists of exactly one stream selector.
@@ -69,6 +72,9 @@ func (q Query) Selectors() [][]*labels.Matcher {
 	}
 	return out
 }
+
+// Windows returns the "[...]" range of every range aggregation, in query order.
+func (q Query) Windows() []time.Duration { return q.windows }
 
 // IsLogQuery reports whether the query returns log lines. A log query is a selector with an
 // optional pipeline, possibly in parentheses; everything else returns series.
@@ -134,6 +140,7 @@ type lexer struct {
 	depth     int
 	selectors []selector
 	comments  []span
+	windows   []time.Duration
 	// tokens counts the tokens outside selectors plus one per selector.
 	tokens     int
 	inSelector bool
@@ -253,9 +260,11 @@ func (l *lexer) rangeLiteral() error {
 		return l.errorf("missing ']'")
 	}
 	inner := l.text[l.pos+1 : l.pos+end]
-	if _, err := model.ParseDuration(inner); err != nil {
+	window, err := model.ParseDuration(inner)
+	if err != nil {
 		return l.errorf("invalid range [%s]", inner)
 	}
+	l.windows = append(l.windows, time.Duration(window))
 	l.pos += end + 1
 	return nil
 }

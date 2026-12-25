@@ -110,6 +110,59 @@ func TestParseMaxMetricPoints(t *testing.T) {
 	}
 }
 
+func TestLogReadLimits(t *testing.T) {
+	parse := func(binding, limits string) (*Config, error) {
+		return Parse([]byte(`
+sources:
+  loki: { type: loki, url: "http://loki:3100" }
+  cf: { type: cloudflare, account_id: acc, auth: { type: bearer, token: t } }
+projects:
+  p:
+    services:
+      s:
+        environments:
+          production:
+            logs: { `+binding+` }
+`+limits), env(nil))
+	}
+	const loki = `source: loki, selector: '{app="s"}'`
+	const server = "limits: { log_max_range: 6h, log_heavy_range: 1h }"
+	for _, tt := range []struct {
+		name, binding, limits string
+		want                  LogReadLimits
+	}{
+		{"default", loki, "", LogReadLimits{MaxRange: 3 * time.Hour, HeavyRange: 2 * time.Hour}},
+		{"server", loki, server, LogReadLimits{MaxRange: 6 * time.Hour, HeavyRange: time.Hour}},
+		{"binding", loki + ", max_range: 2d", server, LogReadLimits{MaxRange: 48 * time.Hour, HeavyRange: time.Hour}},
+		{"binding both", loki + ", max_range: 2d, heavy_range: 1d", "", LogReadLimits{MaxRange: 48 * time.Hour, HeavyRange: 24 * time.Hour}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := parse(tt.binding, tt.limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Services["s"].Environments["production"].Logs.Read; got != tt.want {
+				t.Errorf("limits = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+	cfg, err := parse(loki+", max_range: 2h, heavy_range: 2h", "")
+	if err != nil || !strings.Contains(strings.Join(cfg.Warnings, "\n"), "logs.heavy_range is not below") {
+		t.Errorf("heavy_range at max_range: no warning, error %v", err)
+	}
+	for _, tt := range []struct{ binding, limits, want string }{
+		{loki + ", max_range: soon", "", "logs.max_range: invalid duration"},
+		{loki + ", heavy_range: 0s", "", "logs.heavy_range: invalid duration"},
+		{loki + ", max_range: 500ms", "", "must be at least 1s"},
+		{loki, "limits: { log_max_range: 0s }", "limits.log_max_range: invalid duration"},
+		{"source: cf, script: s, max_range: 1h", "", "logs.max_range is not allowed for cloudflare sources"},
+	} {
+		if _, err := parse(tt.binding, tt.limits); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s %s: error = %v, want containing %q", tt.binding, tt.limits, err, tt.want)
+		}
+	}
+}
+
 func TestSecretFromFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sentry_token")
 	if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {

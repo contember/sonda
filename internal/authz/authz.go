@@ -489,6 +489,9 @@ type LogScope struct {
 func (s LogScope) Source() *config.Source { return s.binding.Source }
 func (s LogScope) Dialect() api.Dialect   { return s.binding.Dialect() }
 
+// ReadLimits bounds what one query reads; it is zero for a source other than Loki.
+func (s LogScope) ReadLimits() config.LogReadLimits { return s.binding.Read }
+
 func (s LogScope) Loki() (SelectorScope, bool) {
 	if s.binding.Source.Type != config.SourceLoki {
 		return SelectorScope{}, false

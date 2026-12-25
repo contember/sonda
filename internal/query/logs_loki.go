@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/prometheus/common/model"
 
@@ -21,10 +22,11 @@ type lokiLogs struct {
 	client    *loki.Client
 	grafana   *config.Grafana
 	maxPoints int
+	reads     logReads
 }
 
-func newLokiLogs(scope authz.SelectorScope, client *loki.Client, grafana *config.Grafana, maxPoints int) logBackend {
-	return &lokiLogs{scope: scope, client: client, grafana: grafana, maxPoints: maxPoints}
+func newLokiLogs(scope authz.SelectorScope, client *loki.Client, grafana *config.Grafana, maxPoints int, reads logReads) logBackend {
+	return &lokiLogs{scope: scope, client: client, grafana: grafana, maxPoints: maxPoints, reads: reads}
 }
 
 func (b *lokiLogs) dialect() api.Dialect { return api.DialectLogQL }
@@ -42,6 +44,12 @@ func (b *lokiLogs) search(ctx context.Context, r api.TimeRange, f policy.LogFilt
 	}
 
 	recordQuery(ctx, b.scope.Target, countQuery.String())
+	// Counted once: the count and the lines read the same range one after the other.
+	release, err := b.reads.admit(q.ReadSpan(r, 0))
+	if err != nil {
+		return logSearch{}, err
+	}
+	defer release()
 	vector, err := b.client.Instant(ctx, countQuery, r.To)
 	if err != nil {
 		return logSearch{}, err
@@ -67,12 +75,23 @@ func (b *lokiLogs) query(ctx context.Context, r api.TimeRange, text string, limi
 	}
 	result := logQuery{query: q.String(), source: b.sourceRef(q, r)}
 	recordQuery(ctx, b.scope.Target, q.String())
-
+	var parsedStep time.Duration
 	if q.IsMetric() {
-		parsedStep, err := policy.ParseStep(step, r, b.maxPoints)
-		if err != nil {
+		// Before the step, whose error would suggest a step that does not help.
+		if err := b.reads.check(q.ReadSpan(r, 0)); err != nil {
 			return logQuery{}, err
 		}
+		if parsedStep, err = policy.ParseStep(step, r, b.maxPoints); err != nil {
+			return logQuery{}, err
+		}
+	}
+	release, err := b.reads.admit(q.ReadSpan(r, parsedStep))
+	if err != nil {
+		return logQuery{}, err
+	}
+	defer release()
+
+	if q.IsMetric() {
 		matrix, err := b.client.Matrix(ctx, q, r, parsedStep)
 		if err != nil {
 			return logQuery{}, err

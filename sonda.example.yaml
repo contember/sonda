@@ -162,6 +162,9 @@ projects:
             # service gets these matchers. It must contain an = or =~ matcher that rejects
             # the empty value.
             logs: { source: loki-prod, selector: '{app="engine", namespace="prod"}' }
+            # Optional for a loki source: how much time of logs one query may read, instead of
+            # limits.log_max_range and log_heavy_range, e.g. for a service that logs little.
+            # logs: { source: loki-prod, selector: '{app="engine"}', max_range: 1d, heavy_range: 6h }
             metrics: { source: prom-prod, selector: '{job="engine", namespace="prod"}' }
             # traces: { source: tempo-prod, service: engine-api } # resource.service.name
             # traces: { source: sentry, project: engine, environment: production } # or Sentry spans
@@ -336,6 +339,11 @@ limits:
   concurrent_queries: 4
   requests_per_minute: 60
   max_metric_points: 60       # points per series a metric or LogQL step may give; at most 11000
+  # Loki queries; defaults of the bindings, no per-identity overrides. A query reads the time range
+  # (in whole steps) plus the [..] window, for each stream selector. More than log_max_range is refused; of those
+  # that read more than log_heavy_range, an identity runs one at a time.
+  log_max_range: 3h
+  log_heavy_range: 2h
   # Data queries; these have no per-identity overrides.
   data_max_rows: 500          # row budget: list limits, nested lists multiplied
   data_max_depth: 5           # nested entity levels, relations in filters included

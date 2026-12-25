@@ -39,6 +39,32 @@ type upstreams struct {
 	steps []string
 	// promError, when set, makes Prometheus reject range queries as bad_data with this message.
 	promError string
+	// lokiBlock, when set, holds Loki queries that contain "| hold" until it is closed or the
+	// caller goes away; lokiHeld gets one value per held query.
+	lokiBlock chan struct{}
+	lokiHeld  chan struct{}
+}
+
+func (u *upstreams) holdLoki() (release func()) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	block := make(chan struct{})
+	u.lokiBlock, u.lokiHeld = block, make(chan struct{}, 10)
+	return sync.OnceFunc(func() { close(block) })
+}
+
+func (u *upstreams) holdQuery(r *http.Request) {
+	u.mu.Lock()
+	block, held := u.lokiBlock, u.lokiHeld
+	u.mu.Unlock()
+	if block == nil || !strings.Contains(r.FormValue("query"), "| hold") {
+		return
+	}
+	held <- struct{}{}
+	select {
+	case <-block:
+	case <-r.Context().Done():
+	}
 }
 
 func (u *upstreams) rejectPromQueries(message string) {
@@ -90,6 +116,7 @@ func (u *upstreams) handler() http.Handler {
 	})
 	mux.HandleFunc("/loki/api/v1/query_range", func(w http.ResponseWriter, r *http.Request) {
 		u.record(r.FormValue("query"))
+		u.holdQuery(r)
 		if strings.HasPrefix(r.FormValue("query"), "count_over_time(") {
 			u.recordStep(r.FormValue("step"))
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"app":"api"},"values":[[1700000000,"4"]]}]}}`)
@@ -286,6 +313,7 @@ projects:
 	t.Cleanup(func() { st.Close() })
 	requestsPerMinute := 6
 	metricPoints := 1441
+	oneQuery := 1
 	for _, identity := range []identities.Identity{
 		{
 			Name:        "agent",
@@ -310,6 +338,12 @@ projects:
 				{Project: "api", Environment: "production", Capability: api.CapabilityMetrics},
 			},
 			Limits: identities.LimitOverrides{MaxMetricPoints: &metricPoints},
+		},
+		{
+			Name:        "single",
+			TokenSHA256: sha256.Sum256([]byte("single-token")),
+			Grants:      []identities.Grant{{Project: "api", Environment: "production", Capability: api.CapabilityLogs}},
+			Limits:      identities.LimitOverrides{ConcurrentQueries: &oneQuery},
 		},
 		{
 			Name:        "prober",
@@ -440,15 +474,17 @@ func TestStepIsLimitedPerIdentity(t *testing.T) {
 	requests := []struct {
 		path string
 		body any
+		want string
 	}{
-		{"/v1/services/api/metrics/query", api.MetricQueryRequest{Window: day, Query: `up`, Step: "1m"}},
-		{"/v1/services/api/logs/query", api.LogQueryRequest{Window: day, Query: `count_over_time({level="error"}[1m])`, Step: "1m"}},
+		{"/v1/services/api/metrics/query", api.MetricQueryRequest{Window: day, Query: `up`, Step: "1m"},
+			"step 1m over 1d gives 1441 points per series, more than the limit of 60; use a step of at least 24m1s"},
+		{"/v1/services/api/logs/query", api.LogQueryRequest{Window: api.Window{Since: "2h"}, Query: `count_over_time({level="error"}[1m])`, Step: "5s"},
+			"step 5s over 2h gives 1441 points per series, more than the limit of 60; use a step of at least 2m1s"},
 	}
 	for _, req := range requests {
 		var errResp api.ErrorResponse
 		status := env.call(t, "agent-token", "POST", req.path, req.body, &errResp)
-		want := "step 1m over 1d gives 1441 points per series, more than the limit of 60; use a step of at least 24m1s"
-		if status != http.StatusUnprocessableEntity || errResp.Error.Code != api.CodeLimitExceeded || !strings.Contains(errResp.Error.Message, want) {
+		if status != http.StatusUnprocessableEntity || errResp.Error.Code != api.CodeLimitExceeded || !strings.Contains(errResp.Error.Message, req.want) {
 			t.Errorf("%s with the default limit: %d %+v", req.path, status, errResp.Error)
 		}
 	}
@@ -464,7 +500,7 @@ func TestStepIsLimitedPerIdentity(t *testing.T) {
 	if status := env.call(t, "fine-token", "POST", requests[1].path, requests[1].body, &logs); status != http.StatusOK || len(logs.Data.Series) != 1 {
 		t.Errorf("LogQL with the override: %d %+v", status, logs.Data)
 	}
-	if want := []string{"60", "60"}; !reflect.DeepEqual(env.upstream.steps, want) {
+	if want := []string{"60", "5"}; !reflect.DeepEqual(env.upstream.steps, want) {
 		t.Errorf("upstream steps %v, want %v", env.upstream.steps, want)
 	}
 }

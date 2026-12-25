@@ -54,6 +54,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Internal storage | SQLite (`modernc.org/sqlite`, pure Go) by default; Postgres (`pgx`) when `server.database` is a `postgres://` URL | SQLite only | SQLite needs no extra service. Postgres suits deployments without a persistent volume. Both hold identities, the audit log and result handles in the same tables and run the same queries; only the schema types and the unique-violation check differ. Metadata caches live in memory. |
 | Loki/Prometheus/Tempo access | Direct connection to the native HTTP API | Through Grafana (`/api/ds/query` or the datasource proxy) | No dependency on Grafana, full API (e.g. `detected_fields`), clearer upstream errors. The Grafana datasource proxy still works as a plain `url` when Grafana is the only reachable endpoint. |
 | Range limit | Reject ranges over `max_range` with `limit_exceeded` | Silently shorten the range | A shortened range would make counts look complete when they are not. |
+| Log read limits | A Loki query is bounded by the time of logs it reads: per stream selector the time range, widened to whole steps in a metric query, plus the `[..]` window, `max_range` of the binding (default 3h). Above `heavy_range` (default 2h) it is heavy, and an identity runs one heavy query at a time; a second one is refused with `rate_limited` | A limit on the time range alone; bytes from `/loki/api/v1/index/stats` before each query; limits sent in a Loki header; queueing the second query | A `[24h]` window or a step of a day reads a day at any range. The statistics cost one more upstream request per query, ignore line filters, and a proxy in front of Loki may not pass them. Loki obeys a limits header only when its configuration enables it. A queued request holds one of the identity's `concurrent_queries`, so it would keep light queries out. |
 | Points per series | `max_metric_points` (default 60, at most 11,000) bounds the step of metric and LogQL range queries per identity; a finer step is refused with `limit_exceeded` naming the finest step allowed. Without a step, Sonda still picks about 60 points | A fixed 60 points with the step raised silently | A fixed bound made a day at 1-minute steps impossible, and a raised step hid the resolution the agent asked for. Prometheus and Loki refuse more than 11,000 points per series. A default that followed the limit would fill responses with points nobody asked for. |
 | New limit overrides | A table `identity_limit_overrides` (one row per identity, one column per override, `ON DELETE CASCADE`) | A column on `identities`; a key-value table of overrides | The store has no migrations, so a column would not exist in an existing database. A key-value table would also fit later limits, but no second limit needs it yet. An older Sonda ignores the table. |
 | Native query capability | Same capability as the structured tools (`logs`, `metrics`, `traces`) | Separate `logs:native` / `metrics:native` | Native queries are scoped the same way; cost is bounded by limits. |
@@ -136,7 +137,7 @@ Identity ──< Grant (projects × environments × capabilities)
   |---|---|---|
   | `errors` | `sentry` | `project` + Sentry `environment`, optional `query` |
   | `errors` | `betterstack` | `application` (numeric ID) + the `environment` the SDK reports; no `query` |
-  | `logs` | `loki` | `selector`, e.g. `{app="engine", namespace="prod"}` |
+  | `logs` | `loki` | `selector`, e.g. `{app="engine", namespace="prod"}`; optional `max_range` and `heavy_range`, which replace `log_max_range` and `log_heavy_range` of `limits` (section 5) |
   | `logs` | `cloudflare` | `script` (Worker script name); or R2 objects: `bucket` + `prefix` (required, no leading `/`, ends with `/`, no `.` or `..` segment, no `*`), which need the source's `r2` block |
   | `logs` | `aws` | `log_groups`: 1 to 50 unique, exact names (not ARNs), no `*`, and optional `aggregate_fields` (section 6, Logs Insights); or the access logs of one Application Load Balancer: `bucket`, optional `prefix` and `load_balancer` (its ARN, in the source's region) |
   | `logs` | `vercel` | `project` (the ID `prj_…`; Vercel returns nothing for a name) + Vercel `environment`, e.g. `production`, `preview` |
@@ -196,7 +197,8 @@ Identity ──< Grant (projects × environments × capabilities)
   that table: it applies the server default, keeps the row when it saves the identity, and
   deleting the identity deletes the row (foreign key cascade). The data limits
   (`data_max_rows`, `data_max_depth`, `data_max_fields`, `data_max_query_bytes`) have no
-  overrides yet.
+  overrides yet. `log_max_range` and `log_heavy_range` are the defaults of the Loki bindings and
+  have no per-identity overrides either.
 
 ### Example configuration
 
@@ -279,6 +281,8 @@ limits:
   concurrent_queries: 4
   requests_per_minute: 60
   max_metric_points: 60
+  log_max_range: 3h
+  log_heavy_range: 2h
 ```
 
 Config validation at startup fails on: unknown fields, unknown source references, a project
@@ -1136,7 +1140,7 @@ Request flow:
    → `Scope`.
 3. Limit: reject ranges over `max_range` and steps that give more than `max_metric_points`
    points per series, cap lines at `max_log_lines`, apply `query_timeout`, rate and concurrency
-   limits.
+   limits, and bound what a Loki query reads.
 4. For native queries and signals: scope the query text (section 6).
 5. Execute through the connector with the scope.
 6. Post-check: results fetched by ID (Sentry issues, Better Stack errors, traces), Better Stack
@@ -1153,6 +1157,21 @@ Rules:
 - Rate limit (token bucket, burst of ten seconds' worth) and concurrency limit are per identity,
   in memory. Requests over either limit fail with `rate_limited` instead of queueing. A limiter
   is recreated with a full budget when the identity's limits change.
+- Log read limits protect a shared Loki, which scans every line in the range of the selected
+  streams. A query reads, for each stream selector, the time range plus its `[..]` window; Loki
+  widens the range of a metric query at both ends to whole multiples of the step. A search counts
+  its range once, although it reads it for the count and again for the lines, one after the other. Loki may split the
+  range into pieces and read the window again for each, which Sonda cannot see and does not count. Over
+  the binding's `max_range` it fails with `limit_exceeded` before any upstream call. Over
+  `heavy_range` it takes the identity's only heavy place, one for all services and sources,
+  until the request ends (also by timeout or disconnect); without the place it fails with
+  `rate_limited`. The place belongs to the identity on the server, so more client processes do
+  not get more of them. It is in memory, so replicas count separately. Other queries never wait
+  for it; an identity with one concurrent query runs no heavy query, as that would keep its light
+  ones out. `logs fields` is not limited: it reads stream labels from the index and lets Loki
+  detect fields in a small sample of lines. The other log backends have bounds of their own
+  (`max_scan_bytes` for Logs Insights, files and bytes for load balancer logs and R2) or are
+  managed services with their own quotas.
 
 ## 6. Native query enforcement
 
@@ -2070,8 +2089,9 @@ Rules:
   inlined filter values) can contain personal data, and so can the audit log in the
   database. `check --online` warns about readable fields with names like `email` or `phone`.
   Redaction covers secrets, not personal data.
-- Expensive expressions inside a query (e.g. `rate(x[90d])`) are not detected by Sonda. Upstream
-  limits in Prometheus, Loki and Tempo remain necessary.
+- Expensive expressions inside a PromQL or TraceQL query (e.g. `rate(x[90d])`) are not detected by
+  Sonda. For Loki it bounds the time of logs read, not the bytes. Upstream limits in Prometheus,
+  Loki and Tempo remain necessary.
 - Source headers such as `X-Scope-OrgID` are sent as configured. Sonda does not check their
   values: a `|` in a tenant header can make a cross-tenant query where Loki or Tempo allows
   that, but headers are admin configuration, not agent input.

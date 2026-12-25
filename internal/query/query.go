@@ -23,7 +23,9 @@ type Service struct {
 	store      *store.Store
 	redactor   *shape.Redactor
 	schemas    *schemaCache
-	now        func() time.Time
+	// heavyLogs is shared by every log source, so an identity runs one heavy query in all.
+	heavyLogs *heavySlots
+	now       func() time.Time
 }
 
 func New(cfg *config.Config, authorizer *authz.Authorizer, connectors Connectors, st *store.Store) (*Service, error) {
@@ -31,7 +33,7 @@ func New(cfg *config.Config, authorizer *authz.Authorizer, connectors Connectors
 	if err != nil {
 		return nil, err
 	}
-	return &Service{cfg: cfg, authz: authorizer, connectors: connectors, store: st, redactor: redactor, schemas: newSchemaCache(time.Now), now: time.Now}, nil
+	return &Service{cfg: cfg, authz: authorizer, connectors: connectors, store: st, redactor: redactor, schemas: newSchemaCache(time.Now), heavyLogs: newHeavySlots(), now: time.Now}, nil
 }
 
 func recordQuery(ctx context.Context, target authz.Target, query string) {

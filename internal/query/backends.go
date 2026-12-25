@@ -122,11 +122,11 @@ func (s *Service) errorBackend(scope authz.ErrorScope) (errorBackend, error) {
 	return nil, unsupported("error", scope.Source())
 }
 
-// logBackend binds the scope; maxPoints is the identity's limit of points per series of a
-// LogQL metric query.
-func (s *Service) logBackend(scope authz.LogScope, maxPoints int) (logBackend, error) {
+// logBackend binds the scope and the limits of the identity that apply inside a backend.
+func (s *Service) logBackend(scope authz.LogScope, identity *authz.Identity) (logBackend, error) {
 	if loki, ok := scope.Loki(); ok {
-		return newLokiLogs(loki, s.connectors.Loki[loki.Source().Name], s.cfg.Grafana, maxPoints), nil
+		return newLokiLogs(loki, s.connectors.Loki[loki.Source().Name], s.cfg.Grafana, identity.Limits.MaxMetricPoints,
+			logReads{limits: logReadLimits(scope, identity), slots: s.heavyLogs, identity: identity.Name}), nil
 	}
 	if cf, ok := scope.Cloudflare(); ok {
 		return newCloudflareLogs(cf, s.connectors.Cloudflare[cf.Source().Name]), nil

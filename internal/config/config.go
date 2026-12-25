@@ -282,8 +282,10 @@ type Selector struct {
 // Selector (loki), Script or R2 (cloudflare), LogGroups or ALB (aws), Project with Environment
 // (vercel).
 type LogBinding struct {
-	Source    *Source
-	Selector  *Selector
+	Source   *Source
+	Selector *Selector
+	// Read bounds what one query reads; set for loki only.
+	Read      LogReadLimits
 	Script    string
 	LogGroups []string
 	// AggregateFields makes a LogGroups binding aggregate-only: queries must have a stats stage
@@ -294,6 +296,15 @@ type LogBinding struct {
 	R2              *R2Logs
 	Project         string
 	Environment     string
+}
+
+// LogReadLimits bounds the time of logs one query reads from a store that scans every line of
+// the range: the time range plus the "[...]" window, for each stream selector.
+type LogReadLimits struct {
+	// MaxRange refuses a query that reads more.
+	MaxRange time.Duration
+	// HeavyRange makes a query that reads more heavy; an identity runs one heavy query at a time.
+	HeavyRange time.Duration
 }
 
 // ALBLogs locates the access logs one Application Load Balancer writes to S3.
@@ -515,6 +526,9 @@ type Limits struct {
 	// MaxMetricPoints bounds the points per series of a metric or LogQL range query: a step
 	// finer than range/MaxMetricPoints is refused.
 	MaxMetricPoints int
+	// LogRead is the default of the loki bindings that set no limits of their own. It has no
+	// per-identity overrides.
+	LogRead LogReadLimits
 	// Data limits apply to data queries. They have no per-identity overrides.
 	DataMaxRows       int
 	DataMaxDepth      int
@@ -534,6 +548,7 @@ var DefaultLimits = Limits{
 	ConcurrentQueries: 4,
 	RequestsPerMinute: 60,
 	MaxMetricPoints:   60,
+	LogRead:           LogReadLimits{MaxRange: 3 * time.Hour, HeavyRange: 2 * time.Hour},
 	DataMaxRows:       500,
 	DataMaxDepth:      5,
 	DataMaxFields:     200,
