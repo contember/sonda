@@ -1582,14 +1582,14 @@ design and its alternatives are in `docs/plans/sql-data.md`. Four layers:
    `standard_conforming_strings` on, always rolled back. The query goes through the extended
    protocol, so Postgres refuses a second statement.
 4. **`internal/sqlguard`**, in Sonda and again in the relay: one statement starting with
-   `SELECT` or `WITH`, or `EXPLAIN` with the options `ANALYZE`, `VERBOSE`, `COSTS`,
-   `SETTINGS`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT` of a
-   `SELECT` or `WITH`. Literals, quoted identifiers and nested comments are blanked first. The
-   words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO`, row locks, parameters
-   (`$1`), `U&"…"` names and functions that act outside the transaction or run SQL from a
-   string (`set_config`, `nextval`, `pg_advisory*`, `pg_notify`, `dblink*`, `query_to_*`, …)
-   are refused. A fuzz target (`go test ./internal/sqlguard -fuzz FuzzCheck`) checks that an
-   accepted query checks the same again.
+   `SELECT` or `WITH`, or `EXPLAIN` with the options `ANALYZE`, `VERBOSE`, `COSTS`, `SETTINGS`,
+   `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT` of a `SELECT` or
+   `WITH`. Literals, quoted identifiers and nested comments are blanked first. The words
+   `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO`, row locks, parameters (`$1`),
+   `U&"…"` names, a string literal continued by another one on the next line and functions that
+   act outside the transaction or run SQL from a string (`set_config`, `nextval`,
+   `pg_advisory*`, `pg_notify`, `dblink*`, `query_to_*`, …) are refused. A fuzz target (`go test
+   ./internal/sqlguard -fuzz FuzzCheck`) checks that an accepted query checks the same again.
 
 **Request tokens.** Sonda signs every request with its issuer key: `sub` `sonda`, `aud`
 `sonda-sql-relay:<function ARN>` (unqualified, built from the source's region and account;

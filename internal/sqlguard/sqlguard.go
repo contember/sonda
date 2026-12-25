@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -195,6 +196,8 @@ func blank(sql string, keepIdentifiers bool) (string, error) {
 		return src[i]
 	}
 	hasPrefix := func(i int, p string) bool { return strings.HasPrefix(string(src[i:min(len(src), i+len(p))]), p) }
+	// afterLiteral is true while only whitespace and comments follow a '…' literal.
+	afterLiteral := false
 	i := 0
 	for i < len(src) {
 		// A dollar quote or an E'…' string starts a token: after an identifier character ($ and
@@ -241,6 +244,11 @@ func blank(sql string, keepIdentifiers bool) (string, error) {
 			end = close + len(tag)
 		case src[i] == '\'' || src[i] == '"':
 			quote := src[i]
+			// Across a newline Postgres joins the two into one literal and reads the second part
+			// with the escapes of the first. Without a newline it is a syntax error.
+			if quote == '\'' && afterLiteral {
+				return "", refuse("a string literal continued by another one is not supported: write it as one")
+			}
 			// E'…' strings take backslash escapes; '' and "" escape themselves everywhere.
 			escapes := quote == '\'' && (at(i-1) == 'e' || at(i-1) == 'E') && (i < 2 || !identifierChar(src[i-2]))
 			end = i + 1
@@ -263,9 +271,13 @@ func blank(sql string, keepIdentifiers bool) (string, error) {
 				end++
 			}
 		default:
+			afterLiteral = afterLiteral && unicode.IsSpace(src[i])
 			out.WriteRune(src[i])
 			i++
 			continue
+		}
+		if !hasPrefix(i, "--") && !hasPrefix(i, "/*") {
+			afterLiteral = src[i] == '\''
 		}
 		if keepIdentifiers && src[i] == '"' {
 			out.WriteString(string(src[i:end]))
