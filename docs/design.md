@@ -2083,10 +2083,14 @@ Rules:
 - A `password=`-style field is a name that ends in `password`, `passwd`, `pwd`, `secret`,
   `secret_key`, `token`, `api_key` or `access_key`, in any case and with any prefix
   (`db_password`, `accessToken`), optionally followed by one of a few suffixes (`password2`,
-  `API_KEY_PRODUCTION`, `password_hash`). The value ends at its closing quote, or unquoted at a
-  space or one of `&,;}`. JSON nested in a string counts too, and a JSON line stays valid. Names
+  `API_KEY_PRODUCTION`, `password_hash`). An unquoted value ends at a space or
+  one of `&,;}`. A quote after the separator always opens a value, which ends at the closing
+  quote. When that is missing, or the text after it does not look like the next field, the rest
+  of the line is hidden: `{"msg":"Invalid token:","n":1}` loses all after the message and is no
+  JSON any more. JSON nested in a string counts too, and JSON fields keep their quotes. Names
   such as `token_count`, `max_tokens` or `secret_name` do not match. Unquoted `true`, `false`,
-  `null` and `none`, a number under a name such as `max_token`, and arrays and objects stay.
+  `null` and `none`, a number under a name such as `max_token`, and an array or object under a
+  prefixed name stay.
 - **Log labels** (Loki labels, also those `| json` parses from the line, group-by fields of
   LogQL and Logs Insights, and the label values of `logs fields`) are redacted by name and
   value: under the name of a secret the whole value is replaced, except `true`, `false` and

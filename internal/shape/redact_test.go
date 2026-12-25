@@ -2,6 +2,9 @@ package shape
 
 import (
 	"encoding/json"
+	"fmt"
+	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -57,10 +60,28 @@ func TestRedact(t *testing.T) {
 		{`admin-token=12345678`, `admin-token=[REDACTED]`},
 		{`password="cut off`, `password="[REDACTED]`},
 
+		// A quote after the separator opens the value, whatever precedes it.
+		{`can't connect, password=':abc' n=1`, `can't connect, password='[REDACTED]' n=1`},
+		{`can't connect, password=')]abc' n=1`, `can't connect, password='[REDACTED]' n=1`},
+		{`5" disk, password=";abc" n=1`, `5" disk, password="[REDACTED]" n=1`},
+		{`tail of a cut text" password=")abc" n=1`, `tail of a cut text" password="[REDACTED]" n=1`},
+		{`{"msg":"couldn't connect: host='db' password=':s3cr3t' port=1","n":1}`, `{"msg":"couldn't connect: host='db' password='[REDACTED]' port=1","n":1}`},
+
+		// The rest of the line goes when the end of the value is not certain.
+		{"password='abc status=\"failed\" n=1\nnext line", "password='[REDACTED]\nnext line"},
+		{`password="ab"cd" n=1`, `password="[REDACTED]`},
+		{`password='a''b' n=1`, `password='[REDACTED]`},
+		{`{"msg":"password='a\\'b c'","n":1}`, `{"msg":"password='[REDACTED]`},
+		{`{"msg":"password='abc","status":"failed"}`, `{"msg":"password='[REDACTED]`},
+		{`{"msg":"Invalid access_token:","user":"bob"}`, `{"msg":"Invalid access_token:"[REDACTED]`},
+		{`user's dict {'msg': 'no token:', 'n': 1}`, `user's dict {'msg': 'no token:'[REDACTED]`},
+
+		// Names the former rule knew keep its reach.
+		{`token::abc max-token=4096`, `token:[REDACTED] max-token=[REDACTED]`},
+
 		// A JSON line stays valid.
 		{`{"otp_token":482913,"n":1}`, `{"otp_token":"[REDACTED]","n":1}`},
 		{`{"log":"{\"otp_token\":482913}"}`, `{"log":"{\"otp_token\":\"[REDACTED]\"}"}`},
-		{`{"msg":"password='abc","status":"failed"}`, `{"msg":"password='[REDACTED]","status":"failed"}`},
 		{`{"msg":"password=\"abc","status":"failed"}`, `{"msg":"password=\"[REDACTED]","status":"failed"}`},
 
 		{`{"log":"{\"password\":\"abc\\","u":"bob"}`, `{"log":"{\"password\":\"[REDACTED]","u":"bob"}`},
@@ -85,24 +106,87 @@ func TestRedact(t *testing.T) {
 	}
 }
 
-// TestRedactKeepsJSONValid puts pieces of quoted text into a JSON field.
+// bareField is the rule for fields that redactFields replaced.
+var bareField = regexp.MustCompile(`(?i)\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+`)
+
+// TestRedactHidesWhatBareFieldHid compares the two on random lines: every word the former rule
+// hid stays hidden. Words are unique, so a word is found wherever it is.
+func TestRedactHidesWhatBareFieldHid(t *testing.T) {
+	r, err := NewRedactor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieces := []string{
+		`password`, `token`, `secret`, `api_key`, `client-secret`, `max-token`, `db_password`, `accessToken`, `max_token`,
+		`=`, `=`, `=`, `:`, `:`, `: `, `::`, `=>`, `"`, `"`, `"`, `'`, `'`, `'`, `\"`, `\\\"`, `\`, ` `, ` `, `,`, `;`, `&`,
+		`(`, `)`, `[`, `]`, `{`, `}`, `.`, `-`, "\n", `can't `, `{"msg":"`, `","n":1}`, `password='`, `token="`, `"secret":"`,
+	}
+	rnd := rand.New(rand.NewSource(1))
+	hidden := 0
+	for range 100_000 {
+		var text strings.Builder
+		words := 0
+		for range 4 + rnd.Intn(16) {
+			switch n := rnd.Intn(len(pieces) + 16); {
+			case n < len(pieces):
+				text.WriteString(pieces[n])
+			case n%2 == 0:
+				fmt.Fprintf(&text, "w%dx", words)
+				words++
+			default:
+				fmt.Fprintf(&text, "%d", 9000+words)
+				words++
+			}
+		}
+		line := text.String()
+		former, got := bareField.ReplaceAllString(line, "${1}"+redacted), r.Redact(line)
+		for i := range words {
+			for _, word := range []string{fmt.Sprintf("w%dx", i), fmt.Sprint(9000 + i)} {
+				if !strings.Contains(line, word) || strings.Contains(former, word) {
+					continue
+				}
+				hidden++
+				if strings.Contains(got, word) {
+					t.Fatalf("Redact(%q) = %q shows %s, the former rule gave %q", line, got, word, former)
+				}
+			}
+		}
+	}
+	if hidden < 10_000 {
+		t.Errorf("the former rule hid only %d words, too few to compare", hidden)
+	}
+}
+
+// TestRedactKeepsJSONValid puts pieces of quoted text into JSON fields.
 func TestRedactKeepsJSONValid(t *testing.T) {
 	r, err := NewRedactor(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pieces := []string{`password=`, `"token":`, `"`, `'`, `\`, `\"`, ` `, `,`, `}`, `:`, `abc`, `12`}
-	for i := range 40_000 {
-		var text strings.Builder
-		for n := i; n > 0; n /= len(pieces) {
-			text.WriteString(pieces[n%len(pieces)])
-		}
-		line, err := json.Marshal(map[string]string{"msg": text.String(), "user": "bob"})
+	encode := func(key, value string) string {
+		line, err := json.Marshal([]map[string]string{{key: value}, {"user": "bob"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := r.Redact(string(line)); !json.Valid([]byte(got)) || !strings.HasSuffix(got, `"user":"bob"}`) {
-			t.Fatalf("Redact(%q) = %q, want valid JSON with the user", line, got)
+		return string(line)
+	}
+	pieces := []string{`"`, `'`, `\`, `\"`, ` `, `,`, `}`, `:`, `abc`, `12`, `password=`, `"token":`}
+	const names = 2
+	for i := range 40_000 {
+		var value, text strings.Builder
+		for n := i; n > 0; n /= len(pieces) {
+			text.WriteString(pieces[n%len(pieces)])
+			value.WriteString(pieces[n%(len(pieces)-names)])
+		}
+		for _, line := range []string{encode("password", value.String()), encode("log", encode("password", value.String()))} {
+			if got := r.Redact(line); !json.Valid([]byte(got)) || !strings.Contains(got, "bob") {
+				t.Fatalf("Redact(%q) = %q, want valid JSON with the user", line, got)
+			}
+		}
+		// In free text the end of a value can be uncertain, and then the rest of the line goes.
+		line := encode("msg", text.String())
+		if got := r.Redact(line); !json.Valid([]byte(got)) && !strings.HasSuffix(got, redacted) {
+			t.Fatalf("Redact(%q) = %q, want valid JSON or a cut line", line, got)
 		}
 	}
 }
@@ -112,7 +196,7 @@ func TestRedactTimeIsLinear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, piece := range []string{`token::`, `token:" `, `"token:",`, `token='"`, `token=\`, `"token":[`, `token=true `, `password.`} {
+	for _, piece := range []string{`token::`, `token:" `, `"token:",`, `token='"`, `token=\`, `"token":[`, `token=true `, `password.`, `token="`, `token='token="`, `token=\"a `, `x_token= `} {
 		start := time.Now()
 		r.Redact(strings.Repeat(piece, 200_000/len(piece)))
 		// Linear is about 0.1 s, quadratic over a minute.
@@ -140,13 +224,7 @@ func TestRedactLeavesLookAlikes(t *testing.T) {
 		`api_key_id=42 access_key_id=7`,
 		`has_password=true is_token: false {"accessToken":null}`,
 		`{"access_token":{"id":5},"refresh_token":[],"password":""}`,
-		`{"msg":"Invalid access_token:","user":"bob"}`,
-		`{"msg":"Invalid access_token:"}`,
-		`["Invalid access_token:", "bob"] msg="no password:" user="bob"`,
-		`{"log":"{\"msg\":\"no password:\",\"user\":\"bob\"}"}`,
 		`{"db_password":[1,2],"ok":true}`,
-		`errors.New("missing token:") at main.go:12 status=500`,
-		`msg="invalid api_key:"; upstream=a err="timeout"`,
 		`{"cost_per_token":1.5e-05,"reasoning_token":12} max_token=128K time_to_first_token=-1`,
 		`{"msg":"redis://:6379","email":"a@b"}`,
 		`max_token=4096. (time_to_first_token=230ms), has_password=true.`,
