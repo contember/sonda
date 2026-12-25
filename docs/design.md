@@ -1160,7 +1160,8 @@ Rules:
 - Log read limits protect a shared Loki, which scans every line in the range of the selected
   streams. A query reads, for each stream selector, the time range plus its `[..]` window; Loki
   widens the range of a metric query at both ends to whole multiples of the step. A search counts
-  its range once, although it reads it for the count and again for the lines, one after the other. Over
+  its range once, although it reads it for the count and again for the lines, one after the other. Loki may split the
+  range into pieces and read the window again for each, which Sonda cannot see and does not count. Over
   the binding's `max_range` it fails with `limit_exceeded` before any upstream call. Over
   `heavy_range` it takes the identity's only heavy place, one for all services and sources,
   until the request ends (also by timeout or disconnect); without the place it fails with

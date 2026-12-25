@@ -314,8 +314,9 @@ a Loki service (dialect `logql`):
    `sonda logs search <svc> --from 2026-12-05T00:00:00Z --to 2026-12-05T03:00:00Z …`, then 03:00 to
    06:00, and add up the totals. In a metric query the window counts too, and each point covers
    the window before it. Use `--from` and `--to` on whole steps in UTC, never `--since`. To cover 00:00
-   to 06:00 with `[1h]` and `--step 1h`: `--from` 01:00 `--to` 03:00 (3 points, reads 3 hours), then
-   04:00 to 06:00. Percentiles and distinct counts of pieces do not add up.
+   to 06:00 with `[1h]` and `--step 1h`: `--from` 01:00 `--to` 03:00 (3 points, counts as 3 hours), then
+   04:00 to 06:00. A long window over a long range costs more than it counts, so for a plain total
+   use `logs search`. Percentiles and distinct counts of pieces do not add up.
 4. Run the pieces one after another, never in parallel or in several processes, and stop once you have
    the answer. Before you read more than a day this way, check a few pieces and ask the user whether
    the rest is needed.

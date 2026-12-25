@@ -77,6 +77,10 @@ func (b *lokiLogs) query(ctx context.Context, r api.TimeRange, text string, limi
 	recordQuery(ctx, b.scope.Target, q.String())
 	var parsedStep time.Duration
 	if q.IsMetric() {
+		// Before the step, whose error would suggest a step that does not help.
+		if err := b.reads.check(q.ReadSpan(r, 0)); err != nil {
+			return logQuery{}, err
+		}
 		if parsedStep, err = policy.ParseStep(step, r, b.maxPoints); err != nil {
 			return logQuery{}, err
 		}

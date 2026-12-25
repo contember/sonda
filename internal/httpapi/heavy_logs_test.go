@@ -190,3 +190,16 @@ func TestIdentityWithOneConcurrentQueryRunsNoHeavyOne(t *testing.T) {
 		t.Errorf("light query: status %d", status)
 	}
 }
+
+// Following a step hint would not help a query that reads too much at any step.
+func TestReadLimitIsReportedBeforeAFineStep(t *testing.T) {
+	e := newTestEnv(t)
+	for since, query := range map[string]string{"6h": `count_over_time({a="b"}[1m])`, "1m": `count_over_time({a="b"}[7d])`} {
+		body := logQueryBody(since, query)
+		body["step"] = "1s"
+		var resp api.ErrorResponse
+		if status := e.call(t, "agent-token", "POST", logsQueryPath, body, &resp); status != http.StatusUnprocessableEntity || !strings.Contains(resp.Error.Message, "limit of 3h") {
+			t.Errorf("since %s, %s: status %d, error %+v", since, query, status, resp.Error)
+		}
+	}
+}

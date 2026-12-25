@@ -46,15 +46,23 @@ type logReads struct {
 	identity string
 }
 
+// check refuses a query that reads more than the limit.
+func (l logReads) check(span time.Duration) error {
+	if span > l.limits.MaxRange {
+		return apierr.New(api.CodeLimitExceeded,
+			"the query reads %s of logs, more than the limit of %s per query for this service; every stream selector reads the time range, widened to whole steps in a metric query, plus its [..] window. %s",
+			model.Duration(span), model.Duration(l.limits.MaxRange), narrowLogQuery)
+	}
+	return nil
+}
+
 // admit refuses a query that reads more than the limit, and a heavy one while another heavy one
 // of the identity runs. The caller releases the place when the query ends. A second heavy query
 // is refused, not queued: a waiting request would hold one of the identity's concurrent queries
 // and so keep light queries out.
 func (l logReads) admit(span time.Duration) (release func(), err error) {
-	if span > l.limits.MaxRange {
-		return nil, apierr.New(api.CodeLimitExceeded,
-			"the query reads %s of logs, more than the limit of %s per query for this service; every stream selector reads the time range, widened to whole steps in a metric query, plus its [..] window. %s",
-			model.Duration(span), model.Duration(l.limits.MaxRange), narrowLogQuery)
+	if err := l.check(span); err != nil {
+		return nil, err
 	}
 	if span <= l.limits.HeavyRange {
 		return func() {}, nil
