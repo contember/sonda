@@ -37,9 +37,24 @@ func TestRedact(t *testing.T) {
 		{`{"password":"ab\"cd ef","user":"bob"}`, `{"password":"[REDACTED]","user":"bob"}`},
 		{`password="two words" user=bob`, `password="[REDACTED]" user=bob`},
 
+		{`{"password":"]a, b","n":1}`, `{"password":"[REDACTED]","n":1}`},
+		{`{"password":" abc"}`, `{"password":"[REDACTED]"}`},
+		{`{"password":"abc\\","n":1}`, `{"password":"[REDACTED]","n":1}`},
+		{`{"password":"none"}`, `{"password":"[REDACTED]"}`},
+		{`password='\Hunter2' n=1`, `password='[REDACTED]' n=1`},
+		{`password="}abc" n=1`, `password="[REDACTED]" n=1`},
+		{`password="cut off`, `password="[REDACTED]`},
+
+		// A JSON line stays valid.
+		{`{"otp_token":482913,"n":1}`, `{"otp_token":"[REDACTED]","n":1}`},
+		{`{"log":"{\"otp_token\":482913}"}`, `{"log":"{\"otp_token\":\"[REDACTED]\"}"}`},
+		{`{"msg":"password='abc","status":"failed"}`, `{"msg":"password='[REDACTED]","status":"failed"}`},
+		{`{"msg":"password=\"abc","status":"failed"}`, `{"msg":"password=\"[REDACTED]","status":"failed"}`},
+
 		// JSON nested in a string keeps its quotes, so the line stays valid JSON.
 		{`{"log":"{\"password\":\"hunter2\",\"user\":\"bob\"}"}`, `{"log":"{\"password\":\"[REDACTED]\",\"user\":\"bob\"}"}`},
 		{`{"log":"{\"db_password\": \"p&s w\"}"}`, `{"log":"{\"db_password\": \"[REDACTED]\"}"}`},
+		{`{"log":"{\"password\":\"a\\\"b tail\",\"n\":1}"}`, `{"log":"{\"password\":\"[REDACTED]\",\"n\":1}"}`},
 		{`"{\\\"access_token\\\":\\\"abc\\\"}"`, `"{\\\"access_token\\\":\\\"[REDACTED]\\\"}"`},
 		{`{"msg":"password=hunter2"}`, `{"msg":"password=[REDACTED]"}`},
 
@@ -75,6 +90,15 @@ func TestRedactLeavesLookAlikes(t *testing.T) {
 		`has_password=true is_token: false {"accessToken":null}`,
 		`{"access_token":{"id":5},"refresh_token":[],"password":""}`,
 		`{"msg":"Invalid access_token:","user":"bob"}`,
+		`{"msg":"Invalid access_token:"}`,
+		`["Invalid access_token:", "bob"] msg="no password:" user="bob"`,
+		`{"log":"{\"msg\":\"no password:\",\"user\":\"bob\"}"}`,
+		`{"db_password":[1,2],"ok":true}`,
+		`errors.New("missing token:") at main.go:12 status=500`,
+		`msg="invalid api_key:"; upstream=a err="timeout"`,
+		`{"cost_per_token":1.5e-05,"reasoning_token":12} max_token=128K time_to_first_token=-1`,
+		`{"msg":"redis://:6379","email":"a@b"}`,
+		`max_token=4096. (time_to_first_token=230ms), has_password=true.`,
 		`App\Security\AccessToken::decode() at JwtToken::parse`,
 		`http://cache:6379/0 http://[::1]:8080/a`,
 		`mail bob@example.com at 10:30`,
@@ -87,7 +111,7 @@ func TestRedactLeavesLookAlikes(t *testing.T) {
 }
 
 func TestRedactValue(t *testing.T) {
-	r, err := NewRedactor([]string{`cust-[0-9]+`, `^internal .*`})
+	r, err := NewRedactor([]string{`cust-[0-9]+`, `^internal .*`, `^account=.*$`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +121,9 @@ func TestRedactValue(t *testing.T) {
 		{"latest(access_token)", "abc", "[REDACTED]"},
 		{"password", "=true", "[REDACTED]"},
 		{"password", "", ""},
+		{"account", "abc", "[REDACTED]"},
 		{"input_token", "12", "12"},
+		{"input_token", "12ab", "[REDACTED]"},
 		{"token_count", "5", "5"},
 		{"has_password", "true", "true"},
 		{"url", "redis://:hunter2@cache:6379", "redis://[REDACTED]@cache:6379"},

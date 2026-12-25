@@ -78,7 +78,8 @@ const shopDashboard = `{"meta":{"folderTitle":"Shop"},"dashboard":{
 "templating":{"list":[
   {"name":"ds","type":"datasource","query":"prometheus","current":{"value":"prom-1"}},
   {"name":"job","type":"query","datasource":{"type":"prometheus","uid":"${ds}"},"query":"label_values(up, job)","current":{"value":"shop-api-7f9c"}},
-  {"name":"token","type":"constant","query":"token=abc123","current":{"value":"token=abc123"}}
+  {"name":"token","type":"constant","query":"token=abc123","current":{"value":"token=abc123"}},
+  {"name":"api_key","type":"custom","query":"abc,def","current":{"value":"abc"}}
 ]},
 "panels":[
   {"id":1,"type":"stat","title":"Up","datasource":{"type":"prometheus","uid":"prom-1"},
@@ -162,6 +163,7 @@ func TestDashboardStructureAndQueries(t *testing.T) {
 		{Name: "ds", Type: "datasource", Query: "prometheus", Current: []string{"prom-1"}},
 		{Name: "job", Type: "query", Datasource: &api.DashboardDatasource{Type: "prometheus", Variable: "${ds}"}, Query: "label_values(up, job)"},
 		{Name: "token", Type: "constant", Query: "[REDACTED]", Current: []string{"[REDACTED]"}},
+		{Name: "api_key", Type: "custom", Query: "[REDACTED]", Current: []string{"[REDACTED]"}},
 	}
 	if !reflect.DeepEqual(d.Variables, wantVariables) {
 		t.Errorf("variables = %+v\nwant %+v", d.Variables, wantVariables)

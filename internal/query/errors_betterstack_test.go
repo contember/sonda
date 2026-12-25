@@ -31,7 +31,7 @@ const betterStackError = `{"id":"aa01","type":"error","attributes":{"application
 	"occurrences":4,"affected_users":2,"url":"https://errors.example/errors/aa01"}}`
 
 const betterStackEventJSON = `{"event_id":"e1","level":"error","environment":"production","release":"shop-web@2.0.0","server_name":"web-1",
-	"message":"token Bearer abc.def-123 rejected","tags":{"session":"password=hunter2"},
+	"message":"token Bearer abc.def-123 rejected","tags":{"session":"password=hunter2","db_password":"two words"},
 	"exception":{"values":[{"type":"AuthError","value":"login failed password=hunter2","stacktrace":{"frames":[
 		{"function":"handle","filename":"node_modules/express/router.js","lineno":3,"in_app":false},
 		{"function":"authenticate","filename":"src/auth.ts","lineno":20,"in_app":true},
@@ -138,7 +138,7 @@ func TestBetterStackGetErrorRendersTheLatestEvent(t *testing.T) {
 		t.Fatal("no latest event")
 	}
 	if e.ID != "e1" || e.Release != "shop-web@2.0.0" || e.Message != "token Bearer [REDACTED] rejected" ||
-		e.Tags["session"] != "password=[REDACTED]" || e.Tags["environment"] != "production" || e.Tags["server_name"] != "web-1" || e.Tags["level"] != "error" {
+		e.Tags["session"] != "password=[REDACTED]" || e.Tags["db_password"] != "[REDACTED]" || e.Tags["environment"] != "production" || e.Tags["server_name"] != "web-1" || e.Tags["level"] != "error" {
 		t.Errorf("event = %+v", e)
 	}
 	if len(e.Exceptions) != 1 || e.Exceptions[0].Value != "login failed password=[REDACTED]" {

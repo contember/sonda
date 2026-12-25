@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/contember/sonda/internal/telemetry"
 )
 
 const redacted = "[REDACTED]"
@@ -17,35 +19,22 @@ type redactRule struct {
 var defaultRules = []redactRule{
 	{regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]+=*`), "Bearer " + redacted},
 	{regexp.MustCompile(`(?i)\bbasic\s+[A-Za-z0-9+/]{8,}=*`), "Basic " + redacted},
-	{regexp.MustCompile(`://[^/\s:@]*:[^/\s@]+@`), "://" + redacted + "@"},
+	{regexp.MustCompile(`://(?:[^/\s:@]+:[^/\s@]+|:[^/\s@"]+)@`), "://" + redacted + "@"},
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), redacted},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), redacted},
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), redacted},
 }
 
-// secretName ends a field name that holds a secret, such as db_password or accessToken. Only the
-// listed suffixes may follow, so token_count or secret_name are no match.
-const secretName = `(?:password|passwd|pwd|secret(?:[_-]?key(?:[_-]?base)?)?|token|api[_-]?key|access[_-]?key)` +
-	`(?:[_.-]?(?:hash|digest|value|confirm(?:ation)?|repeat|old|new|plain|raw|encoded|encrypted|base64|extracted|` +
-	`prod(?:uction)?|staging|dev|test|live|v?[0-9]+)){0,2}`
-
 var (
-	// secretField matches a name, a separator with the opening quote, and a value: up to its
-	// closing quote, or unquoted up to a delimiter. In JSON nested in a string the quotes carry
-	// backslashes. A quote before a delimiter closes a text that ends in the name, as in "no token:".
-	secretField = regexp.MustCompile(`(?i)([\w.-]*` + secretName + `)` +
-		`(?:\\*["']?\s*(?:=>|:|={1,3})|\)=)\s*` +
-		`(?:"([^"\\\s,}\]](?:[^"\\\r\n]|\\.)*|\\.(?:[^"\\\r\n]|\\.)*)` +
-		`|\\+"([^"\\\s,}\]](?:[^"\\\r\n]|\\+[^"\\\r\n])*)` +
-		`|'([^'\\\s,}\]](?:[^'\\\r\n]|\\.)*)` +
-		`|((?:[^\s"'&,;}\\]|\\+[^\s"'&,;}\\])+))`)
-	secretKey = regexp.MustCompile(`(?i)` + secretName + `\)?$`)
+	// secretField matches the name of a secret with its closing quote, and the separator.
+	secretField   = regexp.MustCompile(`(?i)([\w.-]*` + telemetry.SecretNamePattern + `)(\\*["']?)(?:\)=|\s*(?:=>|:|={1,3}))\s*`)
+	unquotedValue = regexp.MustCompile(`^(?:[^\s"'&,;}\\]|\\+[^\s"'&,;}\\])+`)
+	jsonNumber    = regexp.MustCompile(`^-?[0-9][0-9.eE+-]*$`)
+	// presence says only whether there is a value.
+	presence = regexp.MustCompile(`(?i)^(?:true|false|null|nil|none|undefined)[.)\]]*$`)
 	// measuredName with a measuredValue is a number about a token, such as max_token=4096.
-	measuredName  = regexp.MustCompile(`(?i)(?:per|first|last|max|min|avg|total|num|input|output|prompt|completion|cached)[_.-]?token$`)
-	measuredValue = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:[a-zµ]{1,2}|%)?$`)
-	// noSecret is a value that says only whether there is one, the start of a JSON container, or
-	// the rest of an operator, as in token == "".
-	noSecret = regexp.MustCompile(`(?i)^(?:true|false|null|nil|none|undefined|[\[\]{=]+)$`)
+	measuredName  = regexp.MustCompile(`(?i)(?:per|first|last|max|min|avg|total|num|input|output|prompt|completion|cached?|reasoning|image|audio)[_.-]?token$`)
+	measuredValue = regexp.MustCompile(`(?i)^-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?(?:ns|us|µs|ms|s|m|h|k|%)?[.)\]]*$`)
 )
 
 type Redactor struct {
@@ -76,19 +65,26 @@ func (r *Redactor) Redact(s string) string {
 	return s
 }
 
-// RedactValue redacts a value that comes apart from its name, such as a label. A value under the
-// name of a secret is redacted whole; other rules see it alone and as key=value.
+// RedactValue redacts a value that comes apart from its name, such as a label. Under the name of a
+// secret it is replaced whole, but for true, false and token counts. Other rules see it alone and
+// as key=value.
 func (r *Redactor) RedactValue(key, value string) string {
-	if value != "" && secretKey.MatchString(key) && holdsSecret(key, value) {
+	if value == "" {
+		return ""
+	}
+	if telemetry.SecretName(key) && value != "true" && value != "false" && !measured(key, value) {
 		return redacted
 	}
 	value = r.Redact(value)
-	prefix := key + "="
-	// A rule that rewrites the key leaves the value to the rules that matched it alone.
-	if result, ok := strings.CutPrefix(r.Redact(prefix+value), prefix); ok {
+	line := r.Redact(key + "=" + value)
+	if result, ok := strings.CutPrefix(line, key+"="); ok {
 		return result
 	}
-	return value
+	// A rule rewrote the key: only the key, or the value with it.
+	if strings.HasSuffix(line, "="+value) {
+		return value
+	}
+	return redacted
 }
 
 // RedactLabels returns a copy of the labels with RedactValue applied.
@@ -102,26 +98,85 @@ func (r *Redactor) RedactLabels(labels map[string]string) map[string]string {
 
 func redactFields(s string) string {
 	var b strings.Builder
-	end := 0
-	for _, m := range secretField.FindAllStringSubmatchIndex(s, -1) {
-		for group := 4; group < len(m); group += 2 {
-			from, to := m[group], m[group+1]
-			// :: is a scope operator, as in AccessToken::decode.
-			if from < 0 || strings.HasPrefix(s[from-1:to], "::") || !holdsSecret(s[m[2]:m[3]], s[from:to]) {
-				continue
-			}
-			b.WriteString(s[end:from])
-			b.WriteString(redacted)
-			end = to
+	written, pos := 0, 0
+	for {
+		m := secretField.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			return b.String() + s[written:]
+		}
+		name, quote := s[pos+m[2]:pos+m[3]], s[pos+m[4]:pos+m[5]]
+		pos += m[1]
+		from, to, mark := secretValue(s, pos, name, quote)
+		if from < to {
+			b.WriteString(s[written:from])
+			b.WriteString(mark)
+			written, pos = to, to
 		}
 	}
-	if end == 0 {
-		return s
-	}
-	return b.String() + s[end:]
 }
 
-// holdsSecret reports whether the value of a field with a secret's name can be one.
-func holdsSecret(name, value string) bool {
-	return !noSecret.MatchString(value) && !(measuredName.MatchString(name) && measuredValue.MatchString(value))
+// secretValue finds the value at s[at:] of a field whose name ends with quote, and what replaces
+// it. from equals to when there is nothing to hide.
+func secretValue(s string, at int, name, quote string) (from, to int, mark string) {
+	rest := s[at:]
+	if slashes := len(rest) - len(strings.TrimLeft(rest, `\`)); slashes < len(rest) && strings.IndexByte(`"'`, rest[slashes]) >= 0 {
+		opening := rest[:slashes+1]
+		from = at + len(opening)
+		if quote != opening && closesText(s[from:]) {
+			return at, at, ""
+		}
+		return from, from + quotedLength(s[from:], opening), redacted
+	}
+	value := unquotedValue.FindString(rest)
+	switch {
+	case strings.Trim(value, "[]{=") == "",
+		// A JSON array or object.
+		quote != "" && strings.IndexByte("[{", value[0]) >= 0,
+		// The scope operator, as in AccessToken::decode.
+		value[0] == ':' && s[at-1] == ':',
+		presence.MatchString(value), measured(name, value):
+		return at, at, ""
+	}
+	mark = redacted
+	if strings.HasSuffix(quote, `"`) && jsonNumber.MatchString(value) {
+		mark = quote + redacted + quote
+	}
+	return at, at + len(value), mark
+}
+
+// closesText reports whether the quote before rest ends a text, as in {"msg":"no token:","n":1},
+// rather than opens a value.
+func closesText(rest string) bool {
+	if rest == "" || strings.IndexByte(" \t\r\n", rest[0]) >= 0 {
+		return true
+	}
+	return strings.IndexByte(",;:)]}", rest[0]) >= 0 && (len(rest) == 1 || strings.IndexByte(" \t\r\n,;:)]}[{\"'\\", rest[1]) >= 0)
+}
+
+// quotedLength returns the length of the content up to its closing quote. Each level of JSON in a
+// string doubles the backslashes, so the ones before a quote tell its level: fewer than in opening
+// end an outer string, which ends the value too.
+func quotedLength(s, opening string) int {
+	level, quote := len(opening)-1, opening[len(opening)-1]
+	slashes := 0
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '\\':
+			slashes++
+			continue
+		case c == '\n' || c == '\r':
+			return i
+		case c == quote && (slashes < level || slashes%(2*(level+1)) == level):
+			return i - min(slashes, level)
+		case c == '"' && quote == '\'':
+			return i - slashes
+		}
+		slashes = 0
+	}
+	return len(s)
+}
+
+// measured reports whether the field is a number about a token rather than a token.
+func measured(name, value string) bool {
+	return measuredName.MatchString(name) && measuredValue.MatchString(value)
 }

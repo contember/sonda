@@ -739,8 +739,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   `buildx --annotation manifest:org.nodejs.version=…`, answers "which runtime does this image
   carry" without running it or reading its layers. The detail reads the manifest at the
   digest, and for an index each listed image manifest, with `BatchGetImage` and returns their
-  `annotations` (sorted by key, marked untrusted; each value redacted as `key=value`, so a key
-  such as `api-token` hides its value): up to 32 per manifest, keys of the OCI shape
+  `annotations` (sorted by key, marked untrusted; each value redacted by name and value, so
+  a key such as `api-token` hides it whole): up to 32 per manifest, keys of the OCI shape
   (`[A-Za-z0-9._/-]`, up to 128 bytes), string values up to 256 bytes without control or
   format characters. Other entries are left out and make the response `truncated`, as does a
   manifest the registry will not hand out (e.g. an archived image) or that is not JSON: the
@@ -1118,8 +1118,8 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - Variables report name, type, label, datasource and query (the text of a query object, or its
   `definition`). `current` is reported only for `custom`, `constant`, `interval`, `textbox` and
   `datasource` variables: a person wrote it or it names a datasource. A query variable's value
-  was read from a datasource, so it is data and left out. Constant and textbox values are
-  redacted.
+  was read from a datasource, so it is data and left out. Constant, textbox and custom
+  values are redacted.
 - Query text is not redacted: it is what the agent asks for. Descriptions are. Everything but
   numeric IDs and flags is written by people or plugins and listed in `meta.untrusted`, panel
   and variable types and library panel UIDs included.
@@ -1706,8 +1706,8 @@ Every response uses one envelope:
    Cloudflare, exact up to 10,000 for Vercel (section 6, backend-neutral search).
 2. Sample: fetch up to `max_log_lines` of the newest matching lines. `sampleRange` reports the
    time span they cover.
-3. Redact the lines and the stream labels, then group them into patterns with Drain (`internal/shape/drain.go`). A
-   JSON line is grouped by its message field (`log`, `message`, `msg`, …). Tokens are split at
+3. Redact the lines and the stream labels, then group the lines into patterns with Drain
+   (`internal/shape/drain.go`). A JSON line is grouped by its message field (`log`, `message`, `msg`, …). Tokens are split at
    whitespace and after the `=` of `key=value`, so a varying value becomes `<_>` and its key
    stays. Lines with fewer than 4 or more than 80 tokens are counted as `ungrouped`.
 4. Return the total, the groups with sample-based counts and estimates (`sampled: true`), and a
@@ -1776,8 +1776,8 @@ OTel `service.name` for Tempo, the script name for Cloudflare and the project sl
   children are ordered by start time. A trace response holds at most 300 spans and is marked
   `truncated` beyond that.
 - Span names, root names, status messages, event names, and attribute and event attribute
-  values of visible spans are redacted. An attribute value is redacted as `key=value`, so a
-  rule that needs the key name (`api_key=…`) applies. Attribute values are cut to 500
+  values of visible spans are redacted. An attribute value is redacted by name and
+  value, so one under `api_key` is hidden whole. Attribute values are cut to 500
   characters.
 - `meta.untrusted` lists service names, span names, status messages, attributes and events.
 
@@ -2083,13 +2083,18 @@ Rules:
 - A `password=`-style field is a name that ends in `password`, `passwd`, `pwd`, `secret`,
   `secret_key`, `token`, `api_key` or `access_key`, in any case and with any prefix
   (`db_password`, `accessToken`), optionally followed by one of a few suffixes (`password2`,
-  `API_KEY_PRODUCTION`, `password_hash`). JSON nested in a string counts too. Names such as
-  `token_count`, `max_tokens` or `secret_name` do not match, and `true`, `false`, `null` and a
-  number under a name such as `max_token` stay readable.
+  `API_KEY_PRODUCTION`, `password_hash`). The value ends at its closing quote, or unquoted at a
+  space or one of `&,;}`. JSON nested in a string counts too, and a JSON line stays valid. Names
+  such as `token_count`, `max_tokens` or `secret_name` do not match. Unquoted `true`, `false`,
+  `null` and `none`, a number under a name such as `max_token`, and arrays and objects stay.
 - **Log labels** (Loki labels, also those `| json` parses from the line, group-by fields of
-  LogQL and Logs Insights, and the label values of `logs fields`) are redacted by name and value:
-  a value under the name of a secret is replaced whole. A field renamed in the query is
-  recognized only by the shape of its value. Tags, span attributes and annotations work the same.
+  LogQL and Logs Insights, and the label values of `logs fields`) are redacted by name and
+  value: under the name of a secret the whole value is replaced, except `true`, `false` and
+  token counts. A numeric Logs Insights column named like a secret is a label too, not the value
+  of a series. Tags, span attributes, annotations, alarm dimensions, database parameters and
+  dashboard constants work the same. A field renamed in the query is recognized only by the
+  shape of its value, and a number computed from a field (LogQL `unwrap`) is a value, not a
+  label.
 - **SQL data.** The relay's database role decides what leaves the database; Sonda cannot see
   which tables a query reads. Give the role only the columns an agent needs, never membership
   of `pg_read_all_stats` or `pg_monitor`. `EXPLAIN ANALYZE` executes the query on the primary;

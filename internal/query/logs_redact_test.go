@@ -73,7 +73,9 @@ func redactService(t *testing.T) (*Service, *authz.Identity, *store.Store) {
 		switch r.Header.Get("X-Amz-Target") {
 		case "Logs_20140328.StartQuery":
 			id := "events"
-			if strings.Contains(string(body), "latest(") {
+			if strings.Contains(string(body), "count(db_password)") {
+				id = "numeric"
+			} else if strings.Contains(string(body), "latest(") {
 				id = "lines"
 			} else if strings.Contains(string(body), "stats") {
 				id = "series"
@@ -87,7 +89,9 @@ func redactService(t *testing.T) (*Service, *authz.Identity, *store.Store) {
 			case "events":
 				rows = "[" + field("@timestamp", "2026-12-05 20:30:00.000") + "," + field("@message", "db_password="+secretValue) + "," + field("@logStream", "redis://:"+secretValue+"@cache") + "]"
 			case "lines":
-				rows = "[" + field("country", "CZ") + "," + field("latest(db_password)", secretValue) + "]"
+				rows = "[" + field("country", "CZ") + "," + field("latest(db_password)", secretValue+"&tail") + "]"
+			case "numeric":
+				rows = "[" + field("db_password", "482913") + "," + field("count(db_password)", "3") + "]"
 			case "series":
 				rows = "[" + field("db_password", secretValue) + "," + field("country", "CZ") + "," + field("count(*)", "3") + "]"
 			}
@@ -231,6 +235,23 @@ func TestLogLabelsAreRedacted(t *testing.T) {
 			redactedOnly(t, "result", encode(t, []any{resp.Data.Streams, resp.Data.Lines, resp.Data.Series}))
 		})
 	}
+	t.Run("CloudWatch values", func(t *testing.T) {
+		query := func(text string) api.LogQueryResult {
+			resp, err := s.QueryLogs(ctx, identity, "firewall", api.LogQueryRequest{Window: window, Query: text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return resp.Data
+		}
+		if got := query("stats latest(db_password) by country").Lines[0].Line; got != `country=CZ latest(db_password)="[REDACTED]"` {
+			t.Errorf("line = %q, want the whole value redacted", got)
+		}
+		// A number under the name of a secret is a label, not the value of a series.
+		series := query("stats count(db_password) by db_password").Series
+		if len(series) != 1 || series[0].Labels["__name__"] != "count(db_password)" || series[0].Labels["db_password"] != "[REDACTED]" || *series[0].Summary.Max != 3 {
+			t.Errorf("series = %s, want one with the group redacted", encode(t, series))
+		}
+	})
 	t.Run("CloudWatch search", func(t *testing.T) {
 		resp, err := s.SearchLogs(ctx, identity, "firewall", api.LogSearchRequest{Window: window})
 		if err != nil {
