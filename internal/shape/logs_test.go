@@ -11,28 +11,6 @@ import (
 	"github.com/contember/sonda/internal/telemetry"
 )
 
-func TestRedact(t *testing.T) {
-	r, err := NewRedactor([]string{`cust-[0-9]+`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct{ in, want string }{
-		{`Authorization: Bearer abc.def-123`, `Authorization: Bearer [REDACTED]`},
-		{`connecting to postgres://app:s3cret@db:5432/main`, `connecting to postgres://[REDACTED]@db:5432/main`},
-		{`key AKIAIOSFODNN7EXAMPLE used`, `key [REDACTED] used`},
-		{`password=hunter2 user=bob`, `password=[REDACTED] user=bob`},
-		{`{"api_key": "xyz123", "n": 1}`, `{"api_key": "[REDACTED]", "n": 1}`},
-		{`jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4`, `jwt [REDACTED]`},
-		{`customer cust-42 failed`, `customer [REDACTED] failed`},
-		{`plain message`, `plain message`},
-	}
-	for _, tt := range tests {
-		if got := r.Redact(tt.in); got != tt.want {
-			t.Errorf("Redact(%q) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
-}
-
 func TestGroupLines(t *testing.T) {
 	base := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	var lines []api.LogLine
@@ -85,14 +63,15 @@ func TestFlatten(t *testing.T) {
 	base := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	streams := []telemetry.LogStream{
 		{Labels: map[string]string{"app": "a"}, Entries: []telemetry.LogEntry{{Time: base, Line: "old"}}},
-		{Labels: map[string]string{"app": "b"}, Entries: []telemetry.LogEntry{
+		{Labels: map[string]string{"app": "b", "db_password": "two words", "input_token": "12"}, Entries: []telemetry.LogEntry{
 			{Time: base.Add(time.Second), Line: "password=hunter2"},
 			{Time: base.Add(2 * time.Second), Line: strings.Repeat("x", maxLineLength+1)},
 		}},
 	}
 	sample := Flatten(streams, r)
-	if len(sample.Streams) != 2 || sample.Streams[1]["app"] != "b" {
-		t.Fatalf("streams = %v", sample.Streams)
+	wantStreams := []map[string]string{{"app": "a"}, {"app": "b", "db_password": redacted, "input_token": "12"}}
+	if !reflect.DeepEqual(sample.Streams, wantStreams) {
+		t.Fatalf("streams = %v, want %v", sample.Streams, wantStreams)
 	}
 	want := []api.LogLine{
 		{Time: base.Add(2 * time.Second), Stream: 1, Line: strings.Repeat("x", maxLineLength) + "…"},

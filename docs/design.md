@@ -1706,7 +1706,7 @@ Every response uses one envelope:
    Cloudflare, exact up to 10,000 for Vercel (section 6, backend-neutral search).
 2. Sample: fetch up to `max_log_lines` of the newest matching lines. `sampleRange` reports the
    time span they cover.
-3. Redact the lines, then group them into patterns with Drain (`internal/shape/drain.go`). A
+3. Redact the lines and the stream labels, then group them into patterns with Drain (`internal/shape/drain.go`). A
    JSON line is grouped by its message field (`log`, `message`, `msg`, …). Tokens are split at
    whitespace and after the `=` of `key=value`, so a varying value becomes `<_>` and its key
    stays. Lines with fewer than 4 or more than 80 tokens are counted as `ungrouped`.
@@ -1719,8 +1719,8 @@ it ignores line filters, and it needs the pattern ingester enabled.
 
 ### Result handles
 
-- Stored in the database: `id`, `identity`, `kind`, `created_at`, `expires_at`, payload (redacted lines
-  and their group indexes). Expired rows are deleted on the next save.
+- Stored in the database: `id`, `identity`, `kind`, `created_at`, `expires_at`, payload (redacted lines,
+  their redacted stream labels and group indexes). Expired rows are deleted on the next save.
 - TTL: 30 minutes by default.
 - They replace a general query cache in v1. An investigation reuses its own results; nothing is
   shared across identities.
@@ -2075,10 +2075,21 @@ Rules:
 - The admin UI can create tokens for any configured service. Protect the admin token like a
   provider credential and expose `/admin` only on a trusted network.
 - Telemetry is untrusted: marked in `meta.untrusted`. Built-in rules redact bearer and basic
-  tokens, URL credentials, AWS keys, JWTs, private keys and `password=`-style fields in log
-  lines, Sentry and Better Stack titles, messages, exception values and tags, and span names,
-  attributes, events and status messages; `redact` in the config adds patterns. Redaction reduces risk; it is not a
-  guarantee. Stack frames and metric labels are not redacted.
+  tokens, URL credentials (with or without a user), AWS keys, JWTs, private keys and
+  `password=`-style fields in log lines, Sentry and Better Stack titles, messages, exception
+  values and tags, span names, attributes, events and status messages, and error messages;
+  `redact` in the config adds patterns. Redaction reduces risk; it is not a guarantee. Stack
+  frames, labels of metrics, alerts and rules, and query text are not redacted.
+- A `password=`-style field is a name that ends in `password`, `passwd`, `pwd`, `secret`,
+  `secret_key`, `token`, `api_key` or `access_key`, in any case and with any prefix
+  (`db_password`, `accessToken`), optionally followed by one of a few suffixes (`password2`,
+  `API_KEY_PRODUCTION`, `password_hash`). JSON nested in a string counts too. Names such as
+  `token_count`, `max_tokens` or `secret_name` do not match, and `true`, `false`, `null` and a
+  number under a name such as `max_token` stay readable.
+- **Log labels** (Loki labels, also those `| json` parses from the line, group-by fields of
+  LogQL and Logs Insights, and the label values of `logs fields`) are redacted by name and value:
+  a value under the name of a secret is replaced whole. A field renamed in the query is
+  recognized only by the shape of its value. Tags, span attributes and annotations work the same.
 - **SQL data.** The relay's database role decides what leaves the database; Sonda cannot see
   which tables a query reads. Give the role only the columns an agent needs, never membership
   of `pg_read_all_stats` or `pg_monitor`. `EXPLAIN ANALYZE` executes the query on the primary;

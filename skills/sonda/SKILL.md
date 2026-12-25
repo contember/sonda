@@ -400,7 +400,8 @@ The `postgres-sql` dialect is one read-only PostgreSQL statement on the service'
   `total` is exact for Loki and CloudWatch; Cloudflare samples events, so its `total` is an
   estimate. Vercel counts up to 10,000; above that `totalLowerBound: true`.
   On Vercel, `--contains` matches whole words, not substrings.
-- Secrets in lines are redacted as `[REDACTED]` where recognized; redaction is not complete.
+- Secrets in lines and log labels are redacted as `[REDACTED]` where recognized; redaction is not
+  complete. Grouping by a redacted field returns one series per value, all with the same label.
 - `dashboard` returns what a dashboard queries, not the data. To see the data, run a query
   with `metrics query` or `logs query` on the service it belongs to: replace `$var` and
   `${var}` with a value (`variables[].current`, or one you choose), and leave out the labels

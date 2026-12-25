@@ -117,7 +117,7 @@ func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, servi
 	resp.Data.Query = result.query
 
 	if result.series != nil {
-		resp.Data.Series, resp.Meta.Truncated = shape.Series(result.series, maxSeries, true)
+		resp.Data.Series, resp.Meta.Truncated = shape.LogSeries(result.series, maxSeries, s.redactor)
 		resp.Meta.Untrusted = []string{"data.series[].labels"}
 		return resp, nil
 	}
@@ -151,6 +151,11 @@ func (s *Service) LogFields(ctx context.Context, identity *authz.Identity, servi
 	fields, err := backend.fields(ctx, r)
 	if err != nil {
 		return resp, err
+	}
+	for _, label := range fields.Labels {
+		for i, value := range label.Values {
+			label.Values[i] = s.redactor.RedactValue(label.Name, value)
+		}
 	}
 	resp.Data = fields
 	resp.Meta = metaFor(scope.Target, r)
