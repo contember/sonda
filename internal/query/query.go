@@ -36,6 +36,9 @@ func New(cfg *config.Config, authorizer *authz.Authorizer, connectors Connectors
 	return &Service{cfg: cfg, authz: authorizer, connectors: connectors, store: st, redactor: redactor, schemas: newSchemaCache(time.Now), heavyLogs: newHeavySlots(), now: time.Now}, nil
 }
 
+// Redact applies the redaction rules to a text. An error message can quote the source's response.
+func (s *Service) Redact(text string) string { return s.redactor.Redact(text) }
+
 func recordQuery(ctx context.Context, target authz.Target, query string) {
 	if record := audit.FromContext(ctx); record != nil {
 		record.AddQuery(target.Service(), target.Environment(), query)

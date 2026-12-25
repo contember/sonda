@@ -250,3 +250,12 @@ func TestMetricLabelsAreNotRedacted(t *testing.T) {
 		t.Errorf("metric label = %q, want it unchanged", got)
 	}
 }
+
+func TestErrorTextsAreRedacted(t *testing.T) {
+	s, identity, _ := redactService(t)
+	_, err := s.QueryLogs(context.Background(), identity, "web", api.LogQueryRequest{Window: api.Window{Since: "1h"}, Query: `{app="web"} |= "rejected"`})
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	redactedOnly(t, "part error", s.partError(err))
+}

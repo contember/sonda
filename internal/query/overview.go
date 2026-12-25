@@ -47,25 +47,25 @@ func (s *Service) Overview(ctx context.Context, identity *authz.Identity, servic
 		resp.Data.Issues = &api.OverviewPart[[]api.Issue]{}
 		wg.Go(func() {
 			releases, err := s.Releases(ctx, identity, service, w)
-			resp.Data.Releases.Items, resp.Data.Releases.Error = releases.Data, partError(err)
+			resp.Data.Releases.Items, resp.Data.Releases.Error = releases.Data, s.partError(err)
 		})
 		wg.Go(func() {
 			issues, err := s.ListErrors(ctx, identity, service, w, "", overviewIssues)
-			resp.Data.Issues.Items, resp.Data.Issues.Error = issues.Data, partError(err)
+			resp.Data.Issues.Items, resp.Data.Issues.Error = issues.Data, s.partError(err)
 		})
 	}
 	if slices.Contains(env.Capabilities, api.CapabilityWorkloads) {
 		resp.Data.Workloads = &api.OverviewPart[*api.WorkloadSummary]{}
 		wg.Go(func() {
 			summary, err := s.WorkloadSummary(ctx, identity, service, w)
-			resp.Data.Workloads.Items, resp.Data.Workloads.Error = summary, partError(err)
+			resp.Data.Workloads.Items, resp.Data.Workloads.Error = summary, s.partError(err)
 		})
 	}
 	if slices.Contains(env.Capabilities, api.CapabilityAlerts) {
 		resp.Data.Alerts = &api.OverviewPart[[]api.Alert]{}
 		wg.Go(func() {
 			alerts, err := s.Alerts(ctx, identity, service, env.Name)
-			resp.Data.Alerts.Items, resp.Data.Alerts.Error = alerts.Data[:min(len(alerts.Data), overviewAlerts)], partError(err)
+			resp.Data.Alerts.Items, resp.Data.Alerts.Error = alerts.Data[:min(len(alerts.Data), overviewAlerts)], s.partError(err)
 		})
 	}
 	if slices.Contains(env.Capabilities, api.CapabilityMetrics) {
@@ -114,7 +114,7 @@ func (s *Service) signalOverview(ctx context.Context, identity *authz.Identity, 
 	overview := api.SignalOverview{Name: name}
 	result, err := s.Signal(ctx, identity, service, name, w, "", false)
 	if err != nil {
-		overview.Error = partError(err)
+		overview.Error = s.partError(err)
 		return overview
 	}
 	for _, series := range result.Data.Series {
@@ -126,12 +126,12 @@ func (s *Service) signalOverview(ctx context.Context, identity *authz.Identity, 
 	return overview
 }
 
-func partError(err error) string {
+func (s *Service) partError(err error) string {
 	if err == nil {
 		return ""
 	}
 	if e, ok := apierr.As(err); ok {
-		return e.Message
+		return s.Redact(e.Message)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timed out"

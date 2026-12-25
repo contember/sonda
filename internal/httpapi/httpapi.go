@@ -91,7 +91,7 @@ func (s *Server) handle(h handlerFunc) http.Handler {
 		if err != nil {
 			e := s.clientError(err)
 			status, code = statusOf(e.Code), e.Code
-			body, _ = json.Marshal(api.ErrorResponse{Error: api.ErrorBody{Code: e.Code, Message: e.Message, Reason: e.Reason}})
+			body, _ = json.Marshal(api.ErrorResponse{Error: api.ErrorBody{Code: e.Code, Message: s.query.Redact(e.Message), Reason: e.Reason}})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
