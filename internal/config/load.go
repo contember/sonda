@@ -190,10 +190,12 @@ type rawErrorBinding struct {
 // rawBinding holds the fields of every log, metric and trace binding variant; the source
 // type decides which of them are allowed.
 type rawBinding struct {
-	Source    string   `yaml:"source"`
-	Selector  string   `yaml:"selector"`
-	Script    string   `yaml:"script"`
-	LogGroups []string `yaml:"log_groups"`
+	Source     string   `yaml:"source"`
+	Selector   string   `yaml:"selector"`
+	MaxRange   string   `yaml:"max_range"`
+	HeavyRange string   `yaml:"heavy_range"`
+	Script     string   `yaml:"script"`
+	LogGroups  []string `yaml:"log_groups"`
 	// AggregateFields is a node, so a key set to null or nothing can be told from no key.
 	AggregateFields yaml.Node                  `yaml:"aggregate_fields"`
 	Bucket          string                     `yaml:"bucket"`
@@ -229,6 +231,8 @@ type rawLimits struct {
 	ConcurrentQueries *int   `yaml:"concurrent_queries"`
 	RequestsPerMinute *int   `yaml:"requests_per_minute"`
 	MaxMetricPoints   *int   `yaml:"max_metric_points"`
+	LogMaxRange       string `yaml:"log_max_range"`
+	LogHeavyRange     string `yaml:"log_heavy_range"`
 	DataMaxRows       *int   `yaml:"data_max_rows"`
 	DataMaxDepth      *int   `yaml:"data_max_depth"`
 	DataMaxFields     *int   `yaml:"data_max_fields"`
@@ -271,6 +275,8 @@ type validator struct {
 	warnings  []string
 	// identity is set when the identity section is configured, which SQL data bindings need.
 	hasIdentity bool
+	// logRead is inherited by the loki log bindings.
+	logRead LogReadLimits
 }
 
 func (v *validator) fail(format string, args ...any) {
@@ -325,10 +331,12 @@ func (v *validator) config(raw rawConfig) *Config {
 	for name, rs := range raw.Sources {
 		v.sourceReferences(name, rs, cfg)
 	}
+	// Before the projects, whose log bindings inherit limits.
+	cfg.Limits = v.limits("limits", raw.Limits, DefaultLimits)
+	v.logRead = cfg.Limits.LogRead
 	for _, name := range slices.Sorted(maps.Keys(raw.Projects)) {
 		cfg.Projects[name] = v.project(name, raw.Projects[name], cfg)
 	}
-	cfg.Limits = v.limits("limits", raw.Limits, DefaultLimits)
 	return cfg
 }
 
@@ -990,8 +998,9 @@ func (v *validator) logBinding(path string, raw rawBinding, sources map[string]*
 	}
 	switch src.Type {
 	case SourceLoki:
-		v.bindingFields(path, raw, src, "selector")
+		v.bindingFields(path, raw, src, "selector", "max_range", "heavy_range")
 		binding.Selector = v.selector(path, raw.Selector, parseLogSelector)
+		binding.Read = v.logReadLimits(path+".max_range", raw.MaxRange, path+".heavy_range", raw.HeavyRange, v.logRead)
 	case SourceCloudflare:
 		if raw.Bucket != "" || raw.Prefix != "" {
 			if raw.Script != "" {
@@ -1458,6 +1467,8 @@ func (v *validator) bindingFields(path string, raw rawBinding, src *Source, allo
 		set  bool
 	}{
 		{"selector", raw.Selector != ""},
+		{"max_range", raw.MaxRange != ""},
+		{"heavy_range", raw.HeavyRange != ""},
 		{"script", raw.Script != ""},
 		{"log_groups", raw.LogGroups != nil},
 		{"aggregate_fields", hasKey(raw.AggregateFields)},
@@ -1783,10 +1794,22 @@ func (v *validator) limits(path string, raw rawLimits, base Limits) Limits {
 	if limits.MaxMetricPoints > MetricPointsCeiling {
 		v.fail("%s.max_metric_points must be at most %d, the most points per series Prometheus and Loki answer", path, MetricPointsCeiling)
 	}
+	limits.LogRead = v.logReadLimits(path+".log_max_range", raw.LogMaxRange, path+".log_heavy_range", raw.LogHeavyRange, base.LogRead)
 	v.positive(path+".data_max_rows", raw.DataMaxRows, &limits.DataMaxRows)
 	v.positive(path+".data_max_depth", raw.DataMaxDepth, &limits.DataMaxDepth)
 	v.positive(path+".data_max_fields", raw.DataMaxFields, &limits.DataMaxFields)
 	v.positive(path+".data_max_query_bytes", raw.DataMaxQueryBytes, &limits.DataMaxQueryBytes)
+	return limits
+}
+
+func (v *validator) logReadLimits(maxPath, rawMax, heavyPath, rawHeavy string, base LogReadLimits) LogReadLimits {
+	limits := base
+	if rawMax != "" {
+		limits.MaxRange = v.duration(maxPath, rawMax)
+	}
+	if rawHeavy != "" {
+		limits.HeavyRange = v.duration(heavyPath, rawHeavy)
+	}
 	return limits
 }
 

@@ -21,10 +21,11 @@ type lokiLogs struct {
 	client    *loki.Client
 	grafana   *config.Grafana
 	maxPoints int
+	reads     logReads
 }
 
-func newLokiLogs(scope authz.SelectorScope, client *loki.Client, grafana *config.Grafana, maxPoints int) logBackend {
-	return &lokiLogs{scope: scope, client: client, grafana: grafana, maxPoints: maxPoints}
+func newLokiLogs(scope authz.SelectorScope, client *loki.Client, grafana *config.Grafana, maxPoints int, reads logReads) logBackend {
+	return &lokiLogs{scope: scope, client: client, grafana: grafana, maxPoints: maxPoints, reads: reads}
 }
 
 func (b *lokiLogs) dialect() api.Dialect { return api.DialectLogQL }
@@ -42,6 +43,11 @@ func (b *lokiLogs) search(ctx context.Context, r api.TimeRange, f policy.LogFilt
 	}
 
 	recordQuery(ctx, b.scope.Target, countQuery.String())
+	release, err := b.reads.admit(q.ReadSpan(r))
+	if err != nil {
+		return logSearch{}, err
+	}
+	defer release()
 	vector, err := b.client.Instant(ctx, countQuery, r.To)
 	if err != nil {
 		return logSearch{}, err
@@ -67,6 +73,11 @@ func (b *lokiLogs) query(ctx context.Context, r api.TimeRange, text string, limi
 	}
 	result := logQuery{query: q.String(), source: b.sourceRef(q, r)}
 	recordQuery(ctx, b.scope.Target, q.String())
+	release, err := b.reads.admit(q.ReadSpan(r))
+	if err != nil {
+		return logQuery{}, err
+	}
+	defer release()
 
 	if q.IsMetric() {
 		parsedStep, err := policy.ParseStep(step, r, b.maxPoints)

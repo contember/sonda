@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,28 @@ func mustLogQL(t *testing.T, scope authz.SelectorScope, q string) LogQL {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestReadSpan(t *testing.T) {
+	scope, _ := scopes(t)
+	to := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	hour := api.TimeRange{From: to.Add(-time.Hour), To: to}
+	tests := []struct {
+		query string
+		want  time.Duration
+	}{
+		{`{level="error"} |= "[24h]"`, time.Hour},
+		{`sum(count_over_time({level="error"} | json [24h]))`, 25 * time.Hour},
+		{`sum(count_over_time({level="error"} /* [7d] */ [5m] offset 7d))`, time.Hour + 5*time.Minute},
+		{`sum(rate({level="error"}[5m])) / sum(rate({}[1h]))`, 3*time.Hour + 5*time.Minute},
+		{`vector(1)`, 0},
+		{`rate({a="b"}[290y]) + rate({a="b"}[290y])`, math.MaxInt64},
+	}
+	for _, tt := range tests {
+		if got := mustLogQL(t, scope, tt.query).ReadSpan(hour); got != tt.want {
+			t.Errorf("%s: reads %s, want %s", tt.query, got, tt.want)
+		}
+	}
 }
 
 func TestRange(t *testing.T) {

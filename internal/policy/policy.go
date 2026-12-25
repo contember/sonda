@@ -5,6 +5,7 @@ package policy
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,14 +31,36 @@ func (q PromQL) String() string { return q.expr }
 
 // LogQL is a LogQL expression in which every stream selector carries the scope matchers.
 type LogQL struct {
-	expr   string
-	metric bool
+	expr      string
+	metric    bool
+	selectors int
+	windows   []time.Duration
 }
 
 func (q LogQL) String() string { return q.expr }
 
 // IsMetric reports whether the query returns series instead of log lines.
 func (q LogQL) IsMetric() bool { return q.metric }
+
+// ReadSpan is how much time of logs a range query over r reads: every stream selector reads the
+// range, and a range aggregation also its window before the range. The sum saturates, so a huge
+// window cannot overflow into a short span.
+func (q LogQL) ReadSpan(r api.TimeRange) time.Duration {
+	var total time.Duration
+	add := func(d time.Duration) {
+		if d > math.MaxInt64-total {
+			d = math.MaxInt64 - total
+		}
+		total += d
+	}
+	for range q.selectors {
+		add(r.To.Sub(r.From))
+	}
+	for _, window := range q.windows {
+		add(window)
+	}
+	return total
+}
 
 var promParser = parser.NewParser(parser.Options{})
 
@@ -95,7 +118,7 @@ func ScopeLogQL(scope authz.SelectorScope, query string) (LogQL, error) {
 	if err := verifyLogQL(scoped, matchers); err != nil {
 		return LogQL{}, err
 	}
-	return LogQL{expr: scoped, metric: !parsed.IsLogQuery()}, nil
+	return LogQL{expr: scoped, metric: !parsed.IsLogQuery(), selectors: len(parsed.Selectors()), windows: parsed.Windows()}, nil
 }
 
 func verifyLogQL(query string, matchers []*labels.Matcher) error {
