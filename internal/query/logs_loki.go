@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/prometheus/common/model"
 
@@ -43,7 +44,8 @@ func (b *lokiLogs) search(ctx context.Context, r api.TimeRange, f policy.LogFilt
 	}
 
 	recordQuery(ctx, b.scope.Target, countQuery.String())
-	release, err := b.reads.admit(q.ReadSpan(r))
+	// Counted once: the count and the lines read the same range one after the other.
+	release, err := b.reads.admit(q.ReadSpan(r, 0))
 	if err != nil {
 		return logSearch{}, err
 	}
@@ -73,17 +75,19 @@ func (b *lokiLogs) query(ctx context.Context, r api.TimeRange, text string, limi
 	}
 	result := logQuery{query: q.String(), source: b.sourceRef(q, r)}
 	recordQuery(ctx, b.scope.Target, q.String())
-	release, err := b.reads.admit(q.ReadSpan(r))
+	var parsedStep time.Duration
+	if q.IsMetric() {
+		if parsedStep, err = policy.ParseStep(step, r, b.maxPoints); err != nil {
+			return logQuery{}, err
+		}
+	}
+	release, err := b.reads.admit(q.ReadSpan(r, parsedStep))
 	if err != nil {
 		return logQuery{}, err
 	}
 	defer release()
 
 	if q.IsMetric() {
-		parsedStep, err := policy.ParseStep(step, r, b.maxPoints)
-		if err != nil {
-			return logQuery{}, err
-		}
 		matrix, err := b.client.Matrix(ctx, q, r, parsedStep)
 		if err != nil {
 			return logQuery{}, err

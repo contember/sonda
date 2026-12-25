@@ -313,6 +313,7 @@ projects:
 	t.Cleanup(func() { st.Close() })
 	requestsPerMinute := 6
 	metricPoints := 1441
+	oneQuery := 1
 	for _, identity := range []identities.Identity{
 		{
 			Name:        "agent",
@@ -337,6 +338,12 @@ projects:
 				{Project: "api", Environment: "production", Capability: api.CapabilityMetrics},
 			},
 			Limits: identities.LimitOverrides{MaxMetricPoints: &metricPoints},
+		},
+		{
+			Name:        "single",
+			TokenSHA256: sha256.Sum256([]byte("single-token")),
+			Grants:      []identities.Grant{{Project: "api", Environment: "production", Capability: api.CapabilityLogs}},
+			Limits:      identities.LimitOverrides{ConcurrentQueries: &oneQuery},
 		},
 		{
 			Name:        "prober",

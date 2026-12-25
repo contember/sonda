@@ -8,8 +8,36 @@ import (
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/apierr"
+	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/config"
+	"github.com/contember/sonda/internal/policy"
 )
+
+// narrowLogQuery tells how to make a refused log query pass.
+const narrowLogQuery = "Use a shorter range, window or step. To cover a longer time, run consecutive short ranges one after another, " +
+	"each narrowed with stream labels and a line filter before any parser"
+
+// logReadLimits are the limits of the binding for one identity. A heavy query would hold the only
+// concurrent query of an identity that has one, and so keep its light queries out: it gets none.
+func logReadLimits(scope authz.LogScope, identity *authz.Identity) config.LogReadLimits {
+	limits := scope.ReadLimits()
+	if identity.Limits.ConcurrentQueries < 2 {
+		limits.MaxRange = min(limits.MaxRange, limits.HeavyRange)
+	}
+	return limits
+}
+
+// logRange resolves the window of a log query. The refusal of a range over the identity's limit
+// also names the smaller limit of the binding, so the client does not shorten the range twice.
+func (s *Service) logRange(scope authz.LogScope, identity *authz.Identity, w api.Window) (api.TimeRange, error) {
+	r, err := policy.Range(w, s.now(), identity.Limits.MaxRange, defaultSince)
+	limit := logReadLimits(scope, identity).MaxRange
+	if e, ok := apierr.As(err); ok && e.Code == api.CodeLimitExceeded && limit > 0 {
+		return r, apierr.New(e.Code, "%s; a log query of this service may read at most %s. %s",
+			e.Message, model.Duration(min(limit, identity.Limits.MaxRange)), narrowLogQuery)
+	}
+	return r, err
+}
 
 // logReads admits the log queries of one identity to a store that scans every line of the range.
 type logReads struct {
@@ -25,9 +53,8 @@ type logReads struct {
 func (l logReads) admit(span time.Duration) (release func(), err error) {
 	if span > l.limits.MaxRange {
 		return nil, apierr.New(api.CodeLimitExceeded,
-			"the query reads %s of logs, more than the limit of %s per query for this service; every stream selector reads the time range plus its [..] window. "+
-				"Use a shorter range or window. To cover a longer time, run consecutive short ranges one after another, each narrowed with stream labels and a line filter before any parser",
-			model.Duration(span), model.Duration(l.limits.MaxRange))
+			"the query reads %s of logs, more than the limit of %s per query for this service; every stream selector reads the time range, widened to whole steps in a metric query, plus its [..] window. %s",
+			model.Duration(span), model.Duration(l.limits.MaxRange), narrowLogQuery)
 	}
 	if span <= l.limits.HeavyRange {
 		return func() {}, nil
@@ -35,7 +62,7 @@ func (l logReads) admit(span time.Duration) (release func(), err error) {
 	if !l.slots.take(l.identity) {
 		return nil, apierr.New(api.CodeRateLimited,
 			"another heavy log query of this identity is running, maybe from another session; only one that reads more than %s of logs runs at a time, and this one reads %s. "+
-				"Wait for it to finish, or use a shorter range or window",
+				"Wait for it to finish, or use a shorter range, window or step",
 			model.Duration(l.limits.HeavyRange), model.Duration(span))
 	}
 	return func() { l.slots.release(l.identity) }, nil

@@ -26,11 +26,12 @@ func TestLogQueryOverTheReadLimitIsRefused(t *testing.T) {
 	for _, tt := range []struct {
 		name, path string
 		body       map[string]any
-		reads      string
+		// reads is empty when it depends on how the current time falls on whole steps.
+		reads string
 	}{
 		{"lines", logsQueryPath, logQueryBody("4h", `{level="error"}`), "4h"},
-		{"window", logsQueryPath, logQueryBody("1m", `count_over_time({level="error"}[24h])`), "1d1m"},
-		{"two selectors", logsQueryPath, logQueryBody("2h", `count_over_time({a="b"}[5m]) / count_over_time({}[5m])`), "4h10m"},
+		{"window", logsQueryPath, logQueryBody("1m", `count_over_time({level="error"}[24h])`), ""},
+		{"two selectors", logsQueryPath, logQueryBody("2h", `count_over_time({a="b"}[5m]) / count_over_time({}[5m])`), ""},
 		{"search", logsSearchPath, map[string]any{"since": "1d"}, "1d"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,7 +40,7 @@ func TestLogQueryOverTheReadLimitIsRefused(t *testing.T) {
 			if status != http.StatusUnprocessableEntity || resp.Error.Code != api.CodeLimitExceeded {
 				t.Fatalf("status %d, error %+v", status, resp.Error)
 			}
-			for _, want := range []string{"reads " + tt.reads + " of logs", "limit of 3h", "shorter range or window", "stream labels", "line filter"} {
+			for _, want := range []string{"reads " + tt.reads, " of logs", "limit of 3h", "shorter range", "stream labels", "line filter"} {
 				if !strings.Contains(resp.Error.Message, want) {
 					t.Errorf("message %q does not contain %q", resp.Error.Message, want)
 				}
@@ -138,5 +139,54 @@ func TestCancelledHeavyLogQueryReleasesItsPlace(t *testing.T) {
 	}
 	if status := e.call(t, "agent-token", "POST", logsQueryPath, logQueryBody("150m", `{level="error"}`), nil); status != http.StatusOK {
 		t.Errorf("heavy query after a cancelled one: status %d", status)
+	}
+}
+
+// Loki widens the range of a metric query to whole steps, so a long step reads a long time.
+func TestStepCountsAsReadLogs(t *testing.T) {
+	e := newTestEnv(t)
+	body := logQueryBody("1m", `count_over_time({level="error"}[1m])`)
+	body["step"] = "7d"
+	var resp api.ErrorResponse
+	if status := e.call(t, "agent-token", "POST", logsQueryPath, body, &resp); status != http.StatusUnprocessableEntity || !strings.Contains(resp.Error.Message, "whole steps") {
+		t.Errorf("a step of 7d: status %d, error %+v", status, resp.Error)
+	}
+	// Whole hours: 02:00 to 04:00 with [1h] reads exactly 3 hours.
+	day := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	aligned := map[string]any{"from": day.Add(2 * time.Hour), "to": day.Add(4 * time.Hour), "step": "1h", "query": `count_over_time({level="error"}[1h])`}
+	if status := e.call(t, "agent-token", "POST", logsQueryPath, aligned, nil); status != http.StatusOK {
+		t.Errorf("an aligned piece of 3 hours: status %d", status)
+	}
+	aligned["from"], aligned["to"] = day.Add(150*time.Minute), day.Add(270*time.Minute)
+	if status := e.call(t, "agent-token", "POST", logsQueryPath, aligned, nil); status != http.StatusUnprocessableEntity {
+		t.Errorf("the same piece off whole hours reads 4 hours: status %d", status)
+	}
+}
+
+func TestIdentityRangeLimitOnLogsSaysHowToNarrow(t *testing.T) {
+	e := newTestEnv(t)
+	for path, body := range map[string]any{logsQueryPath: logQueryBody("14d", `{}`), logsSearchPath: map[string]any{"since": "14d"}} {
+		var resp api.ErrorResponse
+		status := e.call(t, "agent-token", "POST", path, body, &resp)
+		if status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status %d", path, status)
+		}
+		for _, want := range []string{"range 2w exceeds the limit of 1w", "at most 3h", "shorter range", "stream labels", "line filter"} {
+			if !strings.Contains(resp.Error.Message, want) {
+				t.Errorf("%s: message %q does not contain %q", path, resp.Error.Message, want)
+			}
+		}
+	}
+}
+
+// A heavy query would hold the only concurrent query of such an identity.
+func TestIdentityWithOneConcurrentQueryRunsNoHeavyOne(t *testing.T) {
+	e := newTestEnv(t)
+	var resp api.ErrorResponse
+	if status := e.call(t, "single-token", "POST", logsQueryPath, logQueryBody("150m", `{}`), &resp); status != http.StatusUnprocessableEntity || !strings.Contains(resp.Error.Message, "limit of 2h") {
+		t.Errorf("heavy query: status %d, error %+v", status, resp.Error)
+	}
+	if status := e.call(t, "single-token", "POST", logsQueryPath, logQueryBody("2h", `{}`), nil); status != http.StatusOK {
+		t.Errorf("light query: status %d", status)
 	}
 }

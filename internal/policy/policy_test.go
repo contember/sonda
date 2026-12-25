@@ -167,6 +167,7 @@ func TestReadSpan(t *testing.T) {
 	scope, _ := scopes(t)
 	to := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	hour := api.TimeRange{From: to.Add(-time.Hour), To: to}
+	unaligned := api.TimeRange{From: to.Add(-50 * time.Minute), To: to.Add(10 * time.Minute)}
 	tests := []struct {
 		query string
 		want  time.Duration
@@ -179,8 +180,23 @@ func TestReadSpan(t *testing.T) {
 		{`rate({a="b"}[290y]) + rate({a="b"}[290y])`, math.MaxInt64},
 	}
 	for _, tt := range tests {
-		if got := mustLogQL(t, scope, tt.query).ReadSpan(hour); got != tt.want {
+		if got := mustLogQL(t, scope, tt.query).ReadSpan(hour, 0); got != tt.want {
 			t.Errorf("%s: reads %s, want %s", tt.query, got, tt.want)
+		}
+	}
+	count := mustLogQL(t, scope, `count_over_time({a="b"}[1h])`)
+	for _, tt := range []struct {
+		name string
+		r    api.TimeRange
+		step time.Duration
+		want time.Duration
+	}{
+		{"whole steps", hour, time.Hour, 2 * time.Hour},
+		{"off whole steps", unaligned, time.Hour, 3 * time.Hour},
+		{"huge step", unaligned, math.MaxInt64, math.MaxInt64},
+	} {
+		if got := count.ReadSpan(tt.r, tt.step); got != tt.want {
+			t.Errorf("%s: reads %s, want %s", tt.name, got, tt.want)
 		}
 	}
 }

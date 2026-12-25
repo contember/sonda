@@ -146,9 +146,14 @@ projects:
 			}
 		})
 	}
+	cfg, err := parse(loki+", max_range: 2h, heavy_range: 2h", "")
+	if err != nil || !strings.Contains(strings.Join(cfg.Warnings, "\n"), "logs.heavy_range is not below") {
+		t.Errorf("heavy_range at max_range: no warning, error %v", err)
+	}
 	for _, tt := range []struct{ binding, limits, want string }{
 		{loki + ", max_range: soon", "", "logs.max_range: invalid duration"},
 		{loki + ", heavy_range: 0s", "", "logs.heavy_range: invalid duration"},
+		{loki + ", max_range: 500ms", "", "must be at least 1s"},
 		{loki, "limits: { log_max_range: 0s }", "limits.log_max_range: invalid duration"},
 		{"source: cf, script: s, max_range: 1h", "", "logs.max_range is not allowed for cloudflare sources"},
 	} {

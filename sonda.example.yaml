@@ -340,7 +340,7 @@ limits:
   requests_per_minute: 60
   max_metric_points: 60       # points per series a metric or LogQL step may give; at most 11000
   # Loki queries; defaults of the bindings, no per-identity overrides. A query reads the time range
-  # plus the [..] window, for each stream selector. More than log_max_range is refused; of those
+  # (in whole steps) plus the [..] window, for each stream selector. More than log_max_range is refused; of those
   # that read more than log_heavy_range, an identity runs one at a time.
   log_max_range: 3h
   log_heavy_range: 2h

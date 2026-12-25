@@ -43,9 +43,15 @@ func (q LogQL) String() string { return q.expr }
 func (q LogQL) IsMetric() bool { return q.metric }
 
 // ReadSpan is how much time of logs a range query over r reads: every stream selector reads the
-// range, and a range aggregation also its window before the range. The sum saturates, so a huge
-// window cannot overflow into a short span.
-func (q LogQL) ReadSpan(r api.TimeRange) time.Duration {
+// range, and a range aggregation also its window before the range. Loki widens the range of a
+// metric query at both ends to whole steps; step is 0 for a log query. The sum saturates, so a
+// huge window or step cannot overflow into a short span.
+func (q LogQL) ReadSpan(r api.TimeRange, step time.Duration) time.Duration {
+	var before, after time.Duration
+	if step > 0 {
+		before = time.Duration(r.From.UnixNano()) % step
+		after = (step - time.Duration(r.To.UnixNano())%step) % step
+	}
 	var total time.Duration
 	add := func(d time.Duration) {
 		if d > math.MaxInt64-total {
@@ -54,7 +60,9 @@ func (q LogQL) ReadSpan(r api.TimeRange) time.Duration {
 		total += d
 	}
 	for range q.selectors {
+		add(before)
 		add(r.To.Sub(r.From))
+		add(after)
 	}
 	for _, window := range q.windows {
 		add(window)

@@ -312,9 +312,10 @@ a Loki service (dialect `logql`):
    cheaper; it does not raise the limit.
 3. If you still need the whole range, split it into consecutive pieces within the limit:
    `sonda logs search <svc> --from 2026-12-05T00:00:00Z --to 2026-12-05T03:00:00Z …`, then 03:00 to
-   06:00, and add up the totals. In a metric query the window counts too: `[1h]` with `--step 1h` over
-   2 hours reads 3 hours and returns the hours ending at each of its 3 points, so the next piece
-   starts one step after the last point. Percentiles and distinct counts of pieces do not add up.
+   06:00, and add up the totals. In a metric query the window counts too, and each point covers
+   the window before it. Use `--from` and `--to` on whole steps in UTC, never `--since`. To cover 00:00
+   to 06:00 with `[1h]` and `--step 1h`: `--from` 01:00 `--to` 03:00 (3 points, reads 3 hours), then
+   04:00 to 06:00. Percentiles and distinct counts of pieces do not add up.
 4. Run the pieces one after another, never in parallel or in several processes, and stop once you have
    the answer. Before you read more than a day this way, check a few pieces and ask the user whether
    the rest is needed.
@@ -384,7 +385,8 @@ The `postgres-sql` dialect is one read-only PostgreSQL statement on the service'
   or filter more.
 - Loki log queries have a smaller limit, 3 hours by default; the error names it. A query reads
   the time range plus the `[..]` window, once per stream selector: `--since 1m` with `[24h]` reads
-  a day, and a ratio of two selectors reads twice the range. See "Long log ranges".
+  a day, and a ratio of two selectors reads twice the range. A metric query
+  is also widened to whole steps, so a long `--step` reads more. See "Long log ranges".
 - Without `--step`, metric and LogQL metric queries return at most 60 points per series. A
   finer `--step` is allowed up to your identity's points limit (60 by default; an
   administrator can raise it); a range r at step s gives r/s + 1 points. A step over it fails

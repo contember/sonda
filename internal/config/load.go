@@ -1802,6 +1802,7 @@ func (v *validator) limits(path string, raw rawLimits, base Limits) Limits {
 	return limits
 }
 
+// logReadLimits refuses limits under a second, the shortest window a log search counts over.
 func (v *validator) logReadLimits(maxPath, rawMax, heavyPath, rawHeavy string, base LogReadLimits) LogReadLimits {
 	limits := base
 	if rawMax != "" {
@@ -1809,6 +1810,12 @@ func (v *validator) logReadLimits(maxPath, rawMax, heavyPath, rawHeavy string, b
 	}
 	if rawHeavy != "" {
 		limits.HeavyRange = v.duration(heavyPath, rawHeavy)
+		if limits.HeavyRange >= limits.MaxRange {
+			v.warn("%s is not below %s, so no query is heavy and an identity can run several long ones at once", heavyPath, maxPath)
+		}
+	}
+	if limits.MaxRange < time.Second || limits.HeavyRange < time.Second {
+		v.fail("%s and %s must be at least 1s", maxPath, heavyPath)
 	}
 	return limits
 }

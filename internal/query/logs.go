@@ -47,7 +47,7 @@ func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, serv
 	if err != nil {
 		return resp, err
 	}
-	r, err := policy.Range(req.Window, s.now(), identity.Limits.MaxRange, defaultSince)
+	r, err := s.logRange(scope, identity, req.Window)
 	if err != nil {
 		return resp, err
 	}
@@ -104,7 +104,7 @@ func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, servi
 	if err != nil {
 		return resp, err
 	}
-	r, err := policy.Range(req.Window, s.now(), identity.Limits.MaxRange, defaultSince)
+	r, err := s.logRange(scope, identity, req.Window)
 	if err != nil {
 		return resp, err
 	}

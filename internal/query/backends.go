@@ -126,7 +126,7 @@ func (s *Service) errorBackend(scope authz.ErrorScope) (errorBackend, error) {
 func (s *Service) logBackend(scope authz.LogScope, identity *authz.Identity) (logBackend, error) {
 	if loki, ok := scope.Loki(); ok {
 		return newLokiLogs(loki, s.connectors.Loki[loki.Source().Name], s.cfg.Grafana, identity.Limits.MaxMetricPoints,
-			logReads{limits: scope.ReadLimits(), slots: s.heavyLogs, identity: identity.Name}), nil
+			logReads{limits: logReadLimits(scope, identity), slots: s.heavyLogs, identity: identity.Name}), nil
 	}
 	if cf, ok := scope.Cloudflare(); ok {
 		return newCloudflareLogs(cf, s.connectors.Cloudflare[cf.Source().Name]), nil
