@@ -161,7 +161,7 @@ func TestDashboardStructureAndQueries(t *testing.T) {
 	wantVariables := []api.DashboardVariable{
 		{Name: "ds", Type: "datasource", Query: "prometheus", Current: []string{"prom-1"}},
 		{Name: "job", Type: "query", Datasource: &api.DashboardDatasource{Type: "prometheus", Variable: "${ds}"}, Query: "label_values(up, job)"},
-		{Name: "token", Type: "constant", Query: "token=[REDACTED]", Current: []string{"token=[REDACTED]"}},
+		{Name: "token", Type: "constant", Query: "[REDACTED]", Current: []string{"[REDACTED]"}},
 	}
 	if !reflect.DeepEqual(d.Variables, wantVariables) {
 		t.Errorf("variables = %+v\nwant %+v", d.Variables, wantVariables)

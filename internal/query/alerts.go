@@ -138,7 +138,7 @@ func (s *Service) annotations(raw map[string]string) map[string]string {
 		if result == nil {
 			result = map[string]string{}
 		}
-		result[name] = s.redactor.Redact(value)
+		result[name] = s.redactor.RedactValue(name, value)
 	}
 	return result
 }

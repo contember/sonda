@@ -227,11 +227,11 @@ func (r *dashboardReader) variable(v grafana.Variable) api.DashboardVariable {
 	}
 	// The query of a constant or textbox is its value, not a query.
 	if v.Type == "constant" || v.Type == "textbox" {
-		result.Query = r.redactor.Redact(result.Query)
+		result.Query = r.redactor.RedactValue(v.Name, result.Query)
 	}
 	if slices.Contains(variablesWithCurrent, v.Type) {
 		for _, value := range v.Current {
-			result.Current = append(result.Current, r.redactor.Redact(value))
+			result.Current = append(result.Current, r.redactor.RedactValue(v.Name, value))
 		}
 	}
 	return result

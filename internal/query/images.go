@@ -315,9 +315,7 @@ func (s *Service) imageFindings(ctx context.Context, client *aws.Client, scope a
 func (s *Service) imageAnnotations(ctx context.Context, client *aws.Client, scope authz.ImageScope, repository, digest string) (map[string]string, bool, error) {
 	annotations, skipped, err := client.Annotations(ctx, scope, repository, digest)
 	for key, value := range annotations {
-		// Redacted alone (patterns may be anchored), then as key=value, so a key such as
-		// api-token hides its value; keys hold no "=" (aws.Annotations), so the key ends at the first.
-		_, annotations[key], _ = strings.Cut(s.redactor.Redact(key+"="+s.redactor.Redact(value)), "=")
+		annotations[key] = s.redactor.RedactValue(key, value)
 	}
 	return annotations, skipped, err
 }

@@ -112,7 +112,7 @@ func (s *Service) redactEvent(e *api.Event) *api.Event {
 	}
 	e.Message = s.redactor.Redact(e.Message)
 	for key, value := range e.Tags {
-		e.Tags[key] = s.redactor.Redact(value)
+		e.Tags[key] = s.redactor.RedactValue(key, value)
 	}
 	for i := range e.Exceptions {
 		e.Exceptions[i].Value = s.redactor.Redact(e.Exceptions[i].Value)

@@ -1,0 +1,115 @@
+package shape
+
+import "testing"
+
+func TestRedact(t *testing.T) {
+	r, err := NewRedactor([]string{`cust-[0-9]+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct{ in, want string }{
+		{`Authorization: Bearer abc.def-123`, `Authorization: Bearer [REDACTED]`},
+		{`connecting to postgres://app:s3cret@db:5432/main`, `connecting to postgres://[REDACTED]@db:5432/main`},
+		{`key AKIAIOSFODNN7EXAMPLE used`, `key [REDACTED] used`},
+		{`password=hunter2 user=bob`, `password=[REDACTED] user=bob`},
+		{`{"api_key": "xyz123", "n": 1}`, `{"api_key": "[REDACTED]", "n": 1}`},
+		{`jwt eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4`, `jwt [REDACTED]`},
+		{`customer cust-42 failed`, `customer [REDACTED] failed`},
+
+		// Prefixed and suffixed names.
+		{`db_password=hunter2 user=bob`, `db_password=[REDACTED] user=bob`},
+		{`POSTGRES_PASSWORD=hunter2`, `POSTGRES_PASSWORD=[REDACTED]`},
+		{`PGPASSWORD=hunter2 psql`, `PGPASSWORD=[REDACTED] psql`},
+		{`GET /cb?access_token=abc123&state=1`, `GET /cb?access_token=[REDACTED]&state=1`},
+		{`{"refreshToken":"abc123","accessToken":"def456"}`, `{"refreshToken":"[REDACTED]","accessToken":"[REDACTED]"}`},
+		{`aws_secret_access_key = abc/123+x`, `aws_secret_access_key = [REDACTED]`},
+		{`SECRET_KEY_BASE=abc123`, `SECRET_KEY_BASE=[REDACTED]`},
+		{`API_KEY_PRODUCTION=abc123`, `API_KEY_PRODUCTION=[REDACTED]`},
+		{`password2=abc password_confirmation=abc`, `password2=[REDACTED] password_confirmation=[REDACTED]`},
+		{`{"passwordHash":"$2b$10$abc"}`, `{"passwordHash":"[REDACTED]"}`},
+		{`latest(db_password)=hunter2 n=1`, `latest(db_password)=[REDACTED] n=1`},
+		{`{'db_password': 'hunter2'}`, `{'db_password': '[REDACTED]'}`},
+		{`:db_password=>"hunter2"`, `:db_password=>"[REDACTED]"`},
+		{`otp_token=482913`, `otp_token=[REDACTED]`},
+
+		// A quoted value is redacted to its closing quote.
+		{`{"password":"p&s,s;w}rd","user":"bob"}`, `{"password":"[REDACTED]","user":"bob"}`},
+		{`{"password":"ab\"cd ef","user":"bob"}`, `{"password":"[REDACTED]","user":"bob"}`},
+		{`password="two words" user=bob`, `password="[REDACTED]" user=bob`},
+
+		// JSON nested in a string keeps its quotes, so the line stays valid JSON.
+		{`{"log":"{\"password\":\"hunter2\",\"user\":\"bob\"}"}`, `{"log":"{\"password\":\"[REDACTED]\",\"user\":\"bob\"}"}`},
+		{`{"log":"{\"db_password\": \"p&s w\"}"}`, `{"log":"{\"db_password\": \"[REDACTED]\"}"}`},
+		{`"{\\\"access_token\\\":\\\"abc\\\"}"`, `"{\\\"access_token\\\":\\\"[REDACTED]\\\"}"`},
+		{`{"msg":"password=hunter2"}`, `{"msg":"password=[REDACTED]"}`},
+
+		// URLs without a user.
+		{`redis://:hunter2@cache:6379/0`, `redis://[REDACTED]@cache:6379/0`},
+	}
+	for _, tt := range tests {
+		if got := r.Redact(tt.in); got != tt.want {
+			t.Errorf("Redact(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+		if got := r.Redact(tt.want); got != tt.want {
+			t.Errorf("Redact(%q) = %q, want it unchanged", tt.want, got)
+		}
+	}
+}
+
+func TestRedactLeavesLookAlikes(t *testing.T) {
+	r, err := NewRedactor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		`plain message`,
+		`token_count=5`,
+		`tokens=1200 max_tokens=4096 {"input_tokens":12,"output_tokens": 34}`,
+		`{"usage":{"promptTokens":12,"total_tokens":46}}`,
+		`time_to_first_token=230ms ms_per_token=12.5 {"max_token": 4096}`,
+		`token_ttl=3600 token_expires_in=60 token_type=bearer`,
+		`tokenizer=cl100k_base`,
+		`password_reset=requested password_length=12 passwordless=yes`,
+		`secret_name=tls-cert secretName: tls-cert`,
+		`api_key_id=42 access_key_id=7`,
+		`has_password=true is_token: false {"accessToken":null}`,
+		`{"access_token":{"id":5},"refresh_token":[],"password":""}`,
+		`{"msg":"Invalid access_token:","user":"bob"}`,
+		`App\Security\AccessToken::decode() at JwtToken::parse`,
+		`http://cache:6379/0 http://[::1]:8080/a`,
+		`mail bob@example.com at 10:30`,
+		`if accessToken == "" || db_password := ""`,
+	} {
+		if got := r.Redact(line); got != line {
+			t.Errorf("Redact(%q) = %q, want it unchanged", line, got)
+		}
+	}
+}
+
+func TestRedactValue(t *testing.T) {
+	r, err := NewRedactor([]string{`cust-[0-9]+`, `^internal .*`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct{ key, value, want string }{
+		{"db_password", `two "words", more`, "[REDACTED]"},
+		{"password_extracted", "hunter2", "[REDACTED]"},
+		{"latest(access_token)", "abc", "[REDACTED]"},
+		{"password", "=true", "[REDACTED]"},
+		{"password", "", ""},
+		{"input_token", "12", "12"},
+		{"token_count", "5", "5"},
+		{"has_password", "true", "true"},
+		{"url", "redis://:hunter2@cache:6379", "redis://[REDACTED]@cache:6379"},
+		{"body", `{"password":"hunter2"}`, `{"password":"[REDACTED]"}`},
+		{"customer", "cust-42", "[REDACTED]"},
+		{"note", "internal only", "[REDACTED]"},
+		{"cust-1", "kept", "kept"},
+		{"app", "web", "web"},
+	}
+	for _, tt := range tests {
+		if got := r.RedactValue(tt.key, tt.value); got != tt.want {
+			t.Errorf("RedactValue(%q, %q) = %q, want %q", tt.key, tt.value, got, tt.want)
+		}
+	}
+}
