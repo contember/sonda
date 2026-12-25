@@ -1586,8 +1586,9 @@ design and its alternatives are in `docs/plans/sql-data.md`. Four layers:
    `SETTINGS`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `FORMAT` of a
    `SELECT` or `WITH`. Literals, quoted identifiers and nested comments are blanked first. The
    words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `INTO`, row locks, parameters
-   (`$1`), `U&"…"` names and functions that act outside the transaction or run SQL from a
-   string (`set_config`, `nextval`, `pg_advisory*`, `pg_notify`, `dblink*`, `query_to_*`, …)
+   (`$1`), `U&"…"` names, a string literal continued by another one on the next line and
+   functions that act outside the transaction or run SQL from a string (`set_config`, `nextval`,
+   `pg_advisory*`, `pg_notify`, `dblink*`, `query_to_*`, …)
    are refused. A fuzz target (`go test ./internal/sqlguard -fuzz FuzzCheck`) checks that an
    accepted query checks the same again.
 

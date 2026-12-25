@@ -29,6 +29,9 @@ func TestCheckAllows(t *testing.T) {
 		{"EXPLAIN /* plan */ (ANALYZE) SELECT 1", KindExplain},
 		{"EXPLAIN (FORMAT 'json') SELECT 1", KindExplain},
 		{`SELECT lo_orderkey, "lo_price", lo_quantity FROM lineorder`, KindSelect},
+		{"SELECT 'a',\n'b', E'c'\n, 'd'", KindSelect},
+		{"SELECT * FROM t WHERE a = 'x'\nAND b = 'it''s'", KindSelect},
+		{"SELECT \"text\"\n'abc'", KindSelect},
 	}
 	for _, c := range cases {
 		q, err := Check(c.sql)
@@ -92,6 +95,15 @@ func TestCheckRefuses(t *testing.T) {
 		{"SELECT 1 -- c\r\n, pg_advisory_lock(1)", "refused function: pg_advisory_lock"},
 		{"SELECT 1 -- c\r; SELECT 2", "one statement only"},
 		{"EXPLAIN ANALYZE SELECT 1 --\r, (1::bigint).pg_advisory_lock", "refused function: pg_advisory_lock"},
+		// Postgres joins literals separated by a newline and reads the second part with the escapes
+		// of the first.
+		{"SELECT E'a'\n'\\' ', pg_advisory_lock(1) --'", "string literal"},
+		{"SELECT E'a'\r\n'\\' ', pg_advisory_lock(1) --'", "string literal"},
+		{"SELECT E'a'\r'\\' ', pg_advisory_lock(1) --'", "string literal"},
+		{"SELECT E'a' -- c\n'\\' ', pg_advisory_lock(1) --'", "string literal"},
+		{"SELECT E'a'\n -- c\n  -- d\n\t'\\' ', pg_advisory_lock(1) --'", "string literal"},
+		{"SELECT e'a'\n'b'\n'\\' ', pg_advisory_lock(1) --'", "string literal"},
+		{"SELECT 'a'\n'b'", "string literal"},
 		// EXPLAIN of anything but a SELECT or WITH, whatever the explained statement does.
 		{"EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1", "EXPLAIN only of a SELECT or WITH"},
 		{"EXPLAIN ANALYZE CREATE MATERIALIZED VIEW v AS SELECT 1", "EXPLAIN only of a SELECT or WITH"},
