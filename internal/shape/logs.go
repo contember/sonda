@@ -19,11 +19,11 @@ type LogSample struct {
 }
 
 // Flatten merges streams into one list sorted newest first. Lines are redacted and cut
-// to maxLineLength.
+// to maxLineLength, labels are redacted: a query can parse them from the line.
 func Flatten(streams []telemetry.LogStream, redactor *Redactor) LogSample {
 	sample := LogSample{Streams: make([]map[string]string, len(streams))}
 	for i, s := range streams {
-		sample.Streams[i] = s.Labels
+		sample.Streams[i] = redactor.RedactLabels(s.Labels)
 		for _, e := range s.Entries {
 			sample.Lines = append(sample.Lines, api.LogLine{Time: e.Time, Stream: i, Line: cut(redactor.Redact(e.Line))})
 		}

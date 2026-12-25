@@ -45,7 +45,7 @@ func (f *rulers) set(path, body string) {
 const promRules = `{"status":"success","data":{"groups":[
 	{"name":"api","file":"/rules/api.yaml","interval":60,"evaluationTime":0.0012,"lastEvaluation":"2026-12-12T10:00:00Z","rules":[
 		{"type":"alerting","name":"ApiErrors","query":"sum(rate(errors{service=\"api\"}[5m])) > 1","duration":300,"keepFiringFor":120,
-		 "labels":{"service":"api","severity":"page"},"annotations":{"summary":"errors, password=hunter2","__dashboardUid__":"abc"},
+		 "labels":{"service":"api","severity":"page"},"annotations":{"summary":"errors, password=hunter2","api_token":"two words","__dashboardUid__":"abc"},
 		 "alerts":[],"health":"ok","lastError":"","state":"inactive","lastEvaluation":"2026-12-12T10:00:00Z"},
 		{"type":"recording","name":"service:errors:rate5m","query":"sum by (service) (rate(errors[5m]))","labels":{},"health":"ok","lastError":""},
 		{"type":"recording","name":"api:latency:p99","query":"histogram_quantile(0.99, ...)","labels":{"service":"api"},"health":"err","lastError":"query failed: url https://u:secret@db.example/","lastEvaluation":"0001-01-01T00:00:00Z"}
@@ -151,7 +151,7 @@ func TestRulesAreScopedAndMerged(t *testing.T) {
 	errorsRule := group.Rules[0]
 	want := api.Rule{
 		Type: "alerting", Name: "ApiErrors", Query: `sum(rate(errors{service="api"}[5m])) > 1`, For: "5m", KeepFiringFor: "2m",
-		Labels: map[string]string{"service": "api", "severity": "page"}, Annotations: map[string]string{"summary": "errors, password=[REDACTED]"},
+		Labels: map[string]string{"service": "api", "severity": "page"}, Annotations: map[string]string{"summary": "errors, password=[REDACTED]", "api_token": "[REDACTED]"},
 		Health: "ok", State: "inactive",
 	}
 	if !reflect.DeepEqual(errorsRule, want) {

@@ -266,7 +266,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 			alarm.StateReason = b.redactor.Redact(alarm.StateReason)
 			alarm.Rule = b.redactor.Redact(alarm.Rule)
 			for key, value := range alarm.Dimensions {
-				alarm.Dimensions[key] = b.redactor.Redact(value)
+				alarm.Dimensions[key] = b.redactor.RedactValue(key, value)
 			}
 			for j := range alarm.History {
 				alarm.History[j].Summary = b.redactor.Redact(alarm.History[j].Summary)
@@ -299,7 +299,7 @@ func (b *resourceRead) read(ctx context.Context) (api.Resources, bool, error) {
 				r := &bucket.Lifecycle[j]
 				r.ID, r.Prefix = b.redactor.Redact(r.ID), b.redactor.Redact(r.Prefix)
 				for key, value := range r.Tags {
-					r.Tags[key] = b.redactor.Redact(value)
+					r.Tags[key] = b.redactor.RedactValue(key, value)
 				}
 			}
 			data.Buckets[i] = bucket
@@ -348,7 +348,7 @@ func (b *resourceRead) parameterGroup(ctx context.Context, name string, cluster 
 		group.Kind = "cluster"
 	}
 	for _, p := range parameters {
-		p.Value = b.redactor.Redact(p.Value)
+		p.Value = b.redactor.RedactValue(p.Name, p.Value)
 		group.Parameters = append(group.Parameters, p)
 	}
 	return group, nil

@@ -38,3 +38,21 @@ func TestSeriesEncodesNaNAsNull(t *testing.T) {
 		t.Fatalf("got %s", encoded)
 	}
 }
+
+func TestLogSeriesRedactsLabels(t *testing.T) {
+	r, err := NewRedactor(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrix := func() model.Matrix {
+		return model.Matrix{{Metric: model.Metric{"password": "hunter2", "status": "500"}}}
+	}
+	series, _ := LogSeries(matrix(), 10, r)
+	if got := series[0].Labels; got["password"] != redacted || got["status"] != "500" {
+		t.Errorf("log series labels = %v", got)
+	}
+	series, _ = Series(matrix(), 10, true)
+	if got := series[0].Labels; got["password"] != "hunter2" {
+		t.Errorf("metric series labels = %v, want them unchanged", got)
+	}
+}

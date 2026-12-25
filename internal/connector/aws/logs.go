@@ -325,7 +325,7 @@ func (c *Client) rowLines(rows [][]resultField, r api.TimeRange, stats bool) ([]
 }
 
 func compactValue(value string) string {
-	if value == "" || strings.ContainsAny(value, " \t\n\"=") {
+	if value == "" || strings.ContainsAny(value, " \t\n\"'=&,;}") {
 		return strconv.Quote(value)
 	}
 	return value
@@ -334,12 +334,13 @@ func compactValue(value string) string {
 // valueColumns returns the stats columns other than bin() whose every non-empty value is a
 // number. A column that is numeric in some rows only, like latest(x), is a label column
 // throughout, so one group keeps one label set; an empty value, as of a missing aggregate,
-// does not decide.
+// does not decide. A column named like a secret is a label too: only labels are redacted.
 func valueColumns(rows [][]resultField) map[string]bool {
 	numeric := map[string]bool{}
 	for _, row := range rows {
 		for _, f := range row {
-			if strings.HasPrefix(f.name, "bin(") || f.value == "" {
+			secret := telemetry.SecretName(f.name) && !telemetry.TokenMeasure(f.name)
+			if strings.HasPrefix(f.name, "bin(") || f.value == "" || secret {
 				continue
 			}
 			_, err := strconv.ParseFloat(f.value, 64)
@@ -359,7 +360,7 @@ func valueColumns(rows [][]resultField) map[string]bool {
 // statsSeries turns stats rows into series. A row's time is its bin() bucket, or the end of
 // the range without bin(), as the statistic covers the whole range. Value columns become
 // series named by the column; other columns are the labels of the group. A numeric group-by
-// field therefore shows as a series of its own.
+// field therefore shows as a series of its own, unless it is named like a secret.
 func (c *Client) statsSeries(rows [][]resultField, valueColumns map[string]bool, r api.TimeRange) (model.Matrix, error) {
 	streams := map[model.Fingerprint]*model.SampleStream{}
 	for _, row := range rows {

@@ -30,6 +30,16 @@ func Series(matrix model.Matrix, maxSeries int, withPoints bool) (series []api.S
 	return series, truncated
 }
 
+// LogSeries is Series with points for a log query, whose labels can be fields of the lines and are
+// redacted like them.
+func LogSeries(matrix model.Matrix, maxSeries int, redactor *Redactor) (series []api.Series, truncated bool) {
+	series, truncated = Series(matrix, maxSeries, true)
+	for i := range series {
+		series[i].Labels = redactor.RedactLabels(series[i].Labels)
+	}
+	return series, truncated
+}
+
 // Summarize computes statistics over finite values only. NaN appears for example in a
 // ratio with no traffic and would make every statistic NaN.
 func Summarize(values []model.SamplePair) api.SeriesSummary {

@@ -258,9 +258,9 @@ func (f fakeResourceReader) BackupVaults(_ context.Context, _ authz.ResourceScop
 	return vaults, true, nil
 }
 
-// Bucket returns a lifecycle rule whose ID, prefix and tag value carry leak.
+// Bucket returns a lifecycle rule whose ID, prefix and tag values carry the secret of leak.
 func (f fakeResourceReader) Bucket(_ context.Context, _ authz.ResourceScope, name string) (api.Bucket, error) {
-	return api.Bucket{Name: name, Lifecycle: []api.LifecycleRule{{ID: leak, Prefix: leak, Tags: map[string]string{"k": leak}}}}, nil
+	return api.Bucket{Name: name, Lifecycle: []api.LifecycleRule{{ID: leak, Prefix: leak, Tags: map[string]string{"k": leak, "db_password": "hunter2"}}}}, nil
 }
 
 func readResources(t *testing.T, reader resourceReader, binding string, kinds ...string) (api.Resources, bool) {
