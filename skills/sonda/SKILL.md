@@ -354,8 +354,9 @@ The `postgres-sql` dialect is one read-only PostgreSQL statement on the service'
   `COSTS`, `SETTINGS`, `BUFFERS`, `SERIALIZE`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY` and
   `FORMAT`. Writes, `INTO`, row locks (`FOR UPDATE`), several statements, parameters (`$1`:
   write the values in), a string literal continued on the next line and functions such as
-  `set_config`, `nextval` or `pg_advisory_lock` are refused. A column named like a keyword (`update`) must be quoted; one named like a refused
-  function (`nextval`) is refused even quoted, since `alias.name` can call it: use `*`.
+  `set_config`, `nextval` or `pg_advisory_lock` are refused. A column named like a keyword
+  (`update`) must be quoted; one named like a refused function (`nextval`) is refused even
+  quoted, since `alias.name` can call it: use `*`.
 - At most `--limit` rows (default 200, at most 500) come back; `truncated` says there were
   more. Aggregate in SQL (`count(*)`, `GROUP BY`) instead of fetching rows.
 - `executionMs` is the time of the statement in the database. `EXPLAIN (ANALYZE, BUFFERS)`
