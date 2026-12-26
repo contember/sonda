@@ -250,6 +250,34 @@ func TestCheckRejects(t *testing.T) {
 	}
 }
 
+// The validator knows the whole schema of the role, so a suggestion could name what the rules hide.
+func TestCheckSuggestsNoNames(t *testing.T) {
+	s := loadFixture(t, "contember_reader.json")
+	cases := []struct {
+		name, query, vars, hidden string
+	}{
+		{"field", `{ listArticle(limit: 1) { secretNot } }`, "", "secretNote"},
+		{"field in filter", `{ listAuthor(limit: 1, filter: {emai: {eq: "x"}}) { id } }`, "", "email"},
+		{"argument", `{ listArticle(limi: 1) { id } }`, "", "limit"},
+		{"type", `{ listArticle(limit: 1) { ...F } } fragment F on Autho { id }`, "", "Author"},
+		{"enum value", `{ listArticle(limit: 1, filter: {status: {eq: publishe}}) { id } }`, "", "published"},
+		{"enum value as a string", `{ listArticle(limit: 1, filter: {status: {eq: "publishe"}}) { id } }`, "", "published"},
+		{"enum value in a variable", `query($f: ArticleWhere) { listArticle(limit: 1, filter: $f) { id } }`, `{"f": {"status": {"eq": "publishe"}}}`, "published"},
+		{"field in a variable", `query($f: AuthorWhere) { listAuthor(limit: 1, filter: $f) { id } }`, `{"f": {"emai": {"eq": "x"}}}`, "email"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Check(s, tc.query, []byte(tc.vars), testRules())
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if strings.Contains(err.Error(), tc.hidden) || strings.Contains(err.Error(), "Did you mean") {
+				t.Fatalf("error %q names %q", err, tc.hidden)
+			}
+		})
+	}
+}
+
 // A large flat query is rejected before validation, whose overlapping-fields step is
 // quadratic in the number of fields.
 func TestCheckRejectsLargeQueryQuickly(t *testing.T) {

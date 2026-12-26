@@ -14,6 +14,7 @@ import (
 	"github.com/vektah/gqlparser/v2/gqlerror"
 	"github.com/vektah/gqlparser/v2/parser"
 	"github.com/vektah/gqlparser/v2/validator"
+	validatorrules "github.com/vektah/gqlparser/v2/validator/rules"
 )
 
 // Rules restrict what a query may read and how much.
@@ -90,7 +91,7 @@ func Check(s *Schema, query string, variables []byte, rules Rules) (Result, erro
 	if rules.MaxFields > 0 && countFields(doc) > rules.MaxFields {
 		return Result{}, reject("the query selects more than %d fields", rules.MaxFields)
 	}
-	if errs := validator.Validate(s.ast, doc); len(errs) > 0 {
+	if errs := validator.ValidateWithRules(s.ast, doc, validationRules); len(errs) > 0 {
 		return Result{}, validationError(errs)
 	}
 	op, err := singleQuery(doc)
@@ -106,7 +107,7 @@ func Check(s *Schema, query string, variables []byte, rules Rules) (Result, erro
 	// Inlined variables can make the text fail where the written query did not, e.g. by
 	// nesting deeper than the parser allows. The message must not echo the query: it carries
 	// the filter values.
-	final, errs := gqlparser.LoadQuery(s.ast, normalized)
+	final, errs := gqlparser.LoadQueryWithRules(s.ast, normalized, validationRules)
 	if len(errs) > 0 {
 		return Result{}, validationError(errs)
 	}
@@ -145,6 +146,17 @@ func countFields(doc *ast.QueryDocument) int {
 	}
 	return total
 }
+
+// validationRules are the rules of the GraphQL specification without the "Did you mean" of names from
+// the schema: the validator does not know Rules, so it would suggest denied fields and hidden enums.
+var validationRules = func() *validatorrules.Rules {
+	set := validatorrules.NewDefaultRules()
+	set.ReplaceRule(validatorrules.FieldsOnCorrectTypeRule.Name, validatorrules.FieldsOnCorrectTypeRuleWithoutSuggestions.RuleFunc)
+	set.ReplaceRule(validatorrules.KnownArgumentNamesRule.Name, validatorrules.KnownArgumentNamesRuleWithoutSuggestions.RuleFunc)
+	set.ReplaceRule(validatorrules.KnownTypeNamesRule.Name, validatorrules.KnownTypeNamesRuleWithoutSuggestions.RuleFunc)
+	set.ReplaceRule(validatorrules.ValuesOfCorrectTypeRule.Name, validatorrules.ValuesOfCorrectTypeRuleWithoutSuggestions.RuleFunc)
+	return set
+}()
 
 func validationError(errs gqlerror.List) error {
 	messages := make([]string, 0, min(len(errs), 3))
