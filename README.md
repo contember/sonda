@@ -51,6 +51,30 @@ agent ──sonda CLI──► sonda-server ──► Sentry / Better Stack / Lo
 
 Sonda does not reason about incidents. The agent does; Sonda supplies the evidence.
 
+## Install the CLI
+
+macOS and Linux, on arm64 and amd64; run it again to upgrade:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/contember/sonda/main/install.sh | sh
+```
+
+It downloads the latest release, verifies its SHA-256 checksum and puts `sonda` in
+`~/.local/bin`, without sudo. On Windows, download `sonda_windows_amd64.exe` from the
+[releases](https://github.com/contember/sonda/releases) and save it as `sonda.exe` in a
+directory on `PATH`.
+
+With Go 1.26.12 or newer:
+
+```bash
+go install github.com/contember/sonda/cmd/sonda@latest
+```
+
+`sonda --version` prints the installed version. The macOS binaries are not signed by an
+Apple developer certificate. The install script is not affected, but macOS blocks a binary
+downloaded with a browser until you run
+`xattr -d com.apple.quarantine <file> && chmod +x <file>`.
+
 ## Quick start
 
 ```bash
@@ -582,6 +606,10 @@ go test ./internal/query -run Contember          # data queries against a real C
 ```
 
 The design and its trade-offs are in `docs/design.md`.
+
+A pushed tag `v<major>.<minor>.<patch>` releases the CLI: `.github/workflows/release.yml` builds
+the binaries, tests the install script with them and publishes the GitHub release. Never move a
+published tag, the Go module proxy keeps the first commit it saw; release a new version instead.
 
 ## License
 

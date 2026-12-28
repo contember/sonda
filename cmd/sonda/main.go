@@ -42,6 +42,7 @@ func newRootCmd() *cobra.Command {
 		Use:           "sonda",
 		Short:         "Query production telemetry and data through a Sonda server",
 		Long:          "Query production telemetry and data through a Sonda server.\n\nOutput is JSON when stdout is not a terminal, compact text otherwise.\nLog in with sonda auth login, or set SONDA_URL and SONDA_TOKEN.",
+		Version:       buildVersion(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
