@@ -1153,6 +1153,13 @@ Rules:
 
 - Deny by default. An unknown service and a forbidden service return the same error.
 - Discovery (`services`, `describe`) lists only services the identity has a grant for.
+- The exception is `/v1/access` for an identity with the requester role (section 11): it names
+  every project, environment, service and capability, without descriptions, sources or scopes.
+  The role is not a grant and is not part of the identity the authorization check gets, so no
+  other endpoint knows it: a service without a grant still answers `not_found` there. Without the
+  role, a request for access answers the same whether or not what it names exists.
+- Timed grants (`identity_timed_grants`) are read together with the others at authentication, only
+  while they last, so they end with the first request after their end.
 - Result handles belong to the identity that created them. Another identity gets `not_found`.
 - Rate limit (token bucket, burst of ten seconds' worth) and concurrency limit are per identity,
   in memory. Requests over either limit fail with `rate_limited` instead of queueing. A limiter
@@ -1821,6 +1828,8 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
 | `POST /v1/services/{s}/data/sql` | `data` | `{env, sql, limit}` → the statement, columns, redacted rows, `truncated`, `executionMs` (dialect `postgres-sql`) |
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
+| `/v1/access` | any token | The identity's own access and requests; the names of the whole catalogue for a requester. Filter: `project` |
+| `POST /v1/access/requests` | requester role | Ask an administrator for access |
 | `/v1/handshake/tls` | `handshake` | `host`, `port` (443 or 8443, default 443) → protocol, key exchange group, cipher suite, the served chain (at most 10, leaf first) with key algorithm and size, signature algorithm, issuer, validity and the leaf's names, and whether it verifies against the system roots |
 | `/v1/handshake/ssh` | `handshake` | `host`, `port` (1-65535, default 22) → banner, offered key exchanges and host key algorithms, and the host key of each type with its fingerprint |
 | `/v1/jwks` | `handshake` | `url` (https) → the fetched URL, the address connected to, each key's `kid`, `kty`, `alg`, `use`, `crv` and `keyBits`, and `privateMembers`; never the body or key material |
@@ -1955,6 +1964,8 @@ sonda data sql shop-db 'EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE cu
 sonda handshake tls www.example.com
 sonda handshake ssh git.example.com -p 2222
 sonda dashboard shop-api --source grafana
+sonda access list --project shop
+sonda access request shop -e production --capability logs,errors --reason "on call" --days 30
 ```
 
 - Config: `SONDA_URL` and `SONDA_TOKEN`, or `~/.config/sonda/config.yaml` written by `sonda auth login` with mode 0600; a wider mode is reported, and in a terminal Sonda offers to fix it.
@@ -1997,6 +2008,9 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
   time and which one this process signs with; add a key, remove one that is neither the newest
   nor the signing key. Private keys are never shown.
 
+- **Requests**: pending access requests, oldest first, and the last 50 decided. A request's page
+  approves or refuses it.
+
 The look follows the Fabrika admin kit (`@fabrika/ui`): sidebar shell, page headers, bordered
 tables, pills; light and dark by `prefers-color-scheme`. One stylesheet, no build step.
 
@@ -2028,6 +2042,23 @@ Rules:
   The token outlives the session, so creating it needs a session opened at most 15 minutes ago,
   and refreshing the session's tokens does not count as a sign-in. Pages that show a token are
   kept out of htmx's history cache in the browser's storage.
+- Access requests (`internal/access`). The requester role (`identity_requesters`) is given per
+  identity by an administrator. A request (`access_requests`) names one project environment and
+  capabilities some service configures there, permanent or for 7, 30 or 90 days, with a required
+  reason of at most 1,000 characters. `data` (granted per service) and server-wide capabilities
+  cannot be requested. An identity has one pending request per project environment and at most 10
+  in total, which also bounds the notices. The identity comes from the session or the token,
+  never from the request; one sent with a token is marked, as an agent may have written it, and
+  its reason is shown as plain text.
+- Approval is an administrator's form post and exists nowhere in the token API. It can only narrow:
+  capabilities outside the request or a longer time are refused, and each capability is checked
+  against the configuration again. The decision and its grants are one transaction. Permanent
+  access becomes ordinary grants. Timed access has its own table, which an older Sonda ignores, so
+  a rollback closes it instead of making it permanent; the grant editor does not touch it. A timed
+  approval never shortens one that lasts longer, and a permanent one replaces it. The audit
+  entry of a decision says what was granted to whom.
+- A new request posts one message to `admin.request_webhook`, in the background: only a link, as
+  the channel's readers may not know the catalogue. The webhook URL is a secret and never logged.
 - The admin token is the break-glass, read only from the config. Its sessions are full
   administrators, bound to a hash of the token, so changing the token ends them.
 - Sessions are rows in `admin_sessions` keyed by the SHA-256 of a random cookie value, valid
