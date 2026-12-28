@@ -110,6 +110,9 @@ func TestAccessRequests(t *testing.T) {
 		if got := timed(); len(got) != 0 {
 			t.Errorf("still open at its end: %+v", got)
 		}
+		if err := st.EndTimedGrant(ctx, "alice", logs); !errors.Is(err, identities.ErrNotFound) {
+			t.Errorf("ending what ended by itself: %v", err)
+		}
 
 		// A permanent grant replaces a timed one.
 		for _, days := range []int{7, 0} {

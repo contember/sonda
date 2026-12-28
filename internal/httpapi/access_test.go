@@ -52,14 +52,7 @@ func TestAccessListAndRequest(t *testing.T) {
 	if !list.Data.Requester || i < 0 || !slices.Equal(list.Data.Targets[i].Requestable, []api.Capability{api.CapabilityLogs}) || len(list.Data.Targets[i].Granted) != 0 || !slices.Equal(list.Data.Targets[i].Capabilities, []api.Capability{api.CapabilityLogs}) {
 		t.Errorf("with the role: %+v", list.Data)
 	}
-	// The role opens names only.
 	var refused api.ErrorResponse
-	for _, path := range []string{"/v1/services/billing/logs/fields"} {
-		if status := env.call(t, "single-token", "GET", path, nil, &refused); status != http.StatusNotFound {
-			t.Errorf("GET %s with the role: status %d", path, status)
-		}
-	}
-
 	forOther := ask("billing")
 	forOther["identity"] = "other"
 	if status := env.call(t, "single-token", "POST", "/v1/access/requests", forOther, &refused); status != http.StatusBadRequest {
@@ -124,5 +117,22 @@ func TestTimedAccessOpensAndEnds(t *testing.T) {
 	time.Sleep(time.Until(approvedAt.Add(7*24*time.Hour)) + 10*time.Millisecond)
 	if status := describe(); status != http.StatusNotFound {
 		t.Errorf("after its end: status %d", status)
+	}
+}
+
+func TestRequesterRoleOpensNamesOnly(t *testing.T) {
+	env := newTestEnv(t)
+	st, err := store.Open(env.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetRequester(context.Background(), "single", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", "/overview", "/errors", "/metrics", "/logs/fields", "/data/schema"} {
+		if status := env.call(t, "single-token", "GET", "/v1/services/billing"+path, nil, nil); status != http.StatusNotFound {
+			t.Errorf("GET %s: status %d", path, status)
+		}
 	}
 }

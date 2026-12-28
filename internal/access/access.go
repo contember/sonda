@@ -246,10 +246,13 @@ func cleanText(text string) string {
 	return strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
 }
 
-// validText refuses control characters, which could rewrite what a terminal shows.
+// validText refuses characters that change how the text around them is shown: control characters
+// in a terminal, bidirectional ones anywhere.
 func validText(text string, limit int) bool {
 	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= limit &&
-		!strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' })
+		!strings.ContainsFunc(text, func(r rune) bool {
+			return unicode.Is(unicode.Bidi_Control, r) || (unicode.IsControl(r) && r != '\n' && r != '\t')
+		})
 }
 
 // Approve grants what an administrator chose of a pending request, which may be less than was

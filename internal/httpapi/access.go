@@ -25,14 +25,14 @@ func (s *Server) listAccess(r *http.Request) (any, error) {
 		}
 		result.Targets = append(result.Targets, accessTarget(target))
 	}
-	if project != "" && len(result.Targets) == 0 {
-		return nil, apierr.NotFound("project %q not found", project)
-	}
 	for _, request := range overview.Requests {
 		if project != "" && request.Project != project {
 			continue
 		}
 		result.Requests = append(result.Requests, accessRequest(request))
+	}
+	if project != "" && len(result.Targets) == 0 && len(result.Requests) == 0 {
+		return nil, apierr.NotFound("project %q not found", project)
 	}
 	return api.Response[api.Access]{Data: result}, nil
 }

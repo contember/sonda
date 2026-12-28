@@ -38,6 +38,16 @@ func TestNoticeOnlyLinksTheRequest(t *testing.T) {
 	if err := n.post(12); err == nil || strings.Contains(err.Error(), "webhook-secret") {
 		t.Errorf("error %v", err)
 	}
+	redirected := false
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected = true }))
+	defer target.Close()
+	moved := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
+	defer moved.Close()
+	n.webhook = moved.URL + "/services/webhook-secret"
+	if err := n.post(12); err == nil || redirected {
+		t.Errorf("followed a redirect: %v, error %v", redirected, err)
+	}
+	n.webhook = server.URL + "/services/webhook-secret"
 	server.Close()
 	if err := n.post(12); err == nil || strings.Contains(err.Error(), "webhook-secret") {
 		t.Errorf("error %v", err)

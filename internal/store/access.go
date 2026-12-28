@@ -270,9 +270,9 @@ func (s *Store) SetRequester(ctx context.Context, identity string, requester boo
 
 const deleteTimedGrant = `DELETE FROM identity_timed_grants WHERE identity = $1 AND project = $2 AND environment = $3 AND capability = $4`
 
-// EndTimedGrant ends a timed grant now; identities.ErrNotFound means there is none.
+// EndTimedGrant ends a timed grant now; identities.ErrNotFound means none lasts.
 func (s *Store) EndTimedGrant(ctx context.Context, identity string, g identities.Grant) error {
-	result, err := s.db.ExecContext(ctx, deleteTimedGrant, identity, g.Project, g.Environment, string(g.Capability))
+	result, err := s.db.ExecContext(ctx, deleteTimedGrant+` AND expires_at > $5`, identity, g.Project, g.Environment, string(g.Capability), s.now().UnixMilli())
 	return requireOneRow(result, err)
 }
 

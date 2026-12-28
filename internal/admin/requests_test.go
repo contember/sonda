@@ -85,7 +85,7 @@ func TestOnlyARequesterSeesTheCatalogueAndRequests(t *testing.T) {
 	before := env.identity(t, "alice").ActiveGrants()
 	admin.post(t, "/admin/identities/alice/requester", url.Values{"requester": {"on"}})
 	_, body := env.get(t, "/admin/me/access")
-	if !strings.Contains(body, "worker") || strings.Contains(body, "app=") || strings.Contains(body, "loki") {
+	if !strings.Contains(body, "worker") || !strings.Contains(body, `<span class="pill">data</span>`) || strings.Contains(body, "app=") || strings.Contains(body, "loki") {
 		t.Errorf("catalogue:\n%s", body)
 	}
 	if after := env.identity(t, "alice").ActiveGrants(); !slices.Equal(before, after) {
@@ -131,6 +131,7 @@ func TestRejectsInvalidAccessRequests(t *testing.T) {
 		"undocumented days":  {"days": {"8"}},
 		"every project":      {"project": {"*"}},
 		"control characters": {"reason": {"on\x1b[2Jcall"}},
+		"reordered text":     {"reason": {"on \u202ecall"}},
 		"unknown env":        {"environment": {"*"}},
 		"unparsable request": {"days": {"soon"}},
 	} {
