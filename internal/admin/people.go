@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/contember/sonda/internal/identities"
@@ -19,6 +20,9 @@ const (
 	signInCookie = "sonda_admin_signin"
 	signInTTL    = 10 * 60
 	maxSubject   = 200
+	// tokenSignInMaxAge is how old a sign-in may be for a person to create their token: the token
+	// outlives the session, so a stolen session alone should not be enough.
+	tokenSignInMaxAge = 15 * time.Minute
 )
 
 func (h *Handler) clientMetadata(w http.ResponseWriter, _ *http.Request) {
@@ -195,9 +199,15 @@ type accessPage struct {
 	Admin    bool
 	Grants   []grantSummary
 	Access   []grantSummary
+	// CanCreateToken is false when the sign-in is too old to create a token.
+	CanCreateToken bool
 }
 
 func (h *Handler) myAccess(w http.ResponseWriter, r *http.Request) {
+	h.renderMyAccess(w, r, http.StatusOK, "")
+}
+
+func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status int, message string) {
 	a := actorFrom(r.Context())
 	// Only an administrator has no identity: break-glass, or by role without a link.
 	if a.breakGlass || a.person.Identity == "" {
@@ -209,8 +219,33 @@ func (h *Handler) myAccess(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
-	page := accessPage{Identity: identity.Name, Admin: a.admin(), Grants: h.summarizeGrants(identity.Grants), Access: h.coverage(identity.Grants)}
-	h.render(w, r, http.StatusOK, "me", view{Title: "My access", Lead: "What your Sonda identity may query. An administrator changes it.", Nav: "me", Data: page})
+	page := accessPage{
+		Identity:       identity.Name,
+		Admin:          a.admin(),
+		Grants:         h.summarizeGrants(identity.Grants),
+		Access:         h.coverage(identity.Grants),
+		CanCreateToken: h.signedInRecently(a),
+	}
+	h.render(w, r, status, "me", view{Title: "My access", Lead: "What your Sonda identity may query. An administrator changes it.", Nav: "me", Error: message, Data: page})
+}
+
+func (h *Handler) signedInRecently(a actor) bool {
+	return h.now().Sub(a.signedInAt) <= tokenSignInMaxAge
+}
+
+// createOwnToken gives the signed-in person a new token of their own identity. The identity
+// comes from the session only, never from the request.
+func (h *Handler) createOwnToken(w http.ResponseWriter, r *http.Request) {
+	a := actorFrom(r.Context())
+	if a.breakGlass || a.person.Identity == "" {
+		redirect(w, r, "/admin/identities")
+		return
+	}
+	if !h.signedInRecently(a) {
+		h.renderMyAccess(w, r, http.StatusUnprocessableEntity, "Your sign-in is too old to create a token. Sign in again.")
+		return
+	}
+	h.replaceToken(w, r, a.person.Identity, true)
 }
 
 // coverage lists the capabilities the grants open with the current configuration, by service

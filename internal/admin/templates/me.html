@@ -29,4 +29,22 @@
   <div class="card-body"><p class="muted">Your grants open nothing in the current configuration.</p></div>
   {{end}}
 </section>
+<section class="card">
+  <div class="card-header"><h2 class="card-title">Use Sonda from your terminal</h2></div>
+  <div class="card-body">
+    <p class="muted">1. Install the command line tool on macOS or Linux:</p>
+<pre class="code"><code>curl -fsSL https://raw.githubusercontent.com/contember/sonda/main/install.sh | sh</code></pre>
+    {{if .CanCreateToken}}
+    <p class="muted">2. Create your token. The next page shows it once, with the command to log in. A token you already have stops working immediately, also for your agents and other computers.</p>
+    <form method="post" action="/admin/me/token" hx-confirm="Create a new token? The token you have now stops working immediately.">
+      <div class="actions"><button type="submit" class="button">Create token</button></div>
+    </form>
+    {{else}}
+    <p class="muted">2. Create your token. For that, sign in again: your last sign-in is more than 15 minutes old.</p>
+    <form method="post" action="/admin/oauth/start" hx-boost="false">
+      <div class="actions"><button type="submit" class="button">Sign in again</button></div>
+    </form>
+    {{end}}
+  </div>
+</section>
 {{end}}
