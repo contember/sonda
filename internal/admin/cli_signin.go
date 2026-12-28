@@ -133,11 +133,26 @@ func (h *Handler) approveCLISignIn(w http.ResponseWriter, r *http.Request) {
 		h.renderCLISignIn(w, r, http.StatusUnprocessableEntity, "Your sign-in is too old to approve this. Sign in again.")
 		return
 	}
-	if !cli.MatchesCode(r.PostFormValue("code")) {
-		h.renderCLISignIn(w, r, http.StatusUnprocessableEntity, "The code does not match. Type the one your terminal shows now.")
+	// The configured address, not the request's Host header: the code is bound to this server.
+	origin, err := token.Origin(h.cfg.Admin.OAuth.URL)
+	if err != nil {
+		h.serverError(w, err)
 		return
 	}
-	err := h.store.AddToken(r.Context(), a.person, store.Token{Request: *cli, CreatedAt: h.now()}, r.PostFormValue("replace") == "on")
+	ok, err := cli.MatchesCode(origin, r.PostFormValue("code"))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		h.renderCLISignIn(w, r, http.StatusUnprocessableEntity, "The code does not match. Type the one your terminal shows now, and check that it signs in to "+origin+".")
+		return
+	}
+	replace := r.PostFormValue("replace") == "on"
+	if replace {
+		noteDetail(r, "token "+cli.Name+", ending earlier ones of that name")
+	}
+	err = h.store.AddToken(r.Context(), a.person, store.Token{Request: *cli, CreatedAt: h.now()}, replace)
 	switch {
 	case errors.Is(err, store.ErrTokenExists):
 		h.renderCLISignIn(w, r, http.StatusUnprocessableEntity, "This sign-in was already approved. If your terminal still waits, run sonda auth login again.")
@@ -189,7 +204,9 @@ func (h *Handler) endToken(w http.ResponseWriter, r *http.Request, identity, nex
 		h.serverError(w, err)
 		return
 	}
-	noteDetail(r, "token "+name)
-	h.log.Info("command line sign-in ended", "identity", identity, "name", name)
+	if name != "" {
+		noteDetail(r, "token "+name)
+		h.log.Info("command line sign-in ended", "identity", identity, "name", name)
+	}
 	redirect(w, r, next)
 }

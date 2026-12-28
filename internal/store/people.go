@@ -83,9 +83,6 @@ func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 		if err != nil {
 			return err
 		}
-		if err := endPersonTokens(ctx, tx, p); err != nil {
-			return err
-		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM identity_people WHERE identity = $1`, p.Identity); err != nil {
 			return err
 		}
@@ -94,7 +91,10 @@ func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 		if s.isUniqueViolation(err) {
 			return ErrSubjectTaken
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return deleteStaleTokens(ctx, tx, p)
 	})
 }
 

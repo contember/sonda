@@ -3,6 +3,7 @@
 package token
 
 import (
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -67,30 +68,56 @@ func ParseHash(encoded string) (Hash, error) {
 	return Hash(raw), nil
 }
 
+// codeIterations makes a code slow to compute. A server that a person signs in to by mistake
+// learns the code at once; it must not find another token with the same code at the real server
+// while the person is typing.
+const codeIterations = 200_000
+
 // Code is what the terminal shows and the person types in the browser. It proves that they see
-// the terminal that asks; it is derived from the hash in the link and is no secret.
-func (r Request) Code() string {
+// the terminal that asks, and that the terminal talks to the server at origin: a code made for
+// another server does not match, so that server cannot have its request approved at this one.
+func (r Request) Code(origin string) (string, error) {
+	key, err := pbkdf2.Key(sha256.New, string(r.Hash[:]), []byte("sonda sign-in code "+origin), codeIterations, 8)
+	if err != nil {
+		return "", err
+	}
 	code := make([]byte, 0, 9)
-	for i, b := range r.Hash[:8] {
+	for i, b := range key {
 		if i == 4 {
 			code = append(code, '-')
 		}
 		code = append(code, codeAlphabet[int(b)%len(codeAlphabet)])
 	}
-	return string(code)
+	return string(code), nil
 }
 
 // MatchesCode ignores case, spaces and dashes in what the person typed.
-func (r Request) MatchesCode(typed string) bool {
-	clean := func(s string) string {
-		return strings.Map(func(c rune) rune {
-			if c == '-' || unicode.IsSpace(c) {
-				return -1
-			}
-			return unicode.ToUpper(c)
-		}, s)
+func (r Request) MatchesCode(origin, typed string) (bool, error) {
+	code, err := r.Code(origin)
+	return err == nil && cleanCode(typed) == cleanCode(code), err
+}
+
+func cleanCode(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c == '-' || unicode.IsSpace(c) {
+			return -1
+		}
+		return unicode.ToUpper(c)
+	}, s)
+}
+
+// Origin is the scheme, host and port of an http or https address, in one form for the CLI and
+// the server.
+func Origin(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return "", fmt.Errorf("%q is not an http or https address", address)
 	}
-	return clean(typed) == clean(r.Code())
+	host := strings.ToLower(u.Host)
+	if port := u.Port(); port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		host = strings.TrimSuffix(strings.TrimSuffix(host, port), ":")
+	}
+	return u.Scheme + "://" + host, nil
 }
 
 // ValidateName accepts printable text only: the name comes from a link and is shown in the

@@ -111,11 +111,11 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	managed.HandleFunc("POST /admin/identities/{name}/requester", h.setRequester)
 	managed.HandleFunc("POST /admin/identities/{name}/limits", h.updateLimits)
 	managed.HandleFunc("POST /admin/identities/{name}/token", h.rotateToken)
+	managed.HandleFunc("POST /admin/identities/{name}/tokens/end", h.endIdentityToken)
 	managed.HandleFunc("POST /admin/identities/{name}/delete", h.deleteIdentity)
 	if client != nil {
 		authed.HandleFunc("GET "+CLISignInPath, h.showCLISignIn)
 		authed.HandleFunc("POST "+CLISignInPath, h.approveCLISignIn)
-		managed.HandleFunc("POST /admin/identities/{name}/tokens/end", h.endIdentityToken)
 		managed.HandleFunc("POST /admin/identities/{name}/person", h.linkPerson)
 		managed.HandleFunc("POST /admin/identities/{name}/person/delete", h.unlinkPerson)
 	}

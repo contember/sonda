@@ -1,7 +1,7 @@
 {{define "content"}}
 {{if .Issuer}}
 <div class="form">
-  {{with .CLI}}<p class="muted">Sign in to connect the command line tool on <strong>{{.Name}}</strong>.</p>{{end}}
+  {{with .CLI}}<p class="muted">Sign in to connect the command line tool. The link calls the computer {{.Name}}.</p>{{end}}
   <form method="post" action="/admin/oauth/start" hx-boost="false">
     {{with .CLI}}{{template "cli-request" .}}{{end}}
     <button type="submit" class="button">Sign in with {{.Issuer}}</button>

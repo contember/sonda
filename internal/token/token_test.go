@@ -43,22 +43,53 @@ func TestParseRequestRefuses(t *testing.T) {
 }
 
 func TestCode(t *testing.T) {
+	const origin = "https://sonda.example.com"
 	_, hash := New()
 	request := Request{Hash: hash}
-	code := request.Code()
+	codeOf := func(r Request, origin string) string {
+		t.Helper()
+		code, err := r.Code(origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	code := codeOf(request, origin)
 	if !regexp.MustCompile(`^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$`).MatchString(code) {
 		t.Errorf("code %q", code)
 	}
 	for _, typed := range []string{code, strings.ToLower(code), " " + strings.ReplaceAll(code, "-", " ") + " "} {
-		if !request.MatchesCode(typed) {
-			t.Errorf("%q does not match %q", typed, code)
+		if ok, err := request.MatchesCode(origin, typed); !ok || err != nil {
+			t.Errorf("%q does not match %q: %v", typed, code, err)
 		}
 	}
 	other := request
 	other.Hash[0]++
-	for _, typed := range []string{"", "-", code[:8], code + "A", other.Code()} {
-		if request.MatchesCode(typed) {
+	for _, typed := range []string{"", "-", code[:8], code + "A", codeOf(other, origin), codeOf(request, "https://sonda.evil.example")} {
+		if ok, _ := request.MatchesCode(origin, typed); ok {
 			t.Errorf("%q matches %q", typed, code)
+		}
+	}
+}
+
+func TestOrigin(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://Sonda.Example.com/":      "https://sonda.example.com",
+		"https://sonda.example.com:443/x": "https://sonda.example.com",
+		"http://localhost:80":             "http://localhost",
+		"http://localhost:8080/?a=b":      "http://localhost:8080",
+		"http://sonda.example.com:443":    "http://sonda.example.com:443",
+		"http://[::1]:8080":               "http://[::1]:8080",
+		"http://[::1]":                    "http://[::1]",
+		"https://me@sonda.example.com":    "https://sonda.example.com",
+	} {
+		if got, err := Origin(address); err != nil || got != want {
+			t.Errorf("Origin(%q) = %q, %v, want %q", address, got, err, want)
+		}
+	}
+	for _, address := range []string{"", "sonda.example.com", "file:///etc/passwd", "https://", "https://:443"} {
+		if got, err := Origin(address); err == nil {
+			t.Errorf("Origin(%q) = %q", address, got)
 		}
 	}
 }

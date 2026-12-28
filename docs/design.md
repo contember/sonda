@@ -46,7 +46,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Trace visibility | Spans of services without a `traces` grant become stubs | Reject traces that cross services; return them in full | A trace is useful only as a whole. Stubs show where time went without revealing names, attributes or events. |
 | Configuration | Sources, services and limits in one YAML file, loaded at startup | Everything in a database | Reviewable in git. These change rarely and define the security boundary (bindings). |
 | Identities | In the identity store, managed at runtime in the admin UI | In the YAML file | Tokens are created, rotated and revoked often; a restart for each change is impractical. |
-| Browser sign-in of the CLI | The CLI makes the token, puts its SHA-256 in a link, and a signed-in person approves the hash after typing the code the terminal shows; the CLI polls with the token | A redirect to a port on localhost; a device code issued by Sonda (RFC 8628) | A localhost redirect fails over SSH and in containers, where agents run. Issuing device codes needs an open endpoint that writes rows. Here the server keeps nothing until a person approves, and never sees the token before the CLI uses it. The remaining risk is that of any device flow (section 11). |
+| Browser sign-in of the CLI | The CLI makes the token, puts its SHA-256 in a link, and a signed-in person approves the hash after typing the code the terminal shows; the CLI polls with the token | A redirect to a port on localhost; a device code issued by Sonda (RFC 8628) | A localhost redirect fails over SSH and in containers, where agents run. Issuing device codes needs an open endpoint that writes rows. Here the server keeps nothing until a person approves, and the token never reaches a browser. The remaining risk is that of any device flow (section 11). |
 | Identity store | `identities.Store` interface, implemented by `store` for SQLite and Postgres | SQLite only | Another database can be added without touching `authz` or the UI. |
 | Admin UI | Server-rendered `html/template` + htmx, embedded in `sonda-server` | React SPA | No JS toolchain, one binary. The UI is a few forms and tables. |
 | Provider secrets | Environment variable references in YAML (`${NAME}`, or a file named by `NAME_FILE`); the AWS default credential chain | Encrypted in the database | No key management in v1. An encryption key would sit next to the database anyway. A credential written into the file is accepted but warned about by `check` and `serve`. |
@@ -2051,15 +2051,21 @@ Rules:
 - Browser sign-in of the CLI. The link carries the token's SHA-256 and a name of the computer;
   neither is a secret. The person types a code derived from the hash, which the page does not
   show, in a session opened at most 15 minutes ago; the identity comes from the session only.
-  The code makes sure they look at the terminal that asks. It does not stop an attacker who gets
+  The code makes sure they look at the terminal that asks, and that it asks this server: it is
+  derived from the hash and the server's address (`admin.oauth.url`, and `--url` in the CLI).
+  Every poll sends the token, so a server at a mistyped or planted address knows it and could
+  relay the request to the real Sonda; there the code does not match. PBKDF2 with 200,000
+  iterations keeps such a server from finding another token with the same 40-bit code in the
+  minutes it has. The CLI also refuses a page at another address than `--url`. The code does not stop an attacker who gets
   a person to open a link and also type a code; the page warns about that, the approval is in the
   audit log with the computer's name, and the token is listed and can be ended. The request
   survives the person's sign-in in the login form and the attempt's cookie, always as parsed
   parts from which the page's address is rebuilt, so it is no open redirect.
 - Approved tokens are rows of `identity_tokens`, a separate table that an older Sonda ignores, so a
   rollback refuses them. They do not expire, like an identity's own token. They end one by one,
-  with the identity, and with the person's link: approving locks the link's row, so none appears
-  after an unlink. A hash that exists already is refused.
+  with the identity, and with the person's link: a token works only while the person who approved
+  it is linked, whichever version removed the link. Without `admin.oauth` they keep working, and
+  an administrator still sees and ends them. A hash that exists already is refused.
 - `GET /v1/sign-in` answers without a valid token. Polls before the approval are not audited: they
   say nothing but the public address, and there is no guessing a 256-bit token.
 - Access requests (`internal/access`). The requester role (`identity_requesters`) is given per

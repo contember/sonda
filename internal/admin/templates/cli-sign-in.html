@@ -14,7 +14,7 @@
 {{else}}
   <div class="card-header"><h2 class="card-title">Connect <strong>{{.Request.Name}}</strong> as <code>{{.Identity}}</code></h2></div>
   <div class="card-body">
-    <div class="alert alert-warning">Go on only if you, or an agent working for you, ran <code>sonda auth login</code> just now. If anyone else sent you this link or a code, close the page: they would get your access.</div>
+    <div class="alert alert-warning">Go on only if you, or an agent working for you, ran <code>sonda auth login</code> just now. If anyone else sent you this link or a code, close the page: they would get your access. The name of the computer comes from the link too.</div>
     {{if .Recent}}
     <form class="form" method="post" action="/admin/cli">
       {{template "cli-request" .Request}}
@@ -22,7 +22,7 @@
         <span class="field-label">Code from your terminal</span>
         <input class="input" name="code" required autofocus maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
       </label>
-      {{if .Replaces}}<label class="check-field"><input type="checkbox" name="replace" checked> End the earlier sign-in of {{.Request.Name}}. Keep it only if another computer has the same name.</label>{{end}}
+      {{if .Replaces}}<label class="check-field"><input type="checkbox" name="replace" checked> End all earlier sign-ins named {{.Request.Name}}. Uncheck if another computer has the same name.</label>{{end}}
       <div class="actions"><button type="submit" class="button">Connect</button></div>
     </form>
     {{else}}

@@ -172,10 +172,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS access_requests_pending
 	ON access_requests (identity, project, environment) WHERE status = 'pending';
 
 -- Tokens a person approved in the browser for the command line tool, next to the identity's own
--- token. They end with the person's link. A separate table, so an older Sonda ignores them.
+-- token. One works only while the person who approved it (issuer, subject) is linked, so an unlink
+-- by an older Sonda, which ignores this table, ends it too.
 CREATE TABLE IF NOT EXISTS identity_tokens (
 	token_sha256 BLOB PRIMARY KEY,
 	identity     TEXT NOT NULL REFERENCES identities (name) ON DELETE CASCADE,
+	issuer       TEXT NOT NULL,
+	subject      TEXT NOT NULL,
 	name         TEXT NOT NULL,
 	created_at   INTEGER NOT NULL
 );

@@ -251,12 +251,13 @@ func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fi
 			}
 		}
 	}
-	if h.signin == nil {
-		return page, nil
-	}
+	// Shown without admin.oauth too: the tokens keep working when it is removed.
 	page.Tokens.EndURL = "/admin/identities/" + identity.Name + "/tokens/end"
 	if page.Tokens.Tokens, err = h.store.Tokens(r.Context(), identity.Name); err != nil {
 		return page, err
+	}
+	if h.signin == nil {
+		return page, nil
 	}
 	person, err := h.store.PersonByIdentity(r.Context(), identity.Name)
 	if errors.Is(err, store.ErrPersonNotFound) {

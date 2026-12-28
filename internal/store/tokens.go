@@ -12,6 +12,10 @@ import (
 // maxTokens bounds the tokens of one identity.
 const maxTokens = 20
 
+// liveTokens joins the tokens to the links that keep them working.
+const liveTokens = `identity_tokens t JOIN identity_people p
+	ON p.identity = t.identity AND p.issuer = t.issuer AND p.subject = t.subject`
+
 var (
 	ErrTokenExists   = errors.New("token already exists")
 	ErrTooManyTokens = errors.New("the identity has too many tokens")
@@ -23,9 +27,9 @@ type Token struct {
 	CreatedAt time.Time
 }
 
-// Tokens returns the identity's approved tokens, oldest first, without its own token.
+// Tokens returns the identity's approved tokens that work, oldest first, without its own token.
 func (s *Store) Tokens(ctx context.Context, identity string) ([]Token, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT token_sha256, name, created_at FROM identity_tokens WHERE identity = $1 ORDER BY created_at, name`, identity)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.token_sha256, t.name, t.created_at FROM `+liveTokens+` WHERE t.identity = $1 ORDER BY t.created_at, t.name`, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +67,9 @@ func (s *Store) AddToken(ctx context.Context, person Person, t Token, replace bo
 		} else if n == 0 {
 			return ErrPersonNotFound
 		}
+		if err := deleteStaleTokens(ctx, tx, person); err != nil {
+			return err
+		}
 		var taken int
 		if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM identities WHERE token_sha256 = $1)
 			+ (SELECT COUNT(*) FROM identity_tokens WHERE token_sha256 = $1)`, t.Hash[:]).Scan(&taken); err != nil {
@@ -83,8 +90,8 @@ func (s *Store) AddToken(ctx context.Context, person Person, t Token, replace bo
 		if count >= maxTokens {
 			return ErrTooManyTokens
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO identity_tokens (token_sha256, identity, name, created_at) VALUES ($1, $2, $3, $4)`,
-			t.Hash[:], person.Identity, t.Name, t.CreatedAt.UnixMilli())
+		_, err = tx.ExecContext(ctx, `INSERT INTO identity_tokens (token_sha256, identity, issuer, subject, name, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+			t.Hash[:], person.Identity, person.Issuer, person.Subject, t.Name, t.CreatedAt.UnixMilli())
 		if s.isUniqueViolation(err) {
 			return ErrTokenExists
 		}
@@ -102,17 +109,8 @@ func (s *Store) EndToken(ctx context.Context, identity string, hash token.Hash) 
 	return name, err
 }
 
-// endPersonTokens ends the tokens approved by whoever is linked to p.Identity now, unless that is
-// p. It locks the link first, as AddToken does.
-func endPersonTokens(ctx context.Context, tx *sql.Tx, p Person) error {
-	var issuer, subject string
-	err := tx.QueryRowContext(ctx, `UPDATE identity_people SET created_at = created_at WHERE identity = $1 RETURNING issuer, subject`, p.Identity).Scan(&issuer, &subject)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && issuer == p.Issuer && subject == p.Subject) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM identity_tokens WHERE identity = $1`, p.Identity)
+// deleteStaleTokens deletes the tokens that somebody else than the linked person p approved.
+func deleteStaleTokens(ctx context.Context, tx *sql.Tx, p Person) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM identity_tokens WHERE identity = $1 AND NOT (issuer = $2 AND subject = $3)`, p.Identity, p.Issuer, p.Subject)
 	return err
 }

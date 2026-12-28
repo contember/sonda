@@ -24,7 +24,7 @@ const selectIdentities = `SELECT ` + identityColumns + `, max_metric_points FROM
 
 func (s *Store) FindByTokenHash(ctx context.Context, hash [sha256.Size]byte) (identities.Identity, error) {
 	return s.getIdentity(ctx, selectIdentities+` WHERE token_sha256 = $1
-		OR name = (SELECT identity FROM identity_tokens WHERE identity_tokens.token_sha256 = $1)`, hash[:])
+		OR name = (SELECT t.identity FROM `+liveTokens+` WHERE t.token_sha256 = $1)`, hash[:])
 }
 
 func (s *Store) Get(ctx context.Context, name string) (identities.Identity, error) {

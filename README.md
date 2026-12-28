@@ -521,9 +521,9 @@ served.
   there and types the code the terminal shows. The tool makes the token itself and sends only its
   SHA-256, so the token never passes through the browser or a hand-over. Each computer gets a token
   of its own, up to 20 per identity, listed on *My access* and on the identity's page, where one
-  can be ended without touching the others. Over SSH, or for an agent with `--web`, the link is
-  only printed. The person's account must be linked to an identity, and the sign-in at most 15
-  minutes old. Type a code only from a terminal that you, or an agent working for you,
+  can be ended without touching the others. Over SSH, or for an agent without a terminal
+  (`--web`), the link is only printed. The person's account must be linked to an identity, and the sign-in at most 15
+  minutes old. `--url` must be the address in `admin.oauth.url`: the code is bound to it. Type a code only from a terminal that you, or an agent working for you,
   started: whoever started it gets your access.
 - **Token to copy.** For a tool without a browser sign-in, the person can create the identity's own
   token on *My access*. It is shown once, and the identity's previous own token stops working.
@@ -574,7 +574,8 @@ admin:
 
 A Sonda from before access requests refuses to start with `request_webhook`: remove it before going
 back to one. Such a Sonda ignores temporary access, so it closes until the upgrade. A Sonda from
-before the browser sign-in of the command line tool likewise refuses the tokens it created.
+before the browser sign-in of the command line tool refuses the tokens it created. They work again
+after the upgrade, unless the person was unlinked meanwhile.
 
 ### Pages
 
@@ -606,8 +607,8 @@ The UI is server-rendered with htmx and embedded in `sonda-server`.
 
 ## HTTP API
 
-The CLI is a thin client over the API in `api/`. All endpoints need
-`Authorization: Bearer <token>`.
+The CLI is a thin client over the API in `api/`. All endpoints but
+`GET /v1/sign-in` need `Authorization: Bearer <token>`.
 
 | Endpoint | Capability |
 |---|---|

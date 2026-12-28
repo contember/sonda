@@ -20,6 +20,9 @@ import (
 // errNoBrowserSignIn: the server is older than the browser sign-in or has no admin.oauth.
 var errNoBrowserSignIn = errors.New("this Sonda server has no browser sign-in; create a token in its admin UI and run sonda auth login --with-token")
 
+// signInRequestTimeout keeps one stalled answer from outlasting the wait.
+const signInRequestTimeout = 10 * time.Second
+
 // Variables, so tests neither wait nor open a browser.
 var (
 	signInPoll    = 2 * time.Second
@@ -32,18 +35,31 @@ var (
 func browserLogin(out io.Writer, baseURL, name string, open bool) (secret, identity string, err error) {
 	secret, hash := token.New()
 	request := token.Request{Hash: hash, Name: name}
-	c := client.New(baseURL, secret)
+	c := client.New(baseURL, secret).WithTimeout(signInRequestTimeout)
 	answer, err := askSignIn(c)
 	if err != nil {
 		return "", "", err
 	}
 	page, err := url.Parse(answer.URL)
-	if err != nil || (page.Scheme != "https" && page.Scheme != "http") || page.Host == "" {
+	if err != nil {
 		return "", "", fmt.Errorf("the server sent an invalid sign-in address %q", answer.URL)
+	}
+	origin, err := token.Origin(baseURL)
+	if err != nil {
+		return "", "", err
+	}
+	// The server knows the token from the first question, so it must not send the person to
+	// another Sonda to approve it. The code is bound to the address too, against a redirect.
+	if pageOrigin, err := token.Origin(answer.URL); err != nil || pageOrigin != origin {
+		return "", "", fmt.Errorf("this server signs people in at another address, %q; if you know that address, run sonda auth login with it as --url, or use --with-token", answer.URL)
+	}
+	code, err := request.Code(origin)
+	if err != nil {
+		return "", "", err
 	}
 	page.RawQuery = request.Values().Encode()
 
-	fmt.Fprintf(out, "Open this page in your browser:\n\n  %s\n\nand type this code there:\n\n  %s\n\n", page, request.Code())
+	fmt.Fprintf(out, "Open this page in your browser:\n\n  %s\n\nand type this code there:\n\n  %s\n\n", page, code)
 	if open {
 		openBrowser(page.String())
 	}

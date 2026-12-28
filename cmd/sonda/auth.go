@@ -101,7 +101,7 @@ func (a *app) loginCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&web, "web", false, "sign in through the browser even without a terminal; prints the link and waits")
+	cmd.Flags().BoolVar(&web, "web", false, "sign in through the browser even without a terminal, where it only prints the link and waits")
 	cmd.Flags().BoolVar(&withToken, "with-token", false, "read a token instead of opening the browser")
 	cmd.Flags().StringVar(&name, "name", defaultTokenName(), "what to call this computer in the list of your sign-ins")
 	cmd.MarkFlagsMutuallyExclusive("web", "with-token")

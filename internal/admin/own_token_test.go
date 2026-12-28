@@ -45,7 +45,7 @@ func TestPersonCreatesTheirOwnToken(t *testing.T) {
 		t.Fatalf("create token: status %d\n%s", status, body)
 	}
 	second := shownToken(t, body)
-	if !strings.Contains(body, "sonda auth login --url "+env.server.URL) || !strings.Contains(body, `hx-history="false"`) || strings.Contains(body, "/admin/identities") {
+	if !strings.Contains(body, "sonda auth login --with-token --url "+env.server.URL) || !strings.Contains(body, `hx-history="false"`) || strings.Contains(body, "/admin/identities") {
 		t.Errorf("token page:\n%s", body)
 	}
 	identity, err := env.authz.Authenticate(context.Background(), second)

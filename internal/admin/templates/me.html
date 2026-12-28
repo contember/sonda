@@ -78,7 +78,7 @@
 <section class="card">
   <div class="card-header"><h2 class="card-title">Token to copy</h2></div>
   <div class="card-body">
-    <p class="muted">Only for a tool that cannot sign in through the browser, or when <code>sonda auth login</code> asks for a token. You have one such token. A new one ends the old one immediately, wherever it is used; the computers signed in above are not affected.</p>
+    <p class="muted">Only for a tool that cannot sign in through the browser, such as version 0.1.0 of <code>sonda</code>. You have one such token. A new one ends the old one immediately, wherever it is used; the computers signed in above are not affected.</p>
     {{if .CanCreateToken}}
     <form method="post" action="/admin/me/token" hx-confirm="Create a new token? The one you copied before stops working immediately.">
       <div class="actions"><button type="submit" class="button button-secondary">Create token</button></div>

@@ -30,6 +30,16 @@ func approval(request token.Request, code string, replace bool) url.Values {
 	return form
 }
 
+// code is what the terminal shows for the request.
+func (e *testEnv) code(t *testing.T, request token.Request) string {
+	t.Helper()
+	code, err := request.Code(e.server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
 // opens names the identity a token authenticates as, empty for none.
 func (e *testEnv) opens(secret string) string {
 	identity, err := e.authz.Authenticate(context.Background(), secret)
@@ -63,7 +73,7 @@ func TestCLISignInSurvivesThePersonsSignIn(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, `url=/admin/cli?hash=`+request.EncodedHash()) || strings.Contains(body, "<laptop>") {
 		t.Fatalf("callback: status %d\n%s", status, body)
 	}
-	if status, body := env.get(t, cliSignInURL(request)); status != http.StatusOK || !strings.Contains(body, `name="code"`) || strings.Contains(body, request.Code()) {
+	if status, body := env.get(t, cliSignInURL(request)); status != http.StatusOK || !strings.Contains(body, `name="code"`) || strings.Contains(body, env.code(t, request)) {
 		t.Fatalf("the page must ask for the code and not show it: status %d\n%s", status, body)
 	}
 	if env.opens(secret) != "" {
@@ -73,7 +83,7 @@ func TestCLISignInSurvivesThePersonsSignIn(t *testing.T) {
 		t.Errorf("login page with a session redirects to %q", location)
 	}
 
-	status, body = env.post(t, CLISignInPath, approval(request, strings.ToLower(request.Code()), false))
+	status, body = env.post(t, CLISignInPath, approval(request, strings.ToLower(env.code(t, request)), false))
 	if status != http.StatusOK || !strings.Contains(body, "Go back to your terminal") {
 		t.Fatalf("approve: status %d\n%s", status, body)
 	}
@@ -84,7 +94,7 @@ func TestCLISignInSurvivesThePersonsSignIn(t *testing.T) {
 	if err != nil || records[0].Identity != "person:alice" || records[0].Path != CLISignInPath || records[0].Queries != "token "+request.Name {
 		t.Errorf("audit: %+v, %v", records, err)
 	}
-	if status, body := env.post(t, CLISignInPath, approval(request, request.Code(), true)); status != http.StatusUnprocessableEntity || !strings.Contains(body, "already approved") || env.opens(secret) != "alice" {
+	if status, body := env.post(t, CLISignInPath, approval(request, env.code(t, request), true)); status != http.StatusUnprocessableEntity || !strings.Contains(body, "already approved") || env.opens(secret) != "alice" {
 		t.Errorf("approved twice: status %d", status)
 	}
 }
@@ -97,11 +107,16 @@ func TestCLISignInRefuses(t *testing.T) {
 	secret, request := newCLIRequest("laptop")
 	_, other := newCLIRequest("laptop")
 
-	if status, _ := env.post(t, CLISignInPath, approval(request, request.Code(), false)); status != http.StatusSeeOther || env.opens(secret) != "" {
+	if status, _ := env.post(t, CLISignInPath, approval(request, env.code(t, request), false)); status != http.StatusSeeOther || env.opens(secret) != "" {
 		t.Errorf("without a session: status %d", status)
 	}
 	env.signIn(t)
-	for _, code := range []string{"", "AAAA", other.Code()} {
+	// What the terminal shows when it was sent to another server, which relays its request here.
+	relayed, err := request.Code("https://sonda.evil.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"", "AAAA", relayed, env.code(t, other)} {
 		if status, body := env.post(t, CLISignInPath, approval(request, code, false)); status != http.StatusUnprocessableEntity || !strings.Contains(body, "does not match") || env.opens(secret) != "" {
 			t.Errorf("code %q: status %d", code, status)
 		}
@@ -121,12 +136,12 @@ func TestCLISignInRefuses(t *testing.T) {
 	if status != http.StatusOK || strings.Contains(body, `name="code"`) || !strings.Contains(body, "Sign in again") || !strings.Contains(body, request.EncodedHash()) {
 		t.Errorf("with an old sign-in: status %d\n%s", status, body)
 	}
-	if status, _ := env.post(t, CLISignInPath, approval(request, request.Code(), false)); status != http.StatusUnprocessableEntity || env.opens(secret) != "" {
+	if status, _ := env.post(t, CLISignInPath, approval(request, env.code(t, request), false)); status != http.StatusUnprocessableEntity || env.opens(secret) != "" {
 		t.Errorf("approve with an old sign-in: status %d", status)
 	}
 	// The identity comes from the session, never from the form.
 	env.signIn(t)
-	form := approval(request, request.Code(), false)
+	form := approval(request, env.code(t, request), false)
 	form.Set("identity", "bob")
 	if status, _ := env.post(t, CLISignInPath, form); status != http.StatusOK || env.opens(secret) != "alice" {
 		t.Errorf("status %d, the token opens %q", status, env.opens(secret))
@@ -140,7 +155,7 @@ func TestCLISignInNeedsAnIdentity(t *testing.T) {
 		if status, body := env.get(t, cliSignInURL(request)); status != http.StatusOK || !strings.Contains(body, "has no identity") || strings.Contains(body, `name="code"`) {
 			t.Errorf("page: status %d\n%s", status, body)
 		}
-		if status, _ := env.post(t, CLISignInPath, approval(request, request.Code(), false)); status != http.StatusUnprocessableEntity || env.opens(secret) != "" {
+		if status, _ := env.post(t, CLISignInPath, approval(request, env.code(t, request), false)); status != http.StatusUnprocessableEntity || env.opens(secret) != "" {
 			t.Errorf("approve: status %d", status)
 		}
 	}
@@ -165,7 +180,7 @@ func TestSignedInComputersCanBeEnded(t *testing.T) {
 	approve := func(t *testing.T, name string, replace bool) (string, token.Request) {
 		t.Helper()
 		secret, request := newCLIRequest(name)
-		if status, body := env.post(t, CLISignInPath, approval(request, request.Code(), replace)); status != http.StatusOK {
+		if status, body := env.post(t, CLISignInPath, approval(request, env.code(t, request), replace)); status != http.StatusOK {
 			t.Fatalf("approve %s: status %d\n%s", name, status, body)
 		}
 		return secret, request
@@ -211,6 +226,30 @@ func TestSignedInComputersCanBeEnded(t *testing.T) {
 	}
 }
 
+// Without admin.oauth nobody signs in, but the approved tokens work and must stay visible.
+func TestSignedInComputersCanBeEndedWithoutOAuth(t *testing.T) {
+	env, _ := newSignInEnv(t)
+	env.addPerson(t, "alice", "principal-alice", false, logsOfAPI)
+	person, err := env.store.PersonByIdentity(context.Background(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, request := newCLIRequest("laptop")
+	if err := env.store.AddToken(context.Background(), person, store.Token{Request: request, CreatedAt: time.Now()}, false); err != nil {
+		t.Fatal(err)
+	}
+	env.cfg.Admin.OAuth = nil
+	env.start(t)
+	env.login(t)
+	if _, body := env.get(t, "/admin/identities/alice"); !strings.Contains(body, request.EncodedHash()) {
+		t.Errorf("the computer is not listed:\n%s", body)
+	}
+	env.post(t, "/admin/identities/alice/tokens/end", url.Values{"hash": {request.EncodedHash()}})
+	if env.opens(secret) != "" {
+		t.Error("the token still works")
+	}
+}
+
 // Another site must not approve a token with the person's session.
 func TestCLISignInRefusesCrossOriginPosts(t *testing.T) {
 	env, idp := newSignInEnv(t)
@@ -218,7 +257,7 @@ func TestCLISignInRefusesCrossOriginPosts(t *testing.T) {
 	idp.SignIn("principal-alice", "alice@example.com")
 	env.signIn(t)
 	secret, request := newCLIRequest("laptop")
-	req, err := http.NewRequest(http.MethodPost, env.server.URL+CLISignInPath, strings.NewReader(approval(request, request.Code(), false).Encode()))
+	req, err := http.NewRequest(http.MethodPost, env.server.URL+CLISignInPath, strings.NewReader(approval(request, env.code(t, request), false).Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}

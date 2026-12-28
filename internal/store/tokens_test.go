@@ -147,3 +147,77 @@ func TestApprovedTokensAreBoundedAndEndWithTheIdentity(t *testing.T) {
 		}
 	})
 }
+
+// An older Sonda unlinks a person without knowing the approved tokens.
+func TestApprovedTokensNeedTheirPersonLinked(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		alice, hash := linkedPersonWithToken(t, st)
+		for _, change := range []string{
+			`UPDATE identity_people SET subject = 'somebody else'`,
+			`DELETE FROM identity_people`,
+		} {
+			if _, err := st.db.ExecContext(ctx, change); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.FindByTokenHash(ctx, hash); !errors.Is(err, identities.ErrNotFound) {
+				t.Errorf("%s: the token still works: %v", change, err)
+			}
+			if tokens, err := st.Tokens(ctx, "alice"); err != nil || len(tokens) != 0 {
+				t.Errorf("%s: listed %+v, %v", change, tokens, err)
+			}
+		}
+		// Linking somebody else deletes it for good.
+		other := alice
+		other.Subject = "p2"
+		if err := errors.Join(st.LinkPerson(ctx, other), st.LinkPerson(ctx, alice)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.FindByTokenHash(ctx, hash); !errors.Is(err, identities.ErrNotFound) {
+			t.Errorf("the token came back: %v", err)
+		}
+	})
+}
+
+func TestUnlinkingEndsATokenApprovedAtTheSameTime(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		alice, _ := linkedPersonWithToken(t, st)
+		for range 30 {
+			if err := st.LinkPerson(ctx, alice); err != nil {
+				t.Fatal(err)
+			}
+			_, hash := token.New()
+			approved := make(chan error, 1)
+			go func() {
+				approved <- st.AddToken(ctx, alice, Token{Request: token.Request{Hash: hash, Name: "laptop"}, CreatedAt: time.Now()}, true)
+			}()
+			if err := st.UnlinkPerson(ctx, "alice"); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-approved; err != nil && !errors.Is(err, ErrPersonNotFound) {
+				t.Fatal(err)
+			}
+			var left int
+			if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM identity_tokens`).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("%d tokens left after the unlink, %v", left, err)
+			}
+		}
+	})
+}
+
+func linkedPersonWithToken(t *testing.T, st *Store) (Person, token.Hash) {
+	t.Helper()
+	ctx := context.Background()
+	_, main := token.New()
+	_, hash := token.New()
+	alice := Person{Identity: "alice", Issuer: "https://iam.example.com", Subject: "p1", CreatedAt: time.Now()}
+	if err := errors.Join(
+		st.Create(ctx, identities.Identity{Name: "alice", TokenSHA256: main, CreatedAt: time.Now()}),
+		st.LinkPerson(ctx, alice),
+		st.AddToken(ctx, alice, Token{Request: token.Request{Hash: hash, Name: "laptop"}, CreatedAt: time.Now()}, false),
+	); err != nil {
+		t.Fatal(err)
+	}
+	return alice, hash
+}
