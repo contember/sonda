@@ -2086,7 +2086,7 @@ Rules:
   entry of a decision says what was granted to whom.
 - A new request posts one message to `admin.request_webhook`, in the background: the identity, the
   capabilities, the project, the environment, how long, and a link. Each name is escaped, capped at
-  80 characters and shown as a code span, so none can mention anyone or become a link. The reason
+  80 characters and shown as a code span, so none can mention anyone or carry a link of its own. The reason
   is left out: it is free text, possibly an agent's, and is read where the request is decided. The
   channel's readers learn the names, so it is a channel of people who may. The webhook URL is a
   secret and never logged.

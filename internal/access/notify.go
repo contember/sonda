@@ -83,15 +83,20 @@ func (n *notifier) post(request store.AccessRequest) error {
 // text says who asks for what and links the request. It leaves out the reason: that is free text,
 // possibly written by an agent, and belongs where an administrator decides.
 func (n *notifier) text(r store.AccessRequest) string {
+	// Each on its own, so the cap of one name never cuts a capability off the list.
+	capabilities := make([]string, len(r.Capabilities))
+	for i, c := range r.Capabilities {
+		capabilities[i] = slackValue(string(c))
+	}
 	return fmt.Sprintf("New access request in Sonda\n%s asks for %s of %s in %s, %s.\n<%s/admin/requests/%d|Open the request>",
-		slackValue(r.Identity), slackValue(capabilityNames(r.Capabilities)), slackValue(r.Project), slackValue(r.Environment),
+		slackValue(r.Identity), strings.Join(capabilities, ", "), slackValue(r.Project), slackValue(r.Environment),
 		DurationLabel(r.DurationDays), n.baseURL, r.ID)
 }
 
 var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "'")
 
 // slackValue shows a value literally, as a code span on one line: Slack then formats nothing in
-// it and links no name that looks like a domain, and without < and > it holds no mention.
+// it, and without < and > it holds no mention and no link of its own.
 func slackValue(value string) string {
 	value = strings.Map(func(r rune) rune {
 		if !unicode.IsGraphic(r) {
@@ -100,6 +105,9 @@ func slackValue(value string) string {
 		return r
 	}, value)
 	value = strings.Join(strings.Fields(value), " ")
+	if value == "" {
+		value = "(empty)"
+	}
 	if runes := []rune(value); len(runes) > maxNoticeValue {
 		value = string(runes[:maxNoticeValue-1]) + "…"
 	}

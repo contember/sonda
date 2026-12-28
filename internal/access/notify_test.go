@@ -34,7 +34,7 @@ func TestNoticePost(t *testing.T) {
 	if err := n.post(request); err != nil {
 		t.Fatal(err)
 	}
-	want := "New access request in Sonda\n`alice` asks for `errors, logs` of `shop` in `production`, 30 days.\n<https://sonda.example.com/admin/requests/12|Open the request>"
+	want := "New access request in Sonda\n`alice` asks for `errors`, `logs` of `shop` in `production`, 30 days.\n<https://sonda.example.com/admin/requests/12|Open the request>"
 	if message.Text != want {
 		t.Errorf("posted %q, want %q", message.Text, want)
 	}
@@ -60,6 +60,8 @@ func TestNoticePost(t *testing.T) {
 
 func TestSlackValueIsShownLiterally(t *testing.T) {
 	for value, want := range map[string]string{
+		"":                            "`(empty)`",
+		"\u200b":                      "`(empty)`",
 		"shop":                        "`shop`",
 		"<!channel> <@U012AB3CD>":     "`&lt;!channel&gt; &lt;@U012AB3CD&gt;`",
 		"<https://evil.example|ok>":   "`&lt;https://evil.example|ok&gt;`",
@@ -84,6 +86,22 @@ func TestNoticeEscapesEveryName(t *testing.T) {
 	got := n.text(store.AccessRequest{ID: 1, Identity: mention, Project: mention, Environment: mention, Capabilities: []api.Capability{mention}, Reason: "<!channel>"})
 	if strings.Count(got, "<") != 1 || strings.Count(got, "`") != 8 || strings.Contains(got, "<!") {
 		t.Errorf("notice %q", got)
+	}
+}
+
+func TestNoticeNamesEveryCapability(t *testing.T) {
+	n := &notifier{baseURL: "https://sonda.example.com"}
+	request := store.AccessRequest{ID: 1, Identity: "alice", Project: "shop", Environment: "production"}
+	for _, c := range api.Capabilities {
+		if Requestable(c) {
+			request.Capabilities = append(request.Capabilities, c)
+		}
+	}
+	got := n.text(request)
+	for _, c := range request.Capabilities {
+		if !strings.Contains(got, "`"+string(c)+"`") {
+			t.Errorf("notice omits %s: %q", c, got)
+		}
 	}
 }
 
