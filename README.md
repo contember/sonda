@@ -523,8 +523,8 @@ served.
   browser. Unlinking a person or deleting their identity ends their sessions at once, except an
   administrator's by role.
 - **Ending a person's access.** Neither unlinking nor a revocation at the authorization server
-  ends the identity's token, nor does linking another person. Unlink the person first, then rotate the token, or delete the
-  identity.
+  ends the identity's token, nor does linking another person. Unlink the person first, then
+  rotate the token, or delete the identity.
 - **Revocation.** A role is used only while the access token that named it is valid. Once it
   expires, the next request first refreshes it with the refresh token Sonda keeps for the
   session, and takes the role from the new token. So revoking the person or a role at the
