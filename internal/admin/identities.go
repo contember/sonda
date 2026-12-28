@@ -260,7 +260,7 @@ func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fi
 }
 
 func (h *Handler) renderIdentity(w http.ResponseWriter, r *http.Request, status int, page identityPage, message string) {
-	lead := fmt.Sprintf("Opens %d service %s today.", page.Grants.Covers, plural(page.Grants.Covers, "environment", "environments"))
+	lead := fmt.Sprintf("Opens %d service %s today.", len(page.Access), plural(len(page.Access), "environment", "environments"))
 	h.render(w, r, status, "identity", view{Title: page.Name, Lead: lead, Back: "/admin/identities", Nav: "identities", Error: message, Data: page})
 }
 

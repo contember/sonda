@@ -208,6 +208,9 @@ func TestDecidingARequest(t *testing.T) {
 		if left := time.Until(got.TimedGrants[0].ExpiresAt); left < 167*time.Hour || left > 168*time.Hour {
 			t.Errorf("ends in %s", left)
 		}
+		if _, body := admin.get(t, "/admin/identities/alice"); !strings.Contains(body, "Opens 2 service environments today.") {
+			t.Errorf("identity page:\n%s", body)
+		}
 		if _, body := person.get(t, "/admin/me"); !strings.Contains(body, "temporary") {
 			t.Errorf("my access:\n%s", body)
 		}

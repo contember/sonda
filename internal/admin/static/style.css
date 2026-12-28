@@ -223,6 +223,7 @@ section > h2:first-child { margin-top: 0; }
 /* Tables */
 
 .table-wrap {
+  position: relative;
   overflow: auto;
   background: var(--surface);
   border: 1px solid var(--border);

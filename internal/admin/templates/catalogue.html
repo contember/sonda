@@ -13,7 +13,7 @@
   <tbody>
   {{range .Targets}}
     <tr>
-      <td class="nowrap"><strong>{{.Project}}</strong></td>
+      <td class="nowrap">{{if .URL}}<a href="{{.URL}}">{{.Project}}</a>{{else}}<strong>{{.Project}}</strong>{{end}}</td>
       <td class="nowrap">{{.Environment}}</td>
       <td class="wrap muted">{{range $i, $s := .Services}}{{if $i}}, {{end}}{{$s.Name}}{{end}}</td>
       <td>{{if .Granted}}{{template "capability-names" .Granted}}{{else}}<span class="subtle">nothing</span>{{end}}</td>

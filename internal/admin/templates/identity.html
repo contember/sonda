@@ -141,7 +141,7 @@
   </div>
   {{end}}
   <details class="card-body effective">
-    <summary>Effective access today: {{.Grants.Covers}} service {{if eq .Grants.Covers 1}}environment{{else}}environments{{end}}</summary>
+    <summary>Effective access today: {{len .Access}} service {{if eq (len .Access) 1}}environment{{else}}environments{{end}}</summary>
     {{if .Access}}
     <table>
       <thead><tr><th>Service / environment</th><th>May read</th></tr></thead>
