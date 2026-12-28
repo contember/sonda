@@ -201,6 +201,10 @@ type accessPage struct {
 	Access   []grantSummary
 	// CanCreateToken is false when the sign-in is too old to create a token.
 	CanCreateToken bool
+	// Requester may see the whole catalogue and ask for access.
+	Requester bool
+	Timed     []timedGrant
+	Requests  []store.AccessRequest
 }
 
 func (h *Handler) myAccess(w http.ResponseWriter, r *http.Request) {
@@ -219,11 +223,19 @@ func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status 
 		h.serverError(w, err)
 		return
 	}
+	standing, err := h.access.Standing(r.Context(), identity.Name)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
 	page := accessPage{
+		Requester:      standing.Requester,
+		Requests:       standing.Requests,
+		Timed:          timedGrants(identity),
 		Identity:       identity.Name,
 		Admin:          a.admin(),
 		Grants:         h.summarizeGrants(identity.Grants),
-		Access:         h.coverage(identity.Grants),
+		Access:         h.coverage(identity.ActiveGrants()),
 		CanCreateToken: h.signedInRecently(a),
 	}
 	h.render(w, r, status, "me", view{Title: "My access", Lead: "What your Sonda identity may query. An administrator changes it.", Nav: "me", Error: message, Data: page})

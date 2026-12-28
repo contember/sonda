@@ -522,6 +522,14 @@ served.
   token named. Sign-out deletes the session, and so does starting a new sign-in in the same
   browser. Unlinking a person or deleting their identity ends their sessions at once, except an
   administrator's by role.
+- **Requesting access.** Out of the box a person sees only what they may read. An administrator can
+  give an identity the *requester* role on its page: it then sees the names of all projects,
+  services, environments and capabilities, and can ask for access under *My access* or with
+  `sonda access request`. The role opens names only, never data, and never says who else has
+  access. It belongs to the identity, so an agent that uses the person's token has it too; a
+  request sent with the token is marked as such. An administrator approves, shortens, narrows or
+  refuses each request under *Requests*; nothing in the HTTP API can approve one. `data` cannot be
+  requested. Access approved for 7, 30 or 90 days ends by itself.
 - **Ending a person's access.** Neither unlinking nor a revocation at the authorization server
   ends the identity's token, nor does linking another person. Unlink the person first, then
   rotate the token, or delete the identity.
@@ -550,7 +558,13 @@ admin:
   oauth:
     issuer: https://iam.example.com        # serves /.well-known/oauth-authorization-server
     url: https://sonda.example.com         # this Sonda's public URL
+  # Optional: a Slack incoming webhook. Each new access request posts one message with a link to
+  # it, without naming the person, project or service.
+  request_webhook: "${SONDA_REQUEST_WEBHOOK}"
 ```
+
+A Sonda from before access requests refuses to start with `request_webhook`: remove it before going
+back to one. Such a Sonda ignores temporary access, so it closes until the upgrade.
 
 ### Pages
 
@@ -565,6 +579,10 @@ admin:
   the effective access per service environment is
   behind a disclosure. Override limits (`max_metric_points` included), rotate or revoke the token. Changes apply to the next
   request; no restart. A token is shown once; Sonda stores only its SHA-256.
+- **Requests**: access people asked for. A request names one project and environment, the
+  capabilities with the services they open, how long, and a reason. Approve all or part of it, for
+  the time asked or shorter, or refuse it with a reason the person sees. Temporary access is listed
+  on the identity's page, where it can be ended early.
 - **Services**: a read-only view of the configuration: projects, their services and
   environments, what each capability reads, and the sources. It shows no credentials.
 - **Audit log**: every agent request, every admin action and sign-in, filterable by identity.
@@ -593,6 +611,8 @@ The CLI is a thin client over the API in `api/`. All endpoints need
 | `GET /v1/handshake/tls`, `/v1/handshake/ssh`, `/v1/jwks` | `handshake` |
 | `GET /v1/dashboards/{uid}` (`source` when several `grafana` sources) | `dashboards` |
 | `GET /v1/results/{id}` | the identity that created it |
+| `GET /v1/access` (`project`) | any token: its own access and requests, plus all names for a requester |
+| `POST /v1/access/requests` | the requester role |
 
 Time ranges: `env`, `since` (`30m`, `6h`, `2d`) or `from`/`to` (RFC 3339) as query
 parameters, or the same fields in POST bodies.

@@ -132,6 +132,45 @@ CREATE TABLE IF NOT EXISTS admin_session_tokens (
 	expires_at    BIGINT NOT NULL
 );
 
+-- Project grants that end at expires_at. A separate table, so an older Sonda ignores them
+-- instead of reading them as permanent.
+CREATE TABLE IF NOT EXISTS identity_timed_grants (
+	identity    TEXT NOT NULL REFERENCES identities (name) ON DELETE CASCADE,
+	project     TEXT NOT NULL,
+	environment TEXT NOT NULL,
+	capability  TEXT NOT NULL,
+	expires_at  BIGINT NOT NULL,
+	PRIMARY KEY (identity, project, environment, capability)
+);
+
+-- Identities that see the names of the whole catalogue and may request access.
+CREATE TABLE IF NOT EXISTS identity_requesters (
+	identity TEXT PRIMARY KEY REFERENCES identities (name) ON DELETE CASCADE
+);
+
+-- Requests for project grants. duration_days is 0 for a permanent grant; the granted columns
+-- are what an administrator approved.
+CREATE TABLE IF NOT EXISTS access_requests (
+	id                    BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	identity              TEXT NOT NULL REFERENCES identities (name) ON DELETE CASCADE,
+	project               TEXT NOT NULL,
+	environment           TEXT NOT NULL,
+	capabilities          TEXT NOT NULL,
+	duration_days         BIGINT NOT NULL,
+	reason                TEXT NOT NULL,
+	via_token             BOOLEAN NOT NULL,
+	created_at            BIGINT NOT NULL,
+	status                TEXT NOT NULL,
+	decided_at            BIGINT,
+	decided_by            TEXT NOT NULL,
+	granted_capabilities  TEXT NOT NULL,
+	granted_duration_days BIGINT NOT NULL,
+	refusal               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS access_requests_identity ON access_requests (identity, id);
+CREATE UNIQUE INDEX IF NOT EXISTS access_requests_pending
+	ON access_requests (identity, project, environment) WHERE status = 'pending';
+
 CREATE TABLE IF NOT EXISTS signing_keys (
 	id          TEXT PRIMARY KEY,
 	private_key BYTEA NOT NULL,

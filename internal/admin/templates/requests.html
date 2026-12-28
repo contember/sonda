@@ -1,0 +1,43 @@
+{{define "content"}}
+{{if .Pending}}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Who</th><th>Project</th><th>Environment</th><th>Asks for</th><th>Sent (UTC)</th><th class="end"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {{range .Pending}}
+    <tr>
+      <td class="nowrap"><strong>{{.Identity}}</strong></td>
+      <td class="nowrap">{{.Project}}</td>
+      <td class="nowrap">{{.Environment}}</td>
+      <td>{{template "capability-names" .Capabilities}} <span class="muted nowrap">{{duration .DurationDays}}</span></td>
+      <td class="nowrap muted">{{time .CreatedAt}}</td>
+      <td class="end"><a class="button button-secondary button-sm" href="/admin/requests/{{.ID}}" aria-label="Decide {{.Project}} in {{.Environment}} for {{.Identity}}">Decide</a></td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><p>No request is waiting.</p></div>
+{{end}}
+{{if .Decided}}
+<h2>Decided</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Who</th><th>Project</th><th>Environment</th><th>Decision</th><th>By</th><th>Decided (UTC)</th></tr></thead>
+  <tbody>
+  {{range .Decided}}
+    <tr>
+      <td class="nowrap"><a href="/admin/requests/{{.ID}}">{{.Identity}}</a></td>
+      <td class="nowrap">{{.Project}}</td>
+      <td class="nowrap">{{.Environment}}</td>
+      <td class="wrap">{{template "request-status" .}}</td>
+      <td class="nowrap muted">{{.DecidedBy}}</td>
+      <td class="nowrap muted">{{time .DecidedAt}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+{{end}}

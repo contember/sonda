@@ -44,8 +44,9 @@ type rawServer struct {
 }
 
 type rawAdmin struct {
-	Token string         `yaml:"token"`
-	OAuth *rawAdminOAuth `yaml:"oauth"`
+	Token          string         `yaml:"token"`
+	OAuth          *rawAdminOAuth `yaml:"oauth"`
+	RequestWebhook string         `yaml:"request_webhook"`
 }
 
 type rawAdminOAuth struct {
@@ -355,6 +356,12 @@ func (v *validator) admin(raw rawAdmin) *Admin {
 			v.fail("admin.oauth.url must be an origin without a path, got %q", raw.OAuth.URL)
 		}
 	}
+	if raw.RequestWebhook != "" {
+		admin.RequestWebhook = v.webhook("admin.request_webhook", raw.RequestWebhook)
+		if admin.OAuth == nil {
+			v.fail("admin.request_webhook needs admin.oauth: the notice links to admin.oauth.url")
+		}
+	}
 	if raw.Token == "" && admin.OAuth != nil {
 		return admin
 	}
@@ -363,6 +370,17 @@ func (v *validator) admin(raw rawAdmin) *Admin {
 		v.fail("admin.token must have at least %d characters (generate one with `openssl rand -hex 32`)", minAdminTokenLength)
 	}
 	return admin
+}
+
+// webhook reads a URL that is itself a secret, so no message contains it. Plain http is accepted
+// only on loopback.
+func (v *validator) webhook(path, raw string) string {
+	value := v.secret(path, raw)
+	u, err := url.Parse(value)
+	if err != nil || u.Host == "" || !(u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname()))) {
+		v.fail("%s must be an https URL", path)
+	}
+	return value
 }
 
 // oauthURL checks an https URL and drops a trailing slash. Plain http is

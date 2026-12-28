@@ -398,6 +398,26 @@ func TestWarnsAboutCredentialsInFile(t *testing.T) {
 	}
 }
 
+func TestRequestWebhook(t *testing.T) {
+	parse := func(webhook, oauth string) (*Config, error) {
+		input := strings.Replace(validConfig, `  token: "${ADMIN_TOKEN}"`, "  token: \"${ADMIN_TOKEN}\"\n  request_webhook: \""+webhook+"\"\n"+oauth, 1)
+		return Parse([]byte(input), env(validEnv()))
+	}
+	oauth := "  oauth: { issuer: \"https://iam.example.com\", url: \"https://sonda.example.com\" }"
+	if cfg, err := parse("https://hooks.example.com/hook-secret", oauth); err != nil || cfg.Admin.RequestWebhook != "https://hooks.example.com/hook-secret" {
+		t.Errorf("valid: %v", err)
+	}
+	for name, args := range map[string][2]string{
+		"without oauth": {"https://hooks.example.com/hook-secret", ""},
+		"plain http":    {"http://hooks.example.com/hook-secret", oauth},
+		"not a URL":     {"hook-secret", oauth},
+	} {
+		if _, err := parse(args[0], args[1]); err == nil || strings.Contains(err.Error(), "hook-secret") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestParseAdminOAuth(t *testing.T) {
 	oauthOnly := strings.Replace(validConfig, `  token: "${ADMIN_TOKEN}"`, "  oauth:\n    issuer: https://iam.example.com/\n    url: https://sonda.example.com", 1)
 	cfg, err := Parse([]byte(oauthOnly), env(validEnv()))

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/access"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/identities"
@@ -94,7 +95,7 @@ func (e *testEnv) start(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := New(e.cfg, e.store, e.store, iss, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler, err := New(e.cfg, e.store, e.store, iss, access.New(e.cfg, e.store, slog.New(slog.DiscardHandler)), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +467,7 @@ func TestRotateSigningKey(t *testing.T) {
 
 func TestSigningKeysPageNeedsIssuer(t *testing.T) {
 	env := newTestEnv(t)
-	handler, err := New(env.cfg, env.store, env.store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler, err := New(env.cfg, env.store, env.store, nil, access.New(env.cfg, env.store, slog.New(slog.DiscardHandler)), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/contember/sonda/api"
@@ -28,8 +29,26 @@ type Identity struct {
 	Name        string
 	TokenSHA256 [sha256.Size]byte
 	Grants      []Grant
+	// TimedGrants end by themselves; a store returns only those that have not ended yet. They are
+	// kept apart from Grants, so editing the permanent grants never makes one permanent.
+	TimedGrants []TimedGrant
 	Limits      LimitOverrides
 	CreatedAt   time.Time
+}
+
+// TimedGrant is a project grant that ends at ExpiresAt.
+type TimedGrant struct {
+	Grant
+	ExpiresAt time.Time
+}
+
+// ActiveGrants are all grants that hold now, permanent and timed.
+func (i Identity) ActiveGrants() []Grant {
+	grants := slices.Clone(i.Grants)
+	for _, g := range i.TimedGrants {
+		grants = append(grants, g.Grant)
+	}
+	return grants
 }
 
 // Grant allows one capability in one environment of every service of a project. A grant of a

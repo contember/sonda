@@ -1,0 +1,51 @@
+{{define "content"}}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Reason <a href="/admin/identities/{{.Identity}}">{{.Identity}}</a> gave</h2>
+    <span class="field-hint">Sent {{time .CreatedAt}} UTC, asks for {{duration .DurationDays}} access</span>
+  </div>
+  <div class="card-body">
+    <p class="request-reason">{{.Reason}}</p>
+    {{if .ViaToken}}<div class="alert alert-warning">Sent with the token of {{.Identity}}, not from a sign-in. An agent may have written it. If in doubt, ask the person.</div>{{end}}
+  </div>
+</section>
+{{if .Pending}}
+<form class="card" method="post" action="/admin/requests/{{.ID}}/approve">
+  <div class="card-header">
+    <h2 class="card-title">Approve</h2>
+    <span class="field-hint">Grant less by unticking or shortening. Covers every service of the project, also ones added later.</span>
+  </div>
+  <div class="card-body">
+    {{range .Capabilities}}
+    <label class="check-field{{if .Gone}} subtle{{end}}"><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}{{if .Gone}} disabled{{end}}> <span>{{.Label}} <span class="muted">{{if .Gone}}is no longer configured{{else}}opens {{range $i, $s := .Services}}{{if $i}}, {{end}}{{$s}}{{end}}{{end}}</span></span></label>
+    {{end}}
+    <label class="field">
+      <span class="field-label">For how long</span>
+      <select class="input" name="days">
+        {{range .Durations}}<option value="{{.Days}}"{{if .Checked}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+    </label>
+    <div class="actions"><button type="submit" class="button">Approve</button></div>
+  </div>
+</form>
+<form class="card" method="post" action="/admin/requests/{{.ID}}/refuse">
+  <div class="card-header"><h2 class="card-title">Refuse</h2></div>
+  <div class="card-body">
+    <label class="field">
+      <span class="field-label">Why</span>
+      <textarea class="input" name="refusal" rows="2" required maxlength="1000">{{.Refusal}}</textarea>
+      <span class="field-hint">{{.Identity}} sees this.</span>
+    </label>
+    <div class="actions"><button type="submit" class="button button-secondary">Refuse</button></div>
+  </div>
+</form>
+{{else}}
+<section class="card">
+  <div class="card-header">
+    <h2 class="card-title">Decision</h2>
+    <span class="field-hint">{{.DecidedBy}}, {{time .DecidedAt}} UTC</span>
+  </div>
+  <div class="card-body"><p>{{template "request-status" .AccessRequest}}</p></div>
+</section>
+{{end}}
+{{end}}
