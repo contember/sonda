@@ -241,7 +241,7 @@
 <section class="card">
   <div class="card-header">
     <h3 class="card-title">Person</h3>
-    <span class="field-hint">A linked person signs in to this admin UI as {{.Name}} and sees what its grants open. Only an administrator may manage Sonda. When the sign-in service sends Sonda roles (sonda-admin, sonda-viewer), they decide who is an administrator, not this checkbox.</span>
+    <span class="field-hint">A linked person signs in to this admin UI as {{.Name}}, sees what its grants open and may create its token, which replaces the current one. Only an administrator may manage Sonda. When the sign-in service sends Sonda roles (sonda-admin, sonda-viewer), they decide who is an administrator, not this checkbox.</span>
   </div>
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person">
     <label class="field narrow">
@@ -255,7 +255,7 @@
     </div>
   </form>
   {{if .Person}}
-  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person/delete" hx-confirm="Unlink the person from {{.Name}}? Their sessions end immediately.">
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person/delete" hx-confirm="Unlink the person from {{.Name}}? Their sessions end immediately, but the token of {{.Name}} keeps working: rotate it afterwards to end that too.">
     <div class="actions"><button type="submit" class="button button-ghost">Unlink person</button></div>
   </form>
   {{end}}

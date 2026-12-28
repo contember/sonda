@@ -516,12 +516,15 @@ served.
 - **What a person sees.** *My access* shows the identity's grants and the service environments
   those open today, and how to use Sonda from a terminal. There the person creates the token of
   their identity, so nobody has to hand it to them. It is shown once, and the identity's previous
-  token stops working. Creating it needs a sign-in at most 15 minutes old. An administrator manages identities, grants and signing keys and reads the
-  audit log.
+  token stops working. Creating it needs a sign-in at most 15 minutes old. An administrator
+  manages identities, grants and signing keys and reads the audit log.
 - **Sessions** last at most 1 hour and are stored server-side, with the role the latest access
   token named. Sign-out deletes the session, and so does starting a new sign-in in the same
   browser. Unlinking a person or deleting their identity ends their sessions at once, except an
   administrator's by role.
+- **Ending a person's access.** Neither unlinking nor a revocation at the authorization server
+  ends the identity's token. Unlink the person first, then rotate the token, or delete the
+  identity.
 - **Revocation.** A role is used only while the access token that named it is valid. Once it
   expires, the next request first refreshes it with the refresh token Sonda keeps for the
   session, and takes the role from the new token. So revoking the person or a role at the

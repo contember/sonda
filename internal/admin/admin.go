@@ -87,7 +87,7 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	}
 	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: now}
 
-	// Pages every signed-in person may see.
+	// Open to every signed-in person.
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /admin/{$}", h.home)
 	authed.HandleFunc("GET /admin/me", h.myAccess)
@@ -443,6 +443,8 @@ func isHTTPS(r *http.Request) bool {
 type view struct {
 	// Admin shows the pages that manage Sonda in the navigation.
 	Admin bool
+	// MyAccess shows My access in the navigation: the person has an identity.
+	MyAccess bool
 	// SignedInAs names who is signed in, shown above the sign-out button.
 	SignedInAs string
 	Title      string
@@ -460,6 +462,7 @@ type view struct {
 func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, page string, v view) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	if status == http.StatusUnprocessableEntity {
 		// A form shown again with its error keeps the page's URL; the POST-only action URL
 		// would fail on reload.
@@ -468,6 +471,7 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, status int, pag
 	w.WriteHeader(status)
 	a := actorFrom(r.Context())
 	v.Admin = a.admin()
+	v.MyAccess = a.person.Identity != ""
 	v.SigningKeys = h.issuer != nil && v.Admin
 	switch {
 	case a.breakGlass:

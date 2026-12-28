@@ -211,7 +211,7 @@ func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status 
 	a := actorFrom(r.Context())
 	// Only an administrator has no identity: break-glass, or by role without a link.
 	if a.breakGlass || a.person.Identity == "" {
-		redirect(w, r, "/admin/identities")
+		http.Redirect(w, r, "/admin/identities", http.StatusSeeOther)
 		return
 	}
 	identity, err := h.identities.Get(r.Context(), a.person.Identity)
