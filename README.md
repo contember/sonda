@@ -72,7 +72,8 @@ go install github.com/contember/sonda/cmd/sonda@latest
 
 `sonda --version` prints the installed version. The macOS binaries are not signed by an
 Apple developer certificate. The install script is not affected, but macOS blocks a binary
-downloaded with a browser until you run `xattr -d com.apple.quarantine <file>`.
+downloaded with a browser until you run
+`xattr -d com.apple.quarantine <file> && chmod +x <file>`.
 
 ## Quick start
 

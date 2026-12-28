@@ -25,6 +25,7 @@ main() {
 	file=sonda_${os}_${arch}
 
 	mkdir -p "$dir"
+	[ ! -d "$dir/sonda" ] || fail "$dir/sonda is a directory"
 	# In the target directory, so that the final mv replaces a running binary atomically.
 	tmp=$(mktemp -d "$dir/.sonda.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
@@ -47,11 +48,11 @@ main() {
 	echo "installed $version to $dir/sonda"
 
 	found=$(command -v sonda || true)
-	if [ -z "$found" ]; then
-		echo "$dir is not in PATH; add it: export PATH=\"\$HOME/.local/bin:\$PATH\""
-	elif [ "$found" != "$dir/sonda" ]; then
-		echo "warning: PATH finds $found first; remove it or put $dir before it"
-	fi
+	case $found in
+	"$dir/sonda" | "$dir//sonda") ;;
+	'') echo "$dir is not in PATH; add it: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+	*) echo "warning: PATH finds $found first; remove it or put $dir before it" ;;
+	esac
 }
 
 main

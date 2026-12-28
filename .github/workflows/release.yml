@@ -12,6 +12,10 @@ on:
       - install.sh
       - dev/test-install.sh
       - cmd/sonda/**
+      - internal/client/**
+      - api/**
+      - go.mod
+      - go.sum
 
 permissions:
   contents: read

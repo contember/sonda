@@ -10,7 +10,7 @@ mkdir "$work/home"
 port=${PORT:-18099}
 python3 -m http.server "$port" --bind 127.0.0.1 --directory "$work/dist" >/dev/null 2>&1 &
 server=$!
-trap 'kill "$server"; rm -rf "$work"' EXIT
+trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
 curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null "http://127.0.0.1:$port/checksums.txt"
 
 install() {
