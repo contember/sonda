@@ -237,7 +237,7 @@ func (s *Service) Request(ctx context.Context, name string, r api.CreateAccessRe
 		return store.AccessRequest{}, err
 	}
 	s.log.Info("access requested", "request", request.ID, "identity", name, "via_token", viaToken)
-	s.notice.send(request.ID)
+	s.notice.send(request)
 	return request, nil
 }
 

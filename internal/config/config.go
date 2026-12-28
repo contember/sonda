@@ -40,7 +40,7 @@ type Admin struct {
 	Token string
 	// OAuth lets people sign in through an OAuth 2.1 authorization server; nil disables it.
 	OAuth *AdminOAuth
-	// RequestWebhook is a Slack incoming webhook told about new access requests; empty for none.
+	// RequestWebhook is a Slack incoming webhook told who requests access to what; empty for none.
 	// The URL is a secret. It needs OAuth, whose URL the notice links to.
 	RequestWebhook string
 }

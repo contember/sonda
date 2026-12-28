@@ -9,15 +9,20 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/contember/sonda/internal/config"
+	"github.com/contember/sonda/internal/store"
 )
 
 const noticeTimeout = 10 * time.Second
 
-// notifier posts one Slack message per new request. The message names nobody and nothing, only
-// links the request: a channel may be read by people who may not know the catalogue.
+// maxNoticeValue caps each name in a notice, in characters.
+const maxNoticeValue = 80
+
+// notifier posts one Slack message per new request.
 type notifier struct {
 	webhook string
 	baseURL string
@@ -39,23 +44,23 @@ func newNotifier(admin *config.Admin, log *slog.Logger) *notifier {
 }
 
 // send posts the notice in the background: a request is filed even when Slack is down.
-func (n *notifier) send(requestID int64) {
+func (n *notifier) send(request store.AccessRequest) {
 	if n == nil {
 		return
 	}
 	go func() {
-		if err := n.post(requestID); err != nil {
-			n.log.Error("access request notice failed", "request", requestID, "error", err)
+		if err := n.post(request); err != nil {
+			n.log.Error("access request notice failed", "request", request.ID, "error", err)
 		}
 	}()
 }
 
-func (n *notifier) post(requestID int64) error {
+func (n *notifier) post(request store.AccessRequest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), noticeTimeout)
 	defer cancel()
 	body, err := json.Marshal(struct {
 		Text string `json:"text"`
-	}{fmt.Sprintf("New access request in Sonda: <%s/admin/requests/%d>", n.baseURL, requestID)})
+	}{n.text(request)})
 	if err != nil {
 		return err
 	}
@@ -73,6 +78,32 @@ func (n *notifier) post(requestID int64) error {
 		return fmt.Errorf("webhook answered HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// text says who asks for what and links the request. It leaves out the reason: that is free text,
+// possibly written by an agent, and belongs where an administrator decides.
+func (n *notifier) text(r store.AccessRequest) string {
+	return fmt.Sprintf("New access request in Sonda\n%s asks for %s of %s in %s, %s.\n<%s/admin/requests/%d|Open the request>",
+		slackValue(r.Identity), slackValue(capabilityNames(r.Capabilities)), slackValue(r.Project), slackValue(r.Environment),
+		DurationLabel(r.DurationDays), n.baseURL, r.ID)
+}
+
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "`", "'")
+
+// slackValue shows a value literally, as a code span on one line: Slack then formats nothing in
+// it and links no name that looks like a domain, and without < and > it holds no mention.
+func slackValue(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if !unicode.IsGraphic(r) {
+			return ' '
+		}
+		return r
+	}, value)
+	value = strings.Join(strings.Fields(value), " ")
+	if runes := []rune(value); len(runes) > maxNoticeValue {
+		value = string(runes[:maxNoticeValue-1]) + "…"
+	}
+	return "`" + slackEscaper.Replace(value) + "`"
 }
 
 // withoutURL drops the webhook's URL, which is a secret, from an HTTP client error.
