@@ -453,3 +453,8 @@ details.effective table { margin-top: 12px; }
 .more-projects { margin-top: 12px; }
 .more-projects .check-grid { margin-top: 8px; }
 .sticky-actions { position: sticky; bottom: 0; padding: 12px 0; background: var(--bg); border-top: 1px solid var(--border); }
+
+/* Access requests */
+
+.request-reason { white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.input { padding: 6px 8px; resize: vertical; }

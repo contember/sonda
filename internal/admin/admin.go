@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/contember/sonda/internal/access"
 	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/identities"
 	"github.com/contember/sonda/internal/issuer"
@@ -52,6 +53,7 @@ type Handler struct {
 	cfg        *config.Config
 	identities identities.Store
 	store      *store.Store
+	access     *access.Service
 	// issuer is nil without identity.issuer; the signing keys page is then absent.
 	issuer *issuer.Issuer
 	// signin is nil without admin.oauth; only the admin token signs in then.
@@ -64,15 +66,15 @@ type Handler struct {
 	refreshes singleflight.Group
 }
 
-func New(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, log *slog.Logger) (http.Handler, error) {
+func New(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, requests *access.Service, log *slog.Logger) (http.Handler, error) {
 	var client *signin.Client
 	if cfg.Admin.OAuth != nil {
 		client = signin.New(*cfg.Admin.OAuth, &http.Client{Timeout: 10 * time.Second})
 	}
-	return newHandler(cfg, ids, st, iss, client, log, time.Now)
+	return newHandler(cfg, ids, st, iss, client, requests, log, time.Now)
 }
 
-func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, log *slog.Logger, now func() time.Time) (http.Handler, error) {
+func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *issuer.Issuer, client *signin.Client, requests *access.Service, log *slog.Logger, now func() time.Time) (http.Handler, error) {
 	static, err := fs.Sub(assets, "static")
 	if err != nil {
 		return nil, err
@@ -85,13 +87,16 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	if err != nil {
 		return nil, err
 	}
-	h := &Handler{cfg: cfg, identities: ids, store: st, issuer: iss, signin: client, log: log, pages: pages, now: now}
+	h := &Handler{cfg: cfg, identities: ids, store: st, access: requests, issuer: iss, signin: client, log: log, pages: pages, now: now}
 
 	// Open to every signed-in person.
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /admin/{$}", h.home)
 	authed.HandleFunc("GET /admin/me", h.myAccess)
 	authed.HandleFunc("POST /admin/me/token", h.createOwnToken)
+	authed.HandleFunc("GET /admin/me/access", h.catalogue)
+	authed.HandleFunc("GET /admin/me/access/request", h.newAccessRequest)
+	authed.HandleFunc("POST /admin/me/access/request", h.createAccessRequest)
 	// Everything else manages Sonda and needs an administrator.
 	managed := http.NewServeMux()
 	managed.HandleFunc("GET /admin/identities", h.listIdentities)
@@ -100,6 +105,8 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	managed.HandleFunc("GET /admin/identities/{name}", h.editIdentity)
 	managed.HandleFunc("POST /admin/identities/{name}/grants", h.changeGrants)
 	managed.HandleFunc("GET /admin/identities/{name}/grants/edit", h.editRule)
+	managed.HandleFunc("POST /admin/identities/{name}/timed/end", h.endTimedGrant)
+	managed.HandleFunc("POST /admin/identities/{name}/requester", h.setRequester)
 	managed.HandleFunc("POST /admin/identities/{name}/limits", h.updateLimits)
 	managed.HandleFunc("POST /admin/identities/{name}/token", h.rotateToken)
 	managed.HandleFunc("POST /admin/identities/{name}/delete", h.deleteIdentity)
@@ -107,6 +114,10 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 		managed.HandleFunc("POST /admin/identities/{name}/person", h.linkPerson)
 		managed.HandleFunc("POST /admin/identities/{name}/person/delete", h.unlinkPerson)
 	}
+	managed.HandleFunc("GET /admin/requests", h.listRequests)
+	managed.HandleFunc("GET /admin/requests/{id}", h.showRequest)
+	managed.HandleFunc("POST /admin/requests/{id}/approve", h.approveRequest)
+	managed.HandleFunc("POST /admin/requests/{id}/refuse", h.refuseRequest)
 	managed.HandleFunc("GET /admin/services", h.listServices)
 	managed.HandleFunc("GET /admin/audit", h.auditLog)
 	if iss != nil {
@@ -173,6 +184,8 @@ type auditNote struct {
 	identity string
 	// always records the request even when it is a GET.
 	always bool
+	// detail says what was changed, when the path alone does not.
+	detail string
 }
 
 type auditNoteKey struct{}
@@ -180,6 +193,12 @@ type auditNoteKey struct{}
 func noteAudit(r *http.Request, identity string, always bool) {
 	if note, ok := r.Context().Value(auditNoteKey{}).(*auditNote); ok {
 		note.identity, note.always = identity, always
+	}
+}
+
+func noteDetail(r *http.Request, detail string) {
+	if note, ok := r.Context().Value(auditNoteKey{}).(*auditNote); ok {
+		note.detail = detail
 	}
 }
 
@@ -405,6 +424,7 @@ func (h *Handler) audited(next http.Handler) http.Handler {
 			Identity: note.identity,
 			Method:   r.Method,
 			Path:     r.URL.Path,
+			Queries:  note.detail,
 			Status:   recorder.status,
 			Duration: h.now().Sub(start),
 		}
@@ -497,12 +517,13 @@ func (h *Handler) serverError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-var pageNames = []string{"login", "refused", "me", "identities", "identity", "grant-edit", "token", "services", "audit", "signing-keys"}
+var pageNames = []string{"login", "refused", "me", "identities", "identity", "grant-edit", "token", "catalogue", "request-form", "requests", "request", "services", "audit", "signing-keys"}
 
 func parsePages(staticVersions map[string]string) (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
-		"time":   func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
-		"static": staticURL(staticVersions),
+		"time":     func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") },
+		"duration": access.DurationLabel,
+		"static":   staticURL(staticVersions),
 	}
 	pages := map[string]*template.Template{}
 	for _, name := range pageNames {

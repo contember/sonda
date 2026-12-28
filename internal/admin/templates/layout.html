@@ -1,3 +1,5 @@
+{{define "capability-names"}}<span class="pills pills-inline">{{range .}}<span class="pill pill-accent">{{.}}</span>{{end}}</span>{{end}}
+{{define "request-status"}}{{if eq .Status "approved"}}<span class="pill pill-success">approved</span> {{template "capability-names" .GrantedCapabilities}} <span class="muted nowrap">{{duration .GrantedDurationDays}}</span>{{else if eq .Status "refused"}}<span class="pill pill-danger">refused</span> {{.Refusal}}{{else}}<span class="pill pill-warning">waiting</span>{{end}}{{end}}
 {{define "layout"}}<!doctype html>
 <html lang="en">
 <head>
@@ -18,6 +20,7 @@
       <ul class="nav">
         {{if .Admin}}
         <li><a href="/admin/identities"{{if eq .Nav "identities"}} aria-current="page"{{end}}>Identities</a></li>
+        <li><a href="/admin/requests"{{if eq .Nav "requests"}} aria-current="page"{{end}}>Requests</a></li>
         <li><a href="/admin/services"{{if eq .Nav "services"}} aria-current="page"{{end}}>Services</a></li>
         <li><a href="/admin/audit"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit log</a></li>
         {{end}}

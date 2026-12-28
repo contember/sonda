@@ -1,0 +1,36 @@
+{{define "content"}}
+<form class="form" method="post" action="/admin/me/access/request">
+  <input type="hidden" name="project" value="{{.Project}}">
+  <input type="hidden" name="environment" value="{{.Environment}}">
+  <section class="card">
+    <div class="card-header">
+      <h2 class="card-title">What you need to read</h2>
+      <span class="field-hint">Covers every service of the project, also ones added later.</span>
+    </div>
+    <div class="card-body">
+      {{range .Capabilities}}
+      <label class="check-field"><input type="checkbox" name="capability" value="{{.Value}}"{{if .Checked}} checked{{end}}> <span>{{.Label}} <span class="muted">opens {{range $i, $s := .Services}}{{if $i}}, {{end}}{{$s}}{{end}}</span></span></label>
+      {{end}}
+      <p class="field-hint">Application data is not requested here. Ask an administrator.</p>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-body">
+      <label class="field">
+        <span class="field-label">For how long</span>
+        <select class="input" name="days">
+          {{range .Durations}}<option value="{{.Days}}"{{if .Checked}} selected{{end}}>{{.Label}}</option>{{end}}
+        </select>
+      </label>
+      <label class="field">
+        <span class="field-label">Why you need it</span>
+        <textarea class="input" name="reason" rows="3" required maxlength="1000">{{.Reason}}</textarea>
+      </label>
+    </div>
+  </section>
+  <div class="actions">
+    <button type="submit" class="button">Send request</button>
+    <a class="button button-secondary" href="/admin/me/access">Cancel</a>
+  </div>
+</form>
+{{end}}

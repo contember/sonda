@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/contember/sonda/internal/access"
 	"github.com/contember/sonda/internal/admin"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/config"
@@ -170,15 +171,16 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	if err := checkData(ctx, q, log); err != nil {
 		return err
 	}
+	requests := access.New(cfg, st, log)
 	handler := http.NewServeMux()
-	handler.Handle("/", httpapi.New(q, authorizer, st, log))
+	handler.Handle("/", httpapi.New(q, authorizer, st, requests, log))
 	if identity != nil {
 		if err := identity.Mount(handler); err != nil {
 			return err
 		}
 	}
 	if cfg.Admin != nil {
-		adminHandler, err := admin.New(cfg, st, st, identity, log)
+		adminHandler, err := admin.New(cfg, st, st, identity, requests, log)
 		if err != nil {
 			return err
 		}

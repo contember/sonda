@@ -51,7 +51,7 @@ func (h *Handler) listIdentities(w http.ResponseWriter, r *http.Request) {
 			Name:      identity.Name,
 			Person:    people[identity.Name],
 			CreatedAt: identity.CreatedAt,
-			Access:    h.accessSummary(identity.Grants),
+			Access:    h.accessSummary(identity.ActiveGrants()),
 			Limits:    summarizeLimits(identity.Limits),
 		})
 	}
@@ -81,6 +81,10 @@ type identityPage struct {
 	SignIn bool
 	// Person is the person linked to the identity, if any.
 	Person *store.Person
+	// Requester is the role that sees the names of the whole catalogue and may request access.
+	Requester bool
+	// Timed are the grants that end by themselves.
+	Timed []timedGrant
 }
 
 // ruleFields are the project, environment and capabilities of a grant being added.
@@ -219,9 +223,14 @@ func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fi
 		Name:   identity.Name,
 		Fields: h.ruleFields("/admin/identities/"+identity.Name, fields),
 		Grants: h.grantsView(identity.Grants),
-		Access: h.coverage(identity.Grants),
+		Access: h.coverage(identity.ActiveGrants()),
 		Limits: h.limitFields(identity.Limits),
 		SignIn: h.signin != nil,
+		Timed:  timedGrants(identity),
+	}
+	var err error
+	if page.Requester, err = h.store.IsRequester(r.Context(), identity.Name); err != nil {
+		return page, err
 	}
 	for i := range page.Grants.Rules {
 		page.Grants.Rules[i].EditURL = "/admin/identities/" + identity.Name + "/grants/edit?" + page.Grants.Rules[i].EditQuery()

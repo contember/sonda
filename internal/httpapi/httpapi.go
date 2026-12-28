@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/access"
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/audit"
 	"github.com/contember/sonda/internal/authz"
@@ -22,16 +23,19 @@ type Server struct {
 	query    *query.Service
 	authz    *authz.Authorizer
 	store    *store.Store
+	access   *access.Service
 	limiters *limiters
 	log      *slog.Logger
 }
 
-func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, log *slog.Logger) http.Handler {
-	s := &Server{query: q, authz: authorizer, store: st, limiters: newLimiters(), log: log}
+func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, requests *access.Service, log *slog.Logger) http.Handler {
+	s := &Server{query: q, authz: authorizer, store: st, access: requests, limiters: newLimiters(), log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.Handle("GET /v1/access", s.handle(s.listAccess))
+	mux.Handle("POST /v1/access/requests", s.handle(s.requestAccess))
 	mux.Handle("GET /v1/services", s.handle(s.listServices))
 	mux.Handle("GET /v1/services/{service}", s.handle(s.describeService))
 	mux.Handle("GET /v1/services/{service}/overview", s.handle(s.overview))

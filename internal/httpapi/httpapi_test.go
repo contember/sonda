@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/access"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/handshake"
@@ -394,7 +395,7 @@ projects:
 		t.Fatal(err)
 	}
 	log := &logBuffer{}
-	server := httptest.NewServer(New(q, authorizer, st, slog.New(slog.NewTextHandler(log, nil))))
+	server := httptest.NewServer(New(q, authorizer, st, access.New(cfg, st, slog.New(slog.NewTextHandler(log, nil))), slog.New(slog.NewTextHandler(log, nil))))
 	t.Cleanup(server.Close)
 	return &testEnv{server: server, upstream: up, dbPath: dbPath, log: log}
 }

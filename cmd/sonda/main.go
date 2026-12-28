@@ -60,6 +60,7 @@ func newRootCmd() *cobra.Command {
 		a.dataCmd(),
 		a.handshakeCmd(),
 		a.dashboardCmd(),
+		a.accessCmd(),
 		a.authCmd(),
 	)
 	return root

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/access"
 	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/identities"
 	"github.com/contember/sonda/internal/signin"
@@ -30,7 +31,7 @@ func newSignInEnv(t *testing.T) (*testEnv, *signintest.Server) {
 	env.cfg.Admin.OAuth = &config.AdminOAuth{Issuer: idp.URL, URL: "http://" + server.Listener.Addr().String()}
 	env.clock = &testClock{}
 	idp.UseClock(env.clock.now)
-	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, idp.Client()), slog.New(slog.NewTextHandler(io.Discard, nil)), env.clock.now)
+	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, idp.Client()), access.New(env.cfg, env.store, slog.New(slog.DiscardHandler)), slog.New(slog.NewTextHandler(io.Discard, nil)), env.clock.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +526,7 @@ func TestBreakGlassSessionEndsWhenTheTokenChanges(t *testing.T) {
 func TestOAuthOnlyHasNoTokenSignIn(t *testing.T) {
 	env, _ := newSignInEnv(t)
 	env.cfg.Admin.Token = ""
-	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, http.DefaultClient), slog.New(slog.NewTextHandler(io.Discard, nil)), time.Now)
+	handler, err := newHandler(env.cfg, env.store, env.store, nil, signin.New(*env.cfg.Admin.OAuth, http.DefaultClient), access.New(env.cfg, env.store, slog.New(slog.DiscardHandler)), slog.New(slog.NewTextHandler(io.Discard, nil)), time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

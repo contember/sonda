@@ -1,0 +1,29 @@
+{{define "content"}}
+<form method="get" action="/admin/me/access" class="filter-bar">
+  <label class="field">
+    <span class="field-label">Project or service</span>
+    <input class="input" type="search" name="q" value="{{.Filter}}" autocomplete="off">
+  </label>
+  <button type="submit" class="button button-secondary">Filter</button>
+</form>
+{{if .Targets}}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Project</th><th>Environment</th><th>Services</th><th>You have</th><th class="end"><span class="sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {{range .Targets}}
+    <tr>
+      <td class="nowrap"><strong>{{.Project}}</strong></td>
+      <td class="nowrap">{{.Environment}}</td>
+      <td class="wrap muted">{{range $i, $s := .Services}}{{if $i}}, {{end}}{{$s.Name}}{{end}}</td>
+      <td>{{if .Granted}}{{template "capability-names" .Granted}}{{else}}<span class="subtle">nothing</span>{{end}}</td>
+      <td class="end nowrap">{{if .URL}}<a class="button button-secondary button-sm" href="{{.URL}}" aria-label="Request {{.Project}} in {{.Environment}}">Request</a>{{else if .Pending}}<span class="pill pill-warning">waiting</span>{{end}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<div class="empty"><p>No project or service matches.</p></div>
+{{end}}
+{{end}}

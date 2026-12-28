@@ -22,7 +22,7 @@
       <td class="nowrap">{{with .Identity}}{{.}}{{else}}<span class="subtle">unauthenticated</span>{{end}}</td>
       <td class="wrap">
         <code>{{.Method}} {{.Path}}</code>
-        {{if .Queries}}<details><summary>Upstream queries</summary><pre>{{.Queries}}</pre></details>{{end}}
+        {{if .Queries}}<details><summary>Details</summary><pre>{{.Queries}}</pre></details>{{end}}
       </td>
       <td class="nowrap">{{.Service}}{{if .Environment}} <span class="muted">/ {{.Environment}}</span>{{end}}</td>
       <td class="nowrap"><span class="pill {{if ge .Status 500}}pill-danger{{else if ge .Status 400}}pill-warning{{else}}pill-success{{end}}">{{.Status}}{{with .ErrorCode}} {{.}}{{end}}</span></td>

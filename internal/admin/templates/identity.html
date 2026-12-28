@@ -119,6 +119,27 @@
   {{else}}
   <div class="card-body"><p class="muted">No project grants yet.</p></div>
   {{end}}
+  {{if .Timed}}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Temporary access from approved requests</th><th>Ends</th><th class="end"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {{range .Timed}}
+      <tr>
+        <td>{{.Name}}</td>
+        <td class="nowrap">{{.EndsAt}}</td>
+        <td class="end">
+          <form class="inline-form" method="post" action="/admin/identities/{{$.Name}}/timed/end" hx-confirm="End {{.Name}} for {{$.Name}} now?">
+            <input type="hidden" name="grant" value="{{.Value}}">
+            <button type="submit" class="button button-ghost button-sm" aria-label="End {{.Name}} now">End now</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{end}}
   <details class="card-body effective">
     <summary>Effective access today: {{.Grants.Covers}} service {{if eq .Grants.Covers 1}}environment{{else}}environments{{end}}</summary>
     {{if .Access}}
@@ -237,6 +258,14 @@
 </section>
 
 <h2>Token and access</h2>
+<section class="card">
+  <div class="card-header"><h3 class="card-title">Requester</h3></div>
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/requester">
+    <label class="check-field"><input type="checkbox" name="requester"{{if .Requester}} checked{{end}}> May see the names of all projects, services and environments, and request access to them.</label>
+    <p class="muted">The role opens names only, never data. Everyone who uses the token of {{.Name}}, agents included, sees the names and can send requests. An administrator decides about each.</p>
+    <div class="actions"><button type="submit" class="button button-secondary">Save role</button></div>
+  </form>
+</section>
 {{if .SignIn}}
 <section class="card">
   <div class="card-header">

@@ -80,7 +80,7 @@ func (h *Handler) listServices(w http.ResponseWriter, r *http.Request) {
 				holders := 0
 				for _, identity := range list {
 					if slices.ContainsFunc(env.Capabilities(), func(capability api.Capability) bool {
-						return slices.ContainsFunc(identity.Grants, func(g identities.Grant) bool {
+						return slices.ContainsFunc(identity.ActiveGrants(), func(g identities.Grant) bool {
 							return g.Covers(projectName, svcName, envName, capability)
 						})
 					}) {
