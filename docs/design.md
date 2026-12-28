@@ -2054,10 +2054,11 @@ Rules:
   The code makes sure they look at the terminal that asks, and that it asks this server: it is
   derived from the hash and the server's address (`admin.oauth.url`, and `--url` in the CLI).
   Every poll sends the token, so a server at a mistyped or planted address knows it and could
-  relay the request to the real Sonda; there the code does not match. PBKDF2 with 200,000
-  iterations keeps such a server from finding another token with the same 40-bit code in the
-  minutes it has. The CLI also refuses a page at another address than `--url`. The code does not stop an attacker who gets
-  a person to open a link and also type a code; the page warns about that, the approval is in the
+  relay the request to the real Sonda; there the code does not match. That server must not
+  have another token with the same code either, not even from a table made in advance: the code has
+  60 bits and is derived with PBKDF2 and 200,000 iterations. The CLI also refuses a page at
+  another address than `--url`. The code does not stop an attacker who gets a person to open a
+  link and also type a code; the page warns about that, the approval is in the
   audit log with the computer's name, and the token is listed and can be ended. The request
   survives the person's sign-in in the login form and the attempt's cookie, always as parsed
   parts from which the page's address is rebuilt, so it is no open redirect.

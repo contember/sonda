@@ -167,10 +167,8 @@ func TestApprovedTokensNeedTheirPersonLinked(t *testing.T) {
 				t.Errorf("%s: listed %+v, %v", change, tokens, err)
 			}
 		}
-		// Linking somebody else deletes it for good.
-		other := alice
-		other.Subject = "p2"
-		if err := errors.Join(st.LinkPerson(ctx, other), st.LinkPerson(ctx, alice)); err != nil {
+		// Linking the same person again does not bring it back.
+		if err := st.LinkPerson(ctx, alice); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.FindByTokenHash(ctx, hash); !errors.Is(err, identities.ErrNotFound) {

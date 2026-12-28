@@ -575,7 +575,8 @@ admin:
 A Sonda from before access requests refuses to start with `request_webhook`: remove it before going
 back to one. Such a Sonda ignores temporary access, so it closes until the upgrade. A Sonda from
 before the browser sign-in of the command line tool refuses the tokens it created. They work again
-after the upgrade, unless the person was unlinked meanwhile.
+after the upgrade, unless the person is unlinked then. If the older version unlinked a person and
+linked them again, end their computers after the upgrade.
 
 ### Pages
 

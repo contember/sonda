@@ -68,22 +68,25 @@ func ParseHash(encoded string) (Hash, error) {
 	return Hash(raw), nil
 }
 
-// codeIterations makes a code slow to compute. A server that a person signs in to by mistake
-// learns the code at once; it must not find another token with the same code at the real server
-// while the person is typing.
-const codeIterations = 200_000
+// A server that a person signs in to by mistake learns the code the terminal shows. It must not
+// have another token with the same code at the real server, not even from a table made in advance:
+// 60 bits, each guess slowed down.
+const (
+	codeLength     = 12
+	codeIterations = 200_000
+)
 
 // Code is what the terminal shows and the person types in the browser. It proves that they see
 // the terminal that asks, and that the terminal talks to the server at origin: a code made for
 // another server does not match, so that server cannot have its request approved at this one.
 func (r Request) Code(origin string) (string, error) {
-	key, err := pbkdf2.Key(sha256.New, string(r.Hash[:]), []byte("sonda sign-in code "+origin), codeIterations, 8)
+	key, err := pbkdf2.Key(sha256.New, string(r.Hash[:]), []byte("sonda sign-in code "+origin), codeIterations, codeLength)
 	if err != nil {
 		return "", err
 	}
-	code := make([]byte, 0, 9)
+	code := make([]byte, 0, codeLength+2)
 	for i, b := range key {
-		if i == 4 {
+		if i > 0 && i%4 == 0 {
 			code = append(code, '-')
 		}
 		code = append(code, codeAlphabet[int(b)%len(codeAlphabet)])
@@ -107,10 +110,10 @@ func cleanCode(s string) string {
 }
 
 // Origin is the scheme, host and port of an http or https address, in one form for the CLI and
-// the server.
+// the server. It refuses letters outside ASCII: lowering İ gives i, but it is another host.
 func Origin(address string) (string, error) {
 	u, err := url.Parse(address)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || strings.ContainsFunc(u.Host, notASCII) {
 		return "", fmt.Errorf("%q is not an http or https address", address)
 	}
 	host := strings.ToLower(u.Host)
@@ -145,5 +148,7 @@ func CleanName(text, fallback string) string {
 	}
 	return text
 }
+
+func notASCII(c rune) bool { return c > unicode.MaxASCII }
 
 func notPrintable(c rune) bool { return !unicode.IsPrint(c) }

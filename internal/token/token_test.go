@@ -55,7 +55,7 @@ func TestCode(t *testing.T) {
 		return code
 	}
 	code := codeOf(request, origin)
-	if !regexp.MustCompile(`^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$`).MatchString(code) {
+	if !regexp.MustCompile(`^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$`).MatchString(code) {
 		t.Errorf("code %q", code)
 	}
 	for _, typed := range []string{code, strings.ToLower(code), " " + strings.ReplaceAll(code, "-", " ") + " "} {
@@ -65,7 +65,7 @@ func TestCode(t *testing.T) {
 	}
 	other := request
 	other.Hash[0]++
-	for _, typed := range []string{"", "-", code[:8], code + "A", codeOf(other, origin), codeOf(request, "https://sonda.evil.example")} {
+	for _, typed := range []string{"", "-", code[:9], code[:13], code + "A", codeOf(other, origin), codeOf(request, "https://sonda.evil.example")} {
 		if ok, _ := request.MatchesCode(origin, typed); ok {
 			t.Errorf("%q matches %q", typed, code)
 		}
@@ -87,7 +87,7 @@ func TestOrigin(t *testing.T) {
 			t.Errorf("Origin(%q) = %q, %v, want %q", address, got, err, want)
 		}
 	}
-	for _, address := range []string{"", "sonda.example.com", "file:///etc/passwd", "https://", "https://:443"} {
+	for _, address := range []string{"", "sonda.example.com", "file:///etc/passwd", "https://", "https://:443", "https://sonda.İnternal.example"} {
 		if got, err := Origin(address); err == nil {
 			t.Errorf("Origin(%q) = %q", address, got)
 		}

@@ -20,7 +20,7 @@
       {{template "cli-request" .Request}}
       <label class="field narrow">
         <span class="field-label">Code from your terminal</span>
-        <input class="input" name="code" required autofocus maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
+        <input class="input" name="code" required autofocus maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
       </label>
       {{if .Replaces}}<label class="check-field"><input type="checkbox" name="replace" checked> End all earlier sign-ins named {{.Request.Name}}. Uncheck if another computer has the same name.</label>{{end}}
       <div class="actions"><button type="submit" class="button">Connect</button></div>
