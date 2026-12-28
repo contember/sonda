@@ -247,7 +247,7 @@
     <label class="field narrow">
       <span class="field-label">Subject</span>
       <input class="input" name="subject" value="{{with .Person}}{{.Subject}}{{end}}" required maxlength="200" autocomplete="off">
-      <span class="field-hint">The person's subject at the sign-in service. Sonda shows it to a person it refuses.</span>
+      <span class="field-hint">The person's subject at the sign-in service. Sonda shows it to a person it refuses.{{if .Person}} Another subject replaces the person, but the token they may have keeps working: rotate it afterwards.{{end}}</span>
     </label>
     <label class="check-field"><input type="checkbox" name="admin"{{with .Person}}{{if .Admin}} checked{{end}}{{end}}> Administrator: may manage identities, grants and signing keys, and read the audit log. Ignored when the sign-in service sends roles.</label>
     <div class="actions">

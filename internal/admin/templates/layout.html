@@ -21,8 +21,8 @@
         <li><a href="/admin/services"{{if eq .Nav "services"}} aria-current="page"{{end}}>Services</a></li>
         <li><a href="/admin/audit"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit log</a></li>
         {{end}}
-        {{if .MyAccess}}<li><a href="/admin/me"{{if eq .Nav "me"}} aria-current="page"{{end}}>My access</a></li>{{end}}
         {{if .SigningKeys}}<li><a href="/admin/signing-keys"{{if eq .Nav "signing-keys"}} aria-current="page"{{end}}>Signing keys</a></li>{{end}}
+        {{if .MyAccess}}<li><a href="/admin/me"{{if eq .Nav "me"}} aria-current="page"{{end}}>My access</a></li>{{end}}
       </ul>
     </nav>
     <form class="sidebar-footer" method="post" action="/admin/logout">
