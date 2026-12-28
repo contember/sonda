@@ -39,7 +39,12 @@ func (s *Store) getIdentity(ctx context.Context, query string, arg any) (identit
 		return identities.Identity{}, err
 	}
 	grants, err := s.grants(ctx, `WHERE identity = $1`, identity.Name)
+	if err != nil {
+		return identities.Identity{}, err
+	}
 	identity.Grants = grants[identity.Name]
+	timed, err := s.timedGrants(ctx, `AND identity = $2`, identity.Name)
+	identity.TimedGrants = timed[identity.Name]
 	return identity, err
 }
 
@@ -65,8 +70,13 @@ func (s *Store) List(ctx context.Context) ([]identities.Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	timed, err := s.timedGrants(ctx, ``)
+	if err != nil {
+		return nil, err
+	}
 	for i := range list {
 		list[i].Grants = grants[list[i].Name]
+		list[i].TimedGrants = timed[list[i].Name]
 	}
 	return list, nil
 }

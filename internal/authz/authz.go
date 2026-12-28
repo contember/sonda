@@ -49,7 +49,7 @@ func (a *Authorizer) Authenticate(ctx context.Context, token string) (*Identity,
 	if err != nil {
 		return nil, err
 	}
-	return &Identity{Name: stored.Name, Grants: stored.Grants, Limits: stored.Limits.Apply(a.cfg.Limits)}, nil
+	return &Identity{Name: stored.Name, Grants: stored.ActiveGrants(), Limits: stored.Limits.Apply(a.cfg.Limits)}, nil
 }
 
 func unauthenticated() error {
