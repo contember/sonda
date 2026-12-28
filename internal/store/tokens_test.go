@@ -152,11 +152,15 @@ func TestApprovedTokensAreBoundedAndEndWithTheIdentity(t *testing.T) {
 func TestApprovedTokensNeedTheirPersonLinked(t *testing.T) {
 	forEachDatabase(t, func(t *testing.T, st *Store) {
 		ctx := context.Background()
-		alice, hash := linkedPersonWithToken(t, st)
+		alice, _ := linkedPersonWithToken(t, st)
 		for _, change := range []string{
 			`UPDATE identity_people SET subject = 'somebody else'`,
 			`DELETE FROM identity_people`,
 		} {
+			_, hash := token.New()
+			if err := st.AddToken(ctx, alice, Token{Request: token.Request{Hash: hash, Name: "laptop"}, CreatedAt: time.Now()}, false); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := st.db.ExecContext(ctx, change); err != nil {
 				t.Fatal(err)
 			}
@@ -166,13 +170,13 @@ func TestApprovedTokensNeedTheirPersonLinked(t *testing.T) {
 			if tokens, err := st.Tokens(ctx, "alice"); err != nil || len(tokens) != 0 {
 				t.Errorf("%s: listed %+v, %v", change, tokens, err)
 			}
-		}
-		// Linking the same person again does not bring it back.
-		if err := st.LinkPerson(ctx, alice); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.FindByTokenHash(ctx, hash); !errors.Is(err, identities.ErrNotFound) {
-			t.Errorf("the token came back: %v", err)
+			// Linking the same person again does not bring it back.
+			if err := st.LinkPerson(ctx, alice); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.FindByTokenHash(ctx, hash); !errors.Is(err, identities.ErrNotFound) {
+				t.Errorf("%s: the token came back: %v", change, err)
+			}
 		}
 	})
 }

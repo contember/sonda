@@ -113,8 +113,11 @@ func cleanCode(s string) string {
 // the server. It refuses letters outside ASCII: lowering İ gives i, but it is another host.
 func Origin(address string) (string, error) {
 	u, err := url.Parse(address)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || strings.ContainsFunc(u.Host, notASCII) {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return "", fmt.Errorf("%q is not an http or https address", address)
+	}
+	if strings.ContainsFunc(u.Host, notASCII) {
+		return "", fmt.Errorf("the host of %q has letters outside ASCII; use its xn-- form", address)
 	}
 	host := strings.ToLower(u.Host)
 	if port := u.Port(); port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {

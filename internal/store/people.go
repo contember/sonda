@@ -83,12 +83,9 @@ func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM identity_people WHERE identity = $1`, p.Identity)
-		if err != nil {
-			return err
-		}
-		replaced, err := result.RowsAffected()
-		if err != nil {
+		var issuer, subject string
+		err = tx.QueryRowContext(ctx, `DELETE FROM identity_people WHERE identity = $1 RETURNING issuer, subject`, p.Identity).Scan(&issuer, &subject)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO identity_people (`+personColumns+`) VALUES ($1, $2, $3, $4, $5)`,
@@ -99,12 +96,13 @@ func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 		if err != nil {
 			return err
 		}
-		if replaced == 0 {
-			// Left by an unlink in an older Sonda, which does not know this table.
-			_, err := tx.ExecContext(ctx, `DELETE FROM identity_tokens WHERE identity = $1`, p.Identity)
-			return err
+		if issuer == p.Issuer && subject == p.Subject {
+			return nil
 		}
-		return deleteStaleTokens(ctx, tx, p)
+		// All of them: an older Sonda changes links without knowing this table, so it may hold
+		// tokens p approved under an earlier link.
+		_, err = tx.ExecContext(ctx, `DELETE FROM identity_tokens WHERE identity = $1`, p.Identity)
+		return err
 	})
 }
 
