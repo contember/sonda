@@ -1973,7 +1973,9 @@ sonda dashboard shop-api --source grafana
 Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
 
 - **My access**: what a signed-in person's identity may query: its grants and the service
-  environments they open today. The only page for a person who is not an administrator.
+  environments they open today. The only page for a person who is not an administrator. The
+  person creates the token of their identity here (`POST /admin/me/token`); it is shown once and
+  replaces the identity's token.
 
 - **Identities**: list, create, edit grants and limit overrides (`max_metric_points` at most
   11,000), rotate the token, delete; with `admin.oauth`, link a person's subject to the
@@ -2022,6 +2024,10 @@ Rules:
   role is kept in the session's `kind` (`person-admin`, `person-viewer`, or `person-link`), so an
   older Sonda ends these sessions instead of misreading them. Sessions of kind `person`, written
   by an older Sonda that never read `roles`, are ended rather than trusted.
+- A person's own token belongs to the identity of their session; the request names no identity.
+  The token outlives the session, so creating it needs a session opened at most 15 minutes ago,
+  and refreshing the session's tokens does not count as a sign-in. Pages that show a token are
+  kept out of htmx's history cache in the browser's storage.
 - The admin token is the break-glass, read only from the config. Its sessions are full
   administrators, bound to a hash of the token, so changing the token ends them.
 - Sessions are rows in `admin_sessions` keyed by the SHA-256 of a random cookie value, valid

@@ -1,12 +1,25 @@
 {{define "content"}}
-<section class="card">
+{{/* hx-history: htmx must not keep a copy of this page in the browser's storage. */}}
+<section class="card" hx-history="false">
   <div class="card-header"><h2 class="card-title">Copy the token now</h2></div>
   <div class="card-body">
-    <p class="muted">Sonda stores only its hash and cannot show it again.</p>
+    <p class="muted">Sonda stores only its hash and cannot show it again.{{if .Own}} The token is yours alone: do not send it to anyone.{{end}}</p>
     <pre class="token"><code id="token">{{.Token}}</code></pre>
     <div class="actions"><button type="button" class="button" onclick="navigator.clipboard.writeText(document.getElementById('token').textContent)">Copy token</button></div>
   </div>
 </section>
+{{if .Own}}
+<section class="card">
+  <div class="card-header"><h2 class="card-title">Log in from your terminal</h2></div>
+  <div class="card-body">
+    <p class="muted">Run the command, paste the token and press Enter. Nothing shows while you paste.</p>
+<pre class="code"><code>sonda auth login --url {{.URL}}</code></pre>
+    <p class="muted">Then list what you can read:</p>
+<pre class="code"><code>sonda services</code></pre>
+  </div>
+</section>
+<p class="actions"><a class="button button-secondary" href="/admin/me">Back to My access</a></p>
+{{else}}
 <section class="card">
   <div class="card-header"><h2 class="card-title">Configure the agent</h2></div>
   <div class="card-body">
@@ -15,4 +28,5 @@ export SONDA_TOKEN={{.Token}}</code></pre>
   </div>
 </section>
 <p class="actions"><a class="button button-secondary" href="/admin/identities/{{.Name}}">Open {{.Name}}</a><a class="button button-ghost" href="/admin/identities">Back to identities</a></p>
+{{end}}
 {{end}}

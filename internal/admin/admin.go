@@ -91,6 +91,7 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /admin/{$}", h.home)
 	authed.HandleFunc("GET /admin/me", h.myAccess)
+	authed.HandleFunc("POST /admin/me/token", h.createOwnToken)
 	// Everything else manages Sonda and needs an administrator.
 	managed := http.NewServeMux()
 	managed.HandleFunc("GET /admin/identities", h.listIdentities)
@@ -144,6 +145,8 @@ type actor struct {
 	label  string
 	// administrator is the person's role, from the token's roles or else from the link.
 	administrator bool
+	// signedInAt is when the person's session was opened; refreshing its tokens does not move it.
+	signedInAt time.Time
 }
 
 func (a actor) admin() bool { return a.breakGlass || a.administrator }
@@ -373,7 +376,7 @@ func (h *Handler) session(r *http.Request, refresh bool) (actor, error) {
 			}
 			return actor{}, errNoSession
 		}
-		a := actor{person: person, label: session.Label}
+		a := actor{person: person, label: session.Label, signedInAt: session.ExpiresAt.Add(-sessionTTL)}
 		switch session.Kind {
 		case store.SessionPersonLink:
 			a.administrator = person.Admin

@@ -181,7 +181,7 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("identity created", "identity", name)
-	h.renderToken(w, r, name, token)
+	h.renderToken(w, r, name, token, false)
 }
 
 var errNoGrant = errors.New("choose a project, an environment and at least one capability")
@@ -434,7 +434,12 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	h.replaceToken(w, r, r.PathValue("name"), false)
+}
+
+// replaceToken ends the identity's token and shows the new one; own when a person did it for
+// their own identity.
+func (h *Handler) replaceToken(w http.ResponseWriter, r *http.Request, name string, own bool) {
 	token, hash := identities.NewToken()
 	err := h.identities.SetTokenHash(r.Context(), name, hash)
 	if errors.Is(err, identities.ErrNotFound) {
@@ -445,8 +450,8 @@ func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
-	h.log.Info("identity token rotated", "identity", name)
-	h.renderToken(w, r, name, token)
+	h.log.Info("identity token rotated", "identity", name, "own", own)
+	h.renderToken(w, r, name, token, own)
 }
 
 func (h *Handler) deleteIdentity(w http.ResponseWriter, r *http.Request) {
@@ -464,18 +469,24 @@ type tokenPage struct {
 	Name  string
 	Token string
 	URL   string
+	// Own is set when the reader created the token for themselves.
+	Own bool
 }
 
 // renderToken shows the token once; only its hash is stored.
-func (h *Handler) renderToken(w http.ResponseWriter, r *http.Request, name, token string) {
+func (h *Handler) renderToken(w http.ResponseWriter, r *http.Request, name, token string, own bool) {
 	scheme := "http"
 	if isHTTPS(r) {
 		scheme = "https"
 	}
-	page := tokenPage{Name: name, Token: token, URL: scheme + "://" + r.Host}
+	page := tokenPage{Name: name, Token: token, URL: scheme + "://" + r.Host, Own: own}
 	// Keep the form's URL; the POST-only action URL would fail on reload.
 	w.Header().Set("HX-Push-Url", "false")
-	h.render(w, r, http.StatusOK, "token", view{Title: "Token for " + name, Back: "/admin/identities", Nav: "identities", Data: page})
+	v := view{Title: "Token for " + name, Back: "/admin/identities", Nav: "identities", Data: page}
+	if own {
+		v.Title, v.Back, v.Nav = "Your token", "/admin/me", "me"
+	}
+	h.render(w, r, http.StatusOK, "token", v)
 }
 
 // people maps identity names to the people linked to them.

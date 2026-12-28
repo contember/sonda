@@ -514,7 +514,9 @@ served.
   Without a `roles` claim, a linked person sees *My access*, and only a link marked
   *Administrator* makes them an administrator; an unlinked person is refused.
 - **What a person sees.** *My access* shows the identity's grants and the service environments
-  those open today. An administrator manages identities, grants and signing keys and reads the
+  those open today, and how to use Sonda from a terminal. There the person creates the token of
+  their identity, so nobody has to hand it to them. It is shown once, and the identity's previous
+  token stops working. Creating it needs a sign-in at most 15 minutes old. An administrator manages identities, grants and signing keys and reads the
   audit log.
 - **Sessions** last at most 1 hour and are stored server-side, with the role the latest access
   token named. Sign-out deletes the session, and so does starting a new sign-in in the same
