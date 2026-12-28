@@ -28,6 +28,8 @@ type catalogueRow struct {
 	// URL is the request form, empty when nothing is left to ask for.
 	URL     string
 	Pending bool
+	// Missing are configured and not granted.
+	Missing []api.Capability
 }
 
 // requestForm is the form that asks for one project environment.
@@ -86,6 +88,11 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		row := catalogueRow{Target: target}
+		for _, c := range target.Capabilities {
+			if !slices.Contains(target.Granted, c) {
+				row.Missing = append(row.Missing, c)
+			}
+		}
 		row.Pending = slices.ContainsFunc(overview.Requests, func(q store.AccessRequest) bool {
 			return q.Status == api.AccessPending && q.Project == target.Project && q.Environment == target.Environment
 		})
@@ -370,7 +377,13 @@ func (h *Handler) endTimedGrant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid grant", http.StatusBadRequest)
 		return
 	}
-	if err := h.store.EndTimedGrant(r.Context(), name, g); err != nil {
+	err = h.store.EndTimedGrant(r.Context(), name, g)
+	if errors.Is(err, identities.ErrNotFound) {
+		// It ended since the page was shown.
+		redirect(w, r, "/admin/identities/"+name)
+		return
+	}
+	if err != nil {
 		h.serverError(w, err)
 		return
 	}

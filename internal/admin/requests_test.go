@@ -82,8 +82,8 @@ func TestOnlyARequesterSeesTheCatalogueAndRequests(t *testing.T) {
 		t.Errorf("a person gave themselves the role: status %d", status)
 	}
 
-	admin.post(t, "/admin/identities/alice/requester", url.Values{"requester": {"on"}})
 	before := env.identity(t, "alice").ActiveGrants()
+	admin.post(t, "/admin/identities/alice/requester", url.Values{"requester": {"on"}})
 	_, body := env.get(t, "/admin/me/access")
 	if !strings.Contains(body, "worker") || strings.Contains(body, "app=") || strings.Contains(body, "loki") {
 		t.Errorf("catalogue:\n%s", body)
@@ -130,6 +130,7 @@ func TestRejectsInvalidAccessRequests(t *testing.T) {
 		"long reason":        {"reason": {strings.Repeat("a", 1001)}},
 		"undocumented days":  {"days": {"8"}},
 		"every project":      {"project": {"*"}},
+		"control characters": {"reason": {"on\x1b[2Jcall"}},
 		"unknown env":        {"environment": {"*"}},
 		"unparsable request": {"days": {"soon"}},
 	} {
@@ -138,11 +139,26 @@ func TestRejectsInvalidAccessRequests(t *testing.T) {
 			for key, values := range change {
 				form[key] = values
 			}
-			env.post(t, "/admin/me/access/request", form)
+			want := http.StatusUnprocessableEntity
+			switch name {
+			case "every project", "unknown env":
+				want = http.StatusSeeOther // back to the catalogue
+			case "unparsable request":
+				want = http.StatusBadRequest
+			}
+			if status, body := env.post(t, "/admin/me/access/request", form); status != want {
+				t.Errorf("status %d, want %d\n%s", status, want, body)
+			}
 			if got := env.requests(t, "alice"); len(got) != 0 {
 				t.Errorf("stored %+v", got)
 			}
 		})
+	}
+	// The form the cases change is valid, and a line break counts as one character.
+	form := askForAlerts("7")
+	form.Set("reason", strings.Repeat("a", 998)+"\r\nb")
+	if to := env.redirectOf(t, "/admin/me/access/request", form); to != "/admin/me" || len(env.requests(t, "alice")) != 1 {
+		t.Errorf("valid request: to %q", to)
 	}
 }
 
@@ -218,6 +234,12 @@ func TestDecidingARequest(t *testing.T) {
 		if got := person.identity(t, "alice"); len(got.TimedGrants) != 0 {
 			t.Errorf("after ending it: %+v", got.TimedGrants)
 		}
+		// Ending what is not there is not recorded as done.
+		admin.post(t, "/admin/identities/alice/timed/end", url.Values{"grant": {grantValue(alerts)}})
+		records, err := person.store.ListAudit(context.Background(), store.AuditFilter{Limit: 1})
+		if err != nil || records[0].Path != "/admin/identities/alice/timed/end" || records[0].Queries != "" {
+			t.Errorf("audit %+v, %v", records, err)
+		}
 	})
 	t.Run("never more than was asked", func(t *testing.T) {
 		person, admin := setup(t, "7")
@@ -280,13 +302,16 @@ func TestEditingAGrantKeepsATimedOneTimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := env.asBreakGlass(t)
-	_, page := admin.get(t, "/admin/identities/alice/grants/edit?c=logs&e=production")
-	if strings.Contains(page, `value="alerts" checked`) {
-		t.Errorf("the edit form offers the timed grant as a permanent one:\n%s", page)
+	status, page := admin.get(t, "/admin/identities/alice/grants/edit?c=logs&e=production")
+	if status != http.StatusOK || strings.Contains(page, `value="alerts" checked`) {
+		t.Errorf("edit form: status %d\n%s", status, page)
 	}
-	admin.post(t, "/admin/identities/alice/grants", url.Values{"form": {"edit"}, "remove": {grantValue(apiLogs)}, "project": {"api"}, "environment": {"production"}, "capability": {"logs"}})
+	every := identities.Grant{Project: "api", Environment: "production", Capability: identities.AnyCapability}
+	if to := admin.redirectOf(t, "/admin/identities/alice/grants", url.Values{"form": {"edit"}, "remove": {grantValue(apiLogs)}, "project": {"api"}, "environment": {"production"}, "capability": {"*"}}); to != "/admin/identities/alice" {
+		t.Errorf("save: to %q", to)
+	}
 	got := env.identity(t, "alice")
-	if !slices.Equal(got.Grants, []identities.Grant{apiLogs}) || len(got.TimedGrants) != 1 {
+	if !slices.Equal(got.Grants, []identities.Grant{every}) || len(got.TimedGrants) != 1 {
 		t.Errorf("identity %+v", got)
 	}
 }

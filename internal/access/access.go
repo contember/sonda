@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/contember/sonda/api"
@@ -54,6 +55,8 @@ type Target struct {
 	Environment string
 	// Services are those of the project configured in the environment.
 	Services []ServiceNames
+	// Capabilities are all those of Services.
+	Capabilities []api.Capability
 	// Granted are open now in at least one service.
 	Granted []api.Capability
 	// Requestable are configured and not covered by a permanent grant.
@@ -95,6 +98,7 @@ func (s *Service) Targets(grants []identities.Grant, permanentGrants []identitie
 						continue
 					}
 					service.Capabilities = append(service.Capabilities, c)
+					target.Capabilities = add(target.Capabilities, c)
 					if requester && Requestable(c) && !covered(permanentGrants, projectName, name, env, c) {
 						target.Requestable = add(target.Requestable, c)
 					}
@@ -104,6 +108,7 @@ func (s *Service) Targets(grants []identities.Grant, permanentGrants []identitie
 				}
 			}
 			if len(target.Services) > 0 {
+				sortCapabilities(target.Capabilities)
 				sortCapabilities(target.Granted)
 				sortCapabilities(target.Requestable)
 				targets = append(targets, target)
@@ -140,11 +145,25 @@ func sortCapabilities(list []api.Capability) {
 	})
 }
 
+// Standing is an identity's role and its requests, the pending ones first.
+type Standing struct {
+	Requester bool
+	Requests  []store.AccessRequest
+}
+
+func (s *Service) Standing(ctx context.Context, name string) (Standing, error) {
+	requester, err := s.store.IsRequester(ctx, name)
+	if err != nil {
+		return Standing{}, err
+	}
+	requests, err := s.store.AccessRequestsOf(ctx, name, shownRequests)
+	return Standing{Requester: requester, Requests: requests}, err
+}
+
 // Overview is what an identity sees about its access.
 type Overview struct {
-	Requester bool
-	Targets   []Target
-	Requests  []store.AccessRequest
+	Standing
+	Targets []Target
 }
 
 func (s *Service) Overview(ctx context.Context, name string) (Overview, error) {
@@ -152,15 +171,11 @@ func (s *Service) Overview(ctx context.Context, name string) (Overview, error) {
 	if err != nil {
 		return Overview{}, err
 	}
-	requester, err := s.store.IsRequester(ctx, name)
+	standing, err := s.Standing(ctx, name)
 	if err != nil {
 		return Overview{}, err
 	}
-	requests, err := s.store.AccessRequestsOf(ctx, name, shownRequests)
-	if err != nil {
-		return Overview{}, err
-	}
-	return Overview{Requester: requester, Targets: s.Targets(identity.ActiveGrants(), identity.Grants, requester), Requests: requests}, nil
+	return Overview{Standing: standing, Targets: s.Targets(identity.ActiveGrants(), identity.Grants, standing.Requester)}, nil
 }
 
 // Request files a request of the identity and tells the administrators. Every refusal to an
@@ -183,7 +198,7 @@ func (s *Service) Request(ctx context.Context, name string, r api.CreateAccessRe
 		Project:      target.Project,
 		Environment:  target.Environment,
 		DurationDays: r.Days,
-		Reason:       strings.TrimSpace(r.Reason),
+		Reason:       cleanText(r.Reason),
 		ViaToken:     viaToken,
 		CreatedAt:    s.now(),
 		Status:       api.AccessPending,
@@ -210,7 +225,7 @@ func (s *Service) Request(ctx context.Context, name string, r api.CreateAccessRe
 	case request.Reason == "":
 		return store.AccessRequest{}, apierr.InvalidRequest("a reason is required")
 	case !validText(request.Reason, maxReason):
-		return store.AccessRequest{}, apierr.InvalidRequest("the reason may have at most %d characters", maxReason)
+		return store.AccessRequest{}, apierr.InvalidRequest("the reason must be plain text of at most %d characters", maxReason)
 	}
 	request.ID, err = s.store.CreateAccessRequest(ctx, request, maxPending)
 	switch {
@@ -226,8 +241,15 @@ func (s *Service) Request(ctx context.Context, name string, r api.CreateAccessRe
 	return request, nil
 }
 
+// cleanText turns the line breaks of a form into the single character its maxlength counts.
+func cleanText(text string) string {
+	return strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+}
+
+// validText refuses control characters, which could rewrite what a terminal shows.
 func validText(text string, limit int) bool {
-	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= limit && !strings.ContainsRune(text, 0)
+	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= limit &&
+		!strings.ContainsFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' })
 }
 
 // Approve grants what an administrator chose of a pending request, which may be less than was
@@ -263,12 +285,12 @@ func ShorterDurations(requested int) []int {
 }
 
 func (s *Service) Refuse(ctx context.Context, id int64, reason, by string) error {
-	reason = strings.TrimSpace(reason)
+	reason = cleanText(reason)
 	if reason == "" {
 		return apierr.InvalidRequest("a reason is required, the person sees it")
 	}
 	if !validText(reason, maxRefusalSize) {
-		return apierr.InvalidRequest("the reason may have at most %d characters", maxRefusalSize)
+		return apierr.InvalidRequest("the reason must be plain text of at most %d characters", maxRefusalSize)
 	}
 	return s.store.RefuseAccessRequest(ctx, id, reason, by, s.now())
 }

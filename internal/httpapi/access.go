@@ -29,6 +29,9 @@ func (s *Server) listAccess(r *http.Request) (any, error) {
 		return nil, apierr.NotFound("project %q not found", project)
 	}
 	for _, request := range overview.Requests {
+		if project != "" && request.Project != project {
+			continue
+		}
 		result.Requests = append(result.Requests, accessRequest(request))
 	}
 	return api.Response[api.Access]{Data: result}, nil
@@ -54,11 +57,12 @@ func accessTarget(target access.Target) api.AccessTarget {
 		services[i] = svc.Name
 	}
 	return api.AccessTarget{
-		Project:     target.Project,
-		Environment: target.Environment,
-		Services:    services,
-		Granted:     target.Granted,
-		Requestable: target.Requestable,
+		Project:      target.Project,
+		Environment:  target.Environment,
+		Services:     services,
+		Capabilities: target.Capabilities,
+		Granted:      target.Granted,
+		Requestable:  target.Requestable,
 	}
 }
 

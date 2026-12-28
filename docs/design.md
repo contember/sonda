@@ -1159,7 +1159,8 @@ Rules:
   other endpoint knows it: a service without a grant still answers `not_found` there. Without the
   role, a request for access answers the same whether or not what it names exists.
 - Timed grants (`identity_timed_grants`) are read together with the others at authentication, only
-  while they last, so they end with the first request after their end.
+  while they last, so every request after their end is refused. A result stored before stays
+  readable by its ID until it expires (30 minutes), as after any removed grant.
 - Result handles belong to the identity that created them. Another identity gets `not_found`.
 - Rate limit (token bucket, burst of ten seconds' worth) and concurrency limit are per identity,
   in memory. Requests over either limit fail with `rate_limited` instead of queueing. A limiter
@@ -1984,7 +1985,8 @@ sonda access request shop -e production --capability logs,errors --reason "on ca
 Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
 
 - **My access**: what a signed-in person's identity may query: its grants and the service
-  environments they open today. The only page for a person who is not an administrator. The
+  environments they open today, and the person's requests. With the requester role it leads to the
+  catalogue and the request form; a person who is not an administrator has no other pages. The
   person creates the token of their identity here (`POST /admin/me/token`); it is shown once and
   replaces the identity's token.
 
@@ -1999,6 +2001,8 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
   "Public hosts", and so is `dashboards`, "Grafana dashboards", offered only when a `grafana`
   source is configured (otherwise a stored one is stale). A new or rotated token is shown once;
   only its SHA-256 is stored.
+- **Requests**: pending access requests, oldest first, and the last 50 decided. A request's page
+  approves or refuses it.
 - **Services**: the configured projects, services, environments and capabilities with the
   source and scope each reads, how many identities hold a grant there, and the sources with
   type, scheme and host, auth type and header names. Credentials, header values, URL paths and
@@ -2007,9 +2011,6 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
 - **Signing keys**, only with `identity.issuer`: the keys of Sonda's identity with ID, creation
   time and which one this process signs with; add a key, remove one that is neither the newest
   nor the signing key. Private keys are never shown.
-
-- **Requests**: pending access requests, oldest first, and the last 50 decided. A request's page
-  approves or refuses it.
 
 The look follows the Fabrika admin kit (`@fabrika/ui`): sidebar shell, page headers, bordered
 tables, pills; light and dark by `prefers-color-scheme`. One stylesheet, no build step.

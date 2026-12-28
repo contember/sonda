@@ -30,7 +30,12 @@ func newNotifier(admin *config.Admin, log *slog.Logger) *notifier {
 	if admin == nil || admin.RequestWebhook == "" {
 		return nil
 	}
-	return &notifier{webhook: admin.RequestWebhook, baseURL: admin.OAuth.URL, client: &http.Client{Timeout: noticeTimeout}, log: log}
+	client := &http.Client{
+		Timeout: noticeTimeout,
+		// Following a redirect would send the webhook's URL, a secret, as the referrer.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return &notifier{webhook: admin.RequestWebhook, baseURL: admin.OAuth.URL, client: client, log: log}
 }
 
 // send posts the notice in the background: a request is filed even when Slack is down.

@@ -71,10 +71,10 @@ func (a *app) accessRequestCmd() *cobra.Command {
 
 func renderAccess(w io.Writer, resp api.Response[api.Access]) {
 	t := table(w)
-	fmt.Fprintln(t, "PROJECT\tENVIRONMENT\tGRANTED\tCAN REQUEST\tSERVICES")
+	fmt.Fprintln(t, "PROJECT\tENVIRONMENT\tCAPABILITIES\tGRANTED\tCAN REQUEST\tSERVICES")
 	for _, target := range resp.Data.Targets {
-		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", target.Project, target.Environment,
-			capabilityList(target.Granted), capabilityList(target.Requestable), strings.Join(target.Services, ","))
+		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%s\n", target.Project, target.Environment,
+			capabilityList(target.Capabilities), capabilityList(target.Granted), capabilityList(target.Requestable), strings.Join(target.Services, ","))
 	}
 	t.Flush()
 	if len(resp.Data.Requests) > 0 {

@@ -100,9 +100,11 @@ func (s *Store) DecidedAccessRequests(ctx context.Context, limit int) ([]AccessR
 	return s.accessRequests(ctx, `WHERE status <> $1 ORDER BY decided_at DESC, id DESC LIMIT $2`, string(api.AccessPending), limit)
 }
 
-// AccessRequestsOf returns the last requests of an identity, newest first.
+// AccessRequestsOf returns the requests of an identity: the pending ones, then the last decided,
+// newest first.
 func (s *Store) AccessRequestsOf(ctx context.Context, identity string, limit int) ([]AccessRequest, error) {
-	return s.accessRequests(ctx, `WHERE identity = $1 ORDER BY id DESC LIMIT $2`, identity, limit)
+	return s.accessRequests(ctx, `WHERE identity = $1 ORDER BY CASE WHEN status = $2 THEN 0 ELSE 1 END, id DESC LIMIT $3`,
+		identity, string(api.AccessPending), limit)
 }
 
 func (s *Store) accessRequests(ctx context.Context, where string, args ...any) ([]AccessRequest, error) {
@@ -207,7 +209,7 @@ func (s *Store) ApproveAccessRequest(ctx context.Context, request AccessRequest,
 		}
 		if approval.DurationDays == 0 {
 			for _, g := range grants {
-				if err := deleteTimedGrant(ctx, tx, request.Identity, g); err != nil {
+				if _, err := tx.ExecContext(ctx, deleteTimedGrant, request.Identity, g.Project, g.Environment, string(g.Capability)); err != nil {
 					return err
 				}
 			}
@@ -266,16 +268,12 @@ func (s *Store) SetRequester(ctx context.Context, identity string, requester boo
 	})
 }
 
-// EndTimedGrant ends a timed grant now; a grant that already ended is no error.
-func (s *Store) EndTimedGrant(ctx context.Context, identity string, g identities.Grant) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error { return deleteTimedGrant(ctx, tx, identity, g) })
-}
+const deleteTimedGrant = `DELETE FROM identity_timed_grants WHERE identity = $1 AND project = $2 AND environment = $3 AND capability = $4`
 
-func deleteTimedGrant(ctx context.Context, tx *sql.Tx, identity string, g identities.Grant) error {
-	_, err := tx.ExecContext(ctx,
-		`DELETE FROM identity_timed_grants WHERE identity = $1 AND project = $2 AND environment = $3 AND capability = $4`,
-		identity, g.Project, g.Environment, string(g.Capability))
-	return err
+// EndTimedGrant ends a timed grant now; identities.ErrNotFound means there is none.
+func (s *Store) EndTimedGrant(ctx context.Context, identity string, g identities.Grant) error {
+	result, err := s.db.ExecContext(ctx, deleteTimedGrant, identity, g.Project, g.Environment, string(g.Capability))
+	return requireOneRow(result, err)
 }
 
 // timedGrants reads the timed grants that have not ended; and narrows them further, its

@@ -139,6 +139,10 @@ func TestAccessRequests(t *testing.T) {
 			t.Errorf("a failed approval decided the request: %+v", got)
 		}
 
+		// A long history does not hide what is still waiting.
+		if got, err := st.AccessRequestsOf(ctx, "alice", 2); err != nil || len(got) != 2 || got[0].Project != "shop" || got[1].Project != "billing" {
+			t.Errorf("shown requests %+v, %v", got, err)
+		}
 		pending, err := st.PendingAccessRequests(ctx)
 		if err != nil || len(pending) != 2 || pending[0].Project != "billing" {
 			t.Errorf("pending %+v, %v", pending, err)

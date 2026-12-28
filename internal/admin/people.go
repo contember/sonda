@@ -223,14 +223,14 @@ func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status 
 		h.serverError(w, err)
 		return
 	}
-	overview, err := h.access.Overview(r.Context(), identity.Name)
+	standing, err := h.access.Standing(r.Context(), identity.Name)
 	if err != nil {
 		h.serverError(w, err)
 		return
 	}
 	page := accessPage{
-		Requester:      overview.Requester,
-		Requests:       overview.Requests,
+		Requester:      standing.Requester,
+		Requests:       standing.Requests,
 		Timed:          timedGrants(identity),
 		Identity:       identity.Name,
 		Admin:          a.admin(),

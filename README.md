@@ -563,6 +563,9 @@ admin:
   request_webhook: "${SONDA_REQUEST_WEBHOOK}"
 ```
 
+A Sonda from before access requests refuses to start with `request_webhook`: remove it before going
+back to one. Such a Sonda ignores temporary access, so it closes until the upgrade.
+
 ### Pages
 
 - **Identities**: the list shows each identity's grants as a short line (a few projects and

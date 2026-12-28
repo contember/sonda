@@ -19,6 +19,8 @@ type AccessTarget struct {
 	Project     string   `json:"project"`
 	Environment string   `json:"environment"`
 	Services    []string `json:"services"`
+	// Capabilities are configured in the services; without the role only the granted ones.
+	Capabilities []Capability `json:"capabilities"`
 	// Granted are open now in at least one of the services.
 	Granted []Capability `json:"granted,omitempty"`
 	// Requestable are configured and not granted permanently; always empty without the role.
