@@ -1,0 +1,38 @@
+{{define "content"}}
+<section class="card">
+{{if .Approved}}
+  <div class="card-header"><h2 class="card-title">Signed in</h2></div>
+  <div class="card-body">
+    <p>The command line tool on <strong>{{.Request.Name}}</strong> now works as <code>{{.Identity}}</code>. Go back to your terminal.</p>
+    <p class="muted">You can end it at any time on <a href="/admin/me">My access</a>.</p>
+  </div>
+{{else if not .Identity}}
+  <div class="card-header"><h2 class="card-title">Your account has no identity</h2></div>
+  <div class="card-body">
+    <p>The command line tool works with the grants of an identity, and your account is linked to none. Link it on the page of an <a href="/admin/identities">identity</a> under Person, then open the link from your terminal again.</p>
+  </div>
+{{else}}
+  <div class="card-header"><h2 class="card-title">Connect <strong>{{.Request.Name}}</strong> as <code>{{.Identity}}</code></h2></div>
+  <div class="card-body">
+    <div class="alert alert-warning">Go on only if you, or an agent working for you, ran <code>sonda auth login</code> just now. If anyone else sent you this link or a code, close the page: they would get your access.</div>
+    {{if .Recent}}
+    <form class="form" method="post" action="/admin/cli">
+      {{template "cli-request" .Request}}
+      <label class="field narrow">
+        <span class="field-label">Code from your terminal</span>
+        <input class="input" name="code" required autofocus maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
+      </label>
+      {{if .Replaces}}<label class="check-field"><input type="checkbox" name="replace" checked> End the earlier sign-in of {{.Request.Name}}. Keep it only if another computer has the same name.</label>{{end}}
+      <div class="actions"><button type="submit" class="button">Connect</button></div>
+    </form>
+    {{else}}
+    <p class="muted">Sign in again first: your last sign-in is more than 15 minutes old.</p>
+    <form method="post" action="/admin/oauth/start" hx-boost="false">
+      {{template "cli-request" .Request}}
+      <div class="actions"><button type="submit" class="button">Sign in again</button></div>
+    </form>
+    {{end}}
+  </div>
+{{end}}
+</section>
+{{end}}

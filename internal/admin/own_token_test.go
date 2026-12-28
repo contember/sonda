@@ -11,6 +11,7 @@ import (
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/identities"
+	"github.com/contember/sonda/internal/token"
 )
 
 func (e *testEnv) identityTokenHash(t *testing.T, name string) [sha256.Size]byte {
@@ -27,7 +28,7 @@ func TestPersonCreatesTheirOwnToken(t *testing.T) {
 	grant := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityLogs}
 	env.addPerson(t, "alice", "principal-alice", false, grant)
 	env.addPerson(t, "bob", "principal-bob", false, grant)
-	first, firstHash := identities.NewToken()
+	first, firstHash := token.New()
 	if err := env.store.SetTokenHash(context.Background(), "alice", firstHash); err != nil {
 		t.Fatal(err)
 	}

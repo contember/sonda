@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"errors"
+	"html"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/contember/sonda/internal/identities"
 	"github.com/contember/sonda/internal/signin"
 	"github.com/contember/sonda/internal/store"
+	"github.com/contember/sonda/internal/token"
 )
 
 const (
@@ -53,7 +55,7 @@ func (h *Handler) startSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     signInCookie,
-		Value:    attempt.State + "." + attempt.Verifier,
+		Value:    signInCookieValue(attempt, postedCLISignIn(r)),
 		Path:     "/admin/oauth",
 		MaxAge:   signInTTL,
 		HttpOnly: true,
@@ -71,8 +73,9 @@ func (h *Handler) signInCallback(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: signInCookie, Path: "/admin/oauth", MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
 	query := r.URL.Query()
 	var attempt signin.Attempt
+	var cli *token.Request
 	if cookie, err := r.Cookie(signInCookie); err == nil {
-		attempt.State, attempt.Verifier, _ = strings.Cut(cookie.Value, ".")
+		attempt, cli = parseSignInCookie(cookie.Value)
 	}
 	if !attempt.Matches(query.Get("state")) || attempt.Verifier == "" {
 		noteAudit(r, strings.TrimSpace(refusedIdentity), true)
@@ -125,7 +128,8 @@ func (h *Handler) signInCallback(w http.ResponseWriter, r *http.Request) {
 	// cross-site navigation would not carry it. A page of this origin that navigates does.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/admin/"><title>Signed in · Sonda admin</title></head><body><p><a href="/admin/">Continue to Sonda admin</a></p></body></html>`))
+	next := html.EscapeString(afterSignIn(cli))
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=` + next + `"><title>Signed in · Sonda admin</title></head><body><p><a href="` + next + `">Continue to Sonda admin</a></p></body></html>`))
 }
 
 // refusedPage tells a refused person why: no Sonda role at the sign-in service, or no link.
@@ -205,6 +209,10 @@ type accessPage struct {
 	Requester bool
 	Timed     []timedGrant
 	Requests  []store.AccessRequest
+	// Tokens are those the person approved for the command line tool.
+	Tokens tokenList
+	// LoginURL is the server's URL for sonda auth login.
+	LoginURL string
 }
 
 func (h *Handler) myAccess(w http.ResponseWriter, r *http.Request) {
@@ -228,7 +236,14 @@ func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status 
 		h.serverError(w, err)
 		return
 	}
+	tokens, err := h.store.Tokens(r.Context(), identity.Name)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
 	page := accessPage{
+		Tokens:         tokenList{Tokens: tokens, EndURL: "/admin/me/tokens/end"},
+		LoginURL:       h.cfg.Admin.OAuth.URL,
 		Requester:      standing.Requester,
 		Requests:       standing.Requests,
 		Timed:          timedGrants(identity),

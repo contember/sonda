@@ -17,6 +17,7 @@ import (
 	"github.com/contember/sonda/internal/config"
 	"github.com/contember/sonda/internal/identities"
 	"github.com/contember/sonda/internal/store"
+	"github.com/contember/sonda/internal/token"
 )
 
 type identityRow struct {
@@ -81,6 +82,8 @@ type identityPage struct {
 	SignIn bool
 	// Person is the person linked to the identity, if any.
 	Person *store.Person
+	// Tokens are those the person approved for the command line tool.
+	Tokens tokenList
 	// Requester is the role that sees the names of the whole catalogue and may request access.
 	Requester bool
 	// Timed are the grants that end by themselves.
@@ -168,7 +171,7 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, http.StatusUnprocessableEntity, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Data: page})
 		return
 	}
-	token, hash := identities.NewToken()
+	secret, hash := token.New()
 	err = h.identities.Create(r.Context(), identities.Identity{
 		Name:        name,
 		TokenSHA256: hash,
@@ -185,7 +188,7 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("identity created", "identity", name)
-	h.renderToken(w, r, name, token, false)
+	h.renderToken(w, r, name, secret, false)
 }
 
 var errNoGrant = errors.New("choose a project, an environment and at least one capability")
@@ -250,6 +253,10 @@ func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fi
 	}
 	if h.signin == nil {
 		return page, nil
+	}
+	page.Tokens.EndURL = "/admin/identities/" + identity.Name + "/tokens/end"
+	if page.Tokens.Tokens, err = h.store.Tokens(r.Context(), identity.Name); err != nil {
+		return page, err
 	}
 	person, err := h.store.PersonByIdentity(r.Context(), identity.Name)
 	if errors.Is(err, store.ErrPersonNotFound) {
@@ -449,7 +456,7 @@ func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
 // replaceToken ends the identity's token and shows the new one; own when a person did it for
 // their own identity.
 func (h *Handler) replaceToken(w http.ResponseWriter, r *http.Request, name string, own bool) {
-	token, hash := identities.NewToken()
+	secret, hash := token.New()
 	err := h.identities.SetTokenHash(r.Context(), name, hash)
 	if errors.Is(err, identities.ErrNotFound) {
 		http.NotFound(w, r)
@@ -460,7 +467,7 @@ func (h *Handler) replaceToken(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 	h.log.Info("identity token rotated", "identity", name, "own", own)
-	h.renderToken(w, r, name, token, own)
+	h.renderToken(w, r, name, secret, own)
 }
 
 func (h *Handler) deleteIdentity(w http.ResponseWriter, r *http.Request) {
@@ -483,12 +490,12 @@ type tokenPage struct {
 }
 
 // renderToken shows the token once; only its hash is stored.
-func (h *Handler) renderToken(w http.ResponseWriter, r *http.Request, name, token string, own bool) {
+func (h *Handler) renderToken(w http.ResponseWriter, r *http.Request, name, secret string, own bool) {
 	scheme := "http"
 	if isHTTPS(r) {
 		scheme = "https"
 	}
-	page := tokenPage{Name: name, Token: token, URL: scheme + "://" + r.Host, Own: own}
+	page := tokenPage{Name: name, Token: secret, URL: scheme + "://" + r.Host, Own: own}
 	// Keep the form's URL; the POST-only action URL would fail on reload.
 	w.Header().Set("HX-Push-Url", "false")
 	v := view{Title: "Token for " + name, Back: "/admin/identities", Nav: "identities", Data: page}

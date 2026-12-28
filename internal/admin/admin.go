@@ -24,6 +24,7 @@ import (
 	"github.com/contember/sonda/internal/issuer"
 	"github.com/contember/sonda/internal/signin"
 	"github.com/contember/sonda/internal/store"
+	"github.com/contember/sonda/internal/token"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -94,6 +95,7 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	authed.HandleFunc("GET /admin/{$}", h.home)
 	authed.HandleFunc("GET /admin/me", h.myAccess)
 	authed.HandleFunc("POST /admin/me/token", h.createOwnToken)
+	authed.HandleFunc("POST /admin/me/tokens/end", h.endOwnToken)
 	authed.HandleFunc("GET /admin/me/access", h.catalogue)
 	authed.HandleFunc("GET /admin/me/access/request", h.newAccessRequest)
 	authed.HandleFunc("POST /admin/me/access/request", h.createAccessRequest)
@@ -111,6 +113,9 @@ func newHandler(cfg *config.Config, ids identities.Store, st *store.Store, iss *
 	managed.HandleFunc("POST /admin/identities/{name}/token", h.rotateToken)
 	managed.HandleFunc("POST /admin/identities/{name}/delete", h.deleteIdentity)
 	if client != nil {
+		authed.HandleFunc("GET "+CLISignInPath, h.showCLISignIn)
+		authed.HandleFunc("POST "+CLISignInPath, h.approveCLISignIn)
+		managed.HandleFunc("POST /admin/identities/{name}/tokens/end", h.endIdentityToken)
 		managed.HandleFunc("POST /admin/identities/{name}/person", h.linkPerson)
 		managed.HandleFunc("POST /admin/identities/{name}/person/delete", h.unlinkPerson)
 	}
@@ -214,18 +219,20 @@ type loginPage struct {
 	// Issuer is the authorization server's host, empty without admin.oauth.
 	Issuer     string
 	BreakGlass bool
+	// CLI is the command line sign-in to go on with afterwards, if any.
+	CLI *token.Request
 }
 
 func (h *Handler) loginForm(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.session(r, confirmRole); err == nil {
-		http.Redirect(w, r, "/admin/", http.StatusSeeOther)
+		http.Redirect(w, r, afterSignIn(postedCLISignIn(r)), http.StatusSeeOther)
 		return
 	}
 	h.renderLogin(w, r, http.StatusOK, "")
 }
 
 func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int, message string) {
-	page := loginPage{BreakGlass: h.cfg.Admin.Token != ""}
+	page := loginPage{BreakGlass: h.cfg.Admin.Token != "", CLI: postedCLISignIn(r)}
 	if h.signin != nil {
 		if u, err := url.Parse(h.signin.Issuer()); err == nil {
 			page.Issuer = u.Host
@@ -319,7 +326,7 @@ func (h *Handler) requireSession(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			redirect(w, r, "/admin/login")
+			redirect(w, r, loginURL(r))
 			return
 		}
 		noteAudit(r, a.auditIdentity(), a.breakGlass)
@@ -517,7 +524,7 @@ func (h *Handler) serverError(w http.ResponseWriter, err error) {
 	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
-var pageNames = []string{"login", "refused", "me", "identities", "identity", "grant-edit", "token", "catalogue", "request-form", "requests", "request", "services", "audit", "signing-keys"}
+var pageNames = []string{"login", "refused", "me", "identities", "identity", "grant-edit", "token", "catalogue", "request-form", "requests", "request", "services", "audit", "signing-keys", "cli-sign-in"}
 
 func parsePages(staticVersions map[string]string) (map[string]*template.Template, error) {
 	funcs := template.FuncMap{

@@ -63,15 +63,30 @@
   <div class="card-body">
     <p class="muted">1. Install the command line tool on macOS or Linux:</p>
 <pre class="code"><code>curl -fsSL https://raw.githubusercontent.com/contember/sonda/main/install.sh | sh</code></pre>
+    <p class="muted">2. Sign in. The tool opens this site and you confirm the code it shows:</p>
+<pre class="code"><code>sonda auth login --url {{.LoginURL}}</code></pre>
+    <p class="muted">3. List what you can read:</p>
+<pre class="code"><code>sonda services</code></pre>
+  </div>
+</section>
+{{if .Tokens.Tokens}}
+<section class="card">
+  <div class="card-header"><h2 class="card-title">Signed-in computers</h2></div>
+  {{template "tokens" .Tokens}}
+</section>
+{{end}}
+<section class="card">
+  <div class="card-header"><h2 class="card-title">Token to copy</h2></div>
+  <div class="card-body">
+    <p class="muted">Only for a tool that cannot sign in through the browser, or when <code>sonda auth login</code> asks for a token. You have one such token. A new one ends the old one immediately, wherever it is used; the computers signed in above are not affected.</p>
     {{if .CanCreateToken}}
-    <p class="muted">2. Create your token. The next page shows it once, with the command to log in. A token you already have stops working immediately, also for your agents and other computers.</p>
-    <form method="post" action="/admin/me/token" hx-confirm="Create a new token? The token you have now stops working immediately.">
-      <div class="actions"><button type="submit" class="button">Create token</button></div>
+    <form method="post" action="/admin/me/token" hx-confirm="Create a new token? The one you copied before stops working immediately.">
+      <div class="actions"><button type="submit" class="button button-secondary">Create token</button></div>
     </form>
     {{else}}
-    <p class="muted">2. Create your token. For that, sign in again: your last sign-in is more than 15 minutes old.</p>
+    <p class="muted">To create it, sign in again: your last sign-in is more than 15 minutes old.</p>
     <form method="post" action="/admin/oauth/start" hx-boost="false">
-      <div class="actions"><button type="submit" class="button">Sign in again</button></div>
+      <div class="actions"><button type="submit" class="button button-secondary">Sign in again</button></div>
     </form>
     {{end}}
   </div>

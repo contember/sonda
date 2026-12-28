@@ -20,6 +20,7 @@ import (
 	"github.com/contember/sonda/internal/signin"
 	"github.com/contember/sonda/internal/signin/signintest"
 	"github.com/contember/sonda/internal/store"
+	"github.com/contember/sonda/internal/token"
 )
 
 // newSignInEnv serves the admin UI with admin.oauth pointing at a test authorization server.
@@ -88,7 +89,7 @@ func (e *testEnv) redirect(t *testing.T, from string, status int) string {
 func (e *testEnv) addPerson(t *testing.T, name, subject string, admin bool, grants ...identities.Grant) {
 	t.Helper()
 	ctx := context.Background()
-	_, hash := identities.NewToken()
+	_, hash := token.New()
 	if err := e.store.Create(ctx, identities.Identity{Name: name, TokenSHA256: hash, Grants: grants, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}

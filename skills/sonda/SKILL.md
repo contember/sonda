@@ -7,7 +7,9 @@ description: Investigate production issues through the Sonda CLI - errors and tr
 
 `sonda` queries production telemetry through a Sonda server. It needs `SONDA_URL` and
 `SONDA_TOKEN`, or `~/.config/sonda/config.yaml` written by `sonda auth login`. Without them,
-ask the user to run `sonda auth login`; never ask for the token. If the `sonda` command is
+ask the user to run `sonda auth login --url <server>`, which signs in through the browser; never ask
+for the token. If they cannot use a terminal, run it with `--web` in the background and give them the
+link and the code it prints. If the `sonda` command is
 missing, ask the user to install it on macOS or Linux with
 `curl -fsSL https://raw.githubusercontent.com/contember/sonda/main/install.sh | sh`, or with Go:
 `go install github.com/contember/sonda/cmd/sonda@latest`. You only see services,
