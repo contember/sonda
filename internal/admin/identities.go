@@ -88,6 +88,8 @@ type identityPage struct {
 	Requester bool
 	// Timed are the grants that end by themselves.
 	Timed []timedGrant
+	// SignInAgainURL is set when the sign-in is too old to create a token.
+	SignInAgainURL string
 }
 
 // ruleFields are the project, environment and capabilities of a grant being added.
@@ -146,7 +148,7 @@ type limitField struct {
 }
 
 func (h *Handler) newIdentity(w http.ResponseWriter, r *http.Request) {
-	page := identityPage{IsNew: true, Fields: h.ruleFields("/admin/identities/new", r.URL.Query())}
+	page := identityPage{IsNew: true, Fields: h.ruleFields("/admin/identities/new", r.URL.Query()), SignInAgainURL: h.signInAgainURL(actorFrom(r.Context()))}
 	h.render(w, r, http.StatusOK, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Data: page})
 }
 
@@ -156,7 +158,11 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
-	page := identityPage{IsNew: true, Name: name, Fields: h.ruleFields("/admin/identities/new", r.PostForm)}
+	page := identityPage{IsNew: true, Name: name, Fields: h.ruleFields("/admin/identities/new", r.PostForm), SignInAgainURL: h.signInAgainURL(actorFrom(r.Context()))}
+	if page.SignInAgainURL != "" {
+		h.render(w, r, http.StatusUnprocessableEntity, "identity", view{Title: "New identity", Back: "/admin/identities", Nav: "identities", Error: signInTooOld, Data: page})
+		return
+	}
 	grants, err := h.parseGrants(r.PostForm)
 	if err == nil && len(grants) == 0 {
 		err = errNoGrant
@@ -223,13 +229,14 @@ func (h *Handler) getIdentity(w http.ResponseWriter, r *http.Request) (identitie
 // identityPage builds the page of an existing identity; fields prefill the add form.
 func (h *Handler) identityPage(r *http.Request, identity identities.Identity, fields url.Values) (identityPage, error) {
 	page := identityPage{
-		Name:   identity.Name,
-		Fields: h.ruleFields("/admin/identities/"+identity.Name, fields),
-		Grants: h.grantsView(identity.Grants),
-		Access: h.coverage(identity.ActiveGrants()),
-		Limits: h.limitFields(identity.Limits),
-		SignIn: h.signin != nil,
-		Timed:  timedGrants(identity),
+		Name:           identity.Name,
+		Fields:         h.ruleFields("/admin/identities/"+identity.Name, fields),
+		Grants:         h.grantsView(identity.Grants),
+		Access:         h.coverage(identity.ActiveGrants()),
+		Limits:         h.limitFields(identity.Limits),
+		SignIn:         h.signin != nil,
+		Timed:          timedGrants(identity),
+		SignInAgainURL: h.signInAgainURL(actorFrom(r.Context())),
 	}
 	var err error
 	if page.Requester, err = h.store.IsRequester(r.Context(), identity.Name); err != nil {
@@ -451,7 +458,12 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
-	h.replaceToken(w, r, r.PathValue("name"), false)
+	name := r.PathValue("name")
+	if !h.signedInRecently(actorFrom(r.Context())) {
+		h.renderIdentityError(w, r, name, errors.New(signInTooOld))
+		return
+	}
+	h.replaceToken(w, r, name, false)
 }
 
 // replaceToken ends the identity's token and shows the new one; own when a person did it for

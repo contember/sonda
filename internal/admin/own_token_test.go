@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -148,5 +149,69 @@ func TestAdminPagesRefuseFraming(t *testing.T) {
 	resp.Body.Close()
 	if got := resp.Header.Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
 		t.Errorf("Content-Security-Policy: %q", got)
+	}
+}
+
+func TestAnAdministratorNeedsARecentSignInForAnotherIdentitysToken(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start func(t *testing.T) (*testEnv, func())
+		again string
+	}{
+		{"person", func(t *testing.T) (*testEnv, func()) {
+			env, idp := newSignInEnv(t)
+			signInWithRoles(idp, "principal-carol", "carol@example.com", "sonda-admin")
+			return env, func() { env.signIn(t) }
+		}, `action="/admin/oauth/start"`},
+		{"break-glass", func(t *testing.T) (*testEnv, func()) {
+			env, _ := newSignInEnv(t)
+			return env, func() { env.login(t) }
+		}, `action="/admin/logout" hx-boost="false"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			env, signIn := tc.start(t)
+			create := func(name string) (int, string) {
+				return env.post(t, "/admin/identities", url.Values{"name": {name}, "project": {"api"}, "environment": {"production"}, "capability": {"logs"}})
+			}
+			signIn()
+			env.clock.offset.Add(int64(14 * time.Minute))
+			if status, body := create("agent"); status != http.StatusOK || !tokenPattern.MatchString(body) {
+				t.Fatalf("create 14 minutes after signing in: status %d\n%s", status, body)
+			}
+			if status, body := env.post(t, "/admin/identities/agent/token", nil); status != http.StatusOK || !tokenPattern.MatchString(body) {
+				t.Fatalf("rotate 14 minutes after signing in: status %d\n%s", status, body)
+			}
+			before := env.identityTokenHash(t, "agent")
+			env.clock.offset.Add(int64(2 * time.Minute))
+
+			if status, body := env.post(t, "/admin/identities/agent/token", nil); status != http.StatusUnprocessableEntity || tokenPattern.MatchString(body) || env.identityTokenHash(t, "agent") != before {
+				t.Errorf("an old sign-in rotated a token: status %d", status)
+			}
+			status, body := create("late")
+			if status != http.StatusUnprocessableEntity || tokenPattern.MatchString(body) || !strings.Contains(body, `value="late"`) {
+				t.Errorf("an old sign-in created an identity, or lost what was typed: status %d", status)
+			}
+			if _, err := env.store.Get(ctx, "late"); !errors.Is(err, identities.ErrNotFound) {
+				t.Errorf("identity of the refused request: %v, want not found", err)
+			}
+			for path, submit := range map[string]string{
+				"/admin/identities/agent": `action="/admin/identities/agent/token"`,
+				"/admin/identities/new":   "Create and show token",
+			} {
+				if status, body := env.get(t, path); status != http.StatusOK || strings.Contains(body, submit) || !strings.Contains(body, tc.again) {
+					t.Errorf("%s with an old sign-in: status %d, want a new sign-in offered instead of %q", path, status, submit)
+				}
+			}
+			// The rest of the administration does not need a new sign-in.
+			if status, _ := env.post(t, "/admin/identities/agent/limits", url.Values{"requests_per_minute": {"30"}}); status != http.StatusSeeOther {
+				t.Errorf("limits with an old sign-in: status %d", status)
+			}
+
+			signIn()
+			if status, body := env.post(t, "/admin/identities/agent/token", nil); status != http.StatusOK || !tokenPattern.MatchString(body) {
+				t.Errorf("after signing in again: status %d", status)
+			}
+		})
 	}
 }
