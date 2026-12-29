@@ -182,6 +182,12 @@ func TestAnAdministratorNeedsARecentSignInForAnotherIdentitysToken(t *testing.T)
 			if status, body := env.post(t, "/admin/identities/agent/token", nil); status != http.StatusOK || !tokenPattern.MatchString(body) {
 				t.Fatalf("rotate 14 minutes after signing in: status %d\n%s", status, body)
 			}
+			link := func(subject string) (int, string) {
+				return env.post(t, "/admin/identities/agent/person", url.Values{"subject": {subject}, "admin": {"on"}})
+			}
+			if status, body := link("principal-first"); status != http.StatusSeeOther {
+				t.Fatalf("link 14 minutes after signing in: status %d\n%s", status, body)
+			}
 			before := env.identityTokenHash(t, "agent")
 			env.clock.offset.Add(int64(2 * time.Minute))
 
@@ -195,22 +201,35 @@ func TestAnAdministratorNeedsARecentSignInForAnotherIdentitysToken(t *testing.T)
 			if _, err := env.store.Get(ctx, "late"); !errors.Is(err, identities.ErrNotFound) {
 				t.Errorf("identity of the refused request: %v, want not found", err)
 			}
-			for path, submit := range map[string]string{
-				"/admin/identities/agent": `action="/admin/identities/agent/token"`,
-				"/admin/identities/new":   "Create and show token",
+			if status, body := link("principal-mallory"); status != http.StatusUnprocessableEntity || !strings.Contains(body, signInTooOld) {
+				t.Errorf("an old sign-in linked a person: status %d", status)
+			}
+			if person, err := env.store.PersonByIdentity(ctx, "agent"); err != nil || person.Subject != "principal-first" {
+				t.Errorf("person after the refused link: %+v, %v", person, err)
+			}
+			for _, page := range []struct{ path, submit string }{
+				{"/admin/identities/agent", `action="/admin/identities/agent/token"`},
+				{"/admin/identities/agent", `action="/admin/identities/agent/person"`},
+				{"/admin/identities/new", "Create and show token"},
 			} {
-				if status, body := env.get(t, path); status != http.StatusOK || strings.Contains(body, submit) || !strings.Contains(body, tc.again) {
-					t.Errorf("%s with an old sign-in: status %d, want a new sign-in offered instead of %q", path, status, submit)
+				if status, body := env.get(t, page.path); status != http.StatusOK || strings.Contains(body, page.submit) || !strings.Contains(body, tc.again) {
+					t.Errorf("%s with an old sign-in: status %d, want a new sign-in offered instead of %q", page.path, status, page.submit)
 				}
 			}
 			// The rest of the administration does not need a new sign-in.
 			if status, _ := env.post(t, "/admin/identities/agent/limits", url.Values{"requests_per_minute": {"30"}}); status != http.StatusSeeOther {
 				t.Errorf("limits with an old sign-in: status %d", status)
 			}
+			if status, _ := env.post(t, "/admin/identities/agent/person/delete", nil); status != http.StatusSeeOther {
+				t.Errorf("unlink with an old sign-in: status %d", status)
+			}
 
 			signIn()
 			if status, body := env.post(t, "/admin/identities/agent/token", nil); status != http.StatusOK || !tokenPattern.MatchString(body) {
 				t.Errorf("after signing in again: status %d", status)
+			}
+			if status, _ := link("principal-second"); status != http.StatusSeeOther {
+				t.Errorf("link after signing in again: status %d", status)
 			}
 		})
 	}

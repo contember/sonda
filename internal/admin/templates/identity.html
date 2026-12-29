@@ -278,8 +278,15 @@
 <section class="card">
   <div class="card-header">
     <h3 class="card-title">Person</h3>
-    <span class="field-hint">A linked person signs in to this admin UI as {{.Name}}, sees what its grants open and may sign in the command line tool on their computers or create its token, which replaces the current one. Only an administrator may manage Sonda. When the sign-in service sends Sonda roles (sonda-admin, sonda-viewer), they decide who is an administrator, not this checkbox.</span>
+    <span class="field-hint">A linked person signs in to this admin UI as {{.Name}}, sees what its grants open and may sign in the command line tool on their computers or create its token, which replaces the current one. Only an administrator may manage Sonda. When the sign-in service sends Sonda roles (sonda-admin, sonda-viewer), they decide who is an administrator, not the setting here.</span>
   </div>
+  {{if .SignInAgainURL}}
+  <div class="card-body">
+    {{with .Person}}<p>Linked subject: <code>{{.Subject}}</code>{{if .Admin}}, with the administrator setting on{{end}}</p>{{end}}
+    <p class="muted">To {{if .Person}}change the person{{else}}link a person{{end}}, sign in again: your last sign-in is more than 15 minutes old.</p>
+    {{template "sign-in-again" .SignInAgainURL}}
+  </div>
+  {{else}}
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person">
     <label class="field narrow">
       <span class="field-label">Subject</span>
@@ -291,6 +298,7 @@
       <button type="submit" class="button button-secondary">{{if .Person}}Save person{{else}}Link person{{end}}</button>
     </div>
   </form>
+  {{end}}
   {{if .Person}}
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person/delete" hx-confirm="Unlink the person from {{.Name}}? Their sessions and signed-in computers end immediately, but the token of {{.Name}} keeps working: rotate it afterwards to end that too.">
     <div class="actions"><button type="submit" class="button button-ghost">Unlink person</button></div>

@@ -23,8 +23,8 @@ const (
 	signInTTL    = 10 * 60
 	maxSubject   = 200
 	// tokenSignInMaxAge is how old a sign-in may be to create a token, one's own or, as an
-	// administrator, another identity's: the token outlives the session, so a stolen session alone
-	// should not be enough.
+	// administrator, another identity's, and to link a person, who can then create one: both
+	// outlive the session, so a stolen session alone should not be enough.
 	tokenSignInMaxAge = 15 * time.Minute
 )
 
@@ -142,6 +142,10 @@ type refusedPage struct {
 // linkPerson lets the person with the subject sign in as the identity.
 func (h *Handler) linkPerson(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	if !h.signedInRecently(actorFrom(r.Context())) {
+		h.renderIdentityError(w, r, name, errors.New(signInTooOld))
+		return
+	}
 	subject := strings.TrimSpace(r.PostFormValue("subject"))
 	if subject == "" || len(subject) > maxSubject || strings.ContainsFunc(subject, unicode.IsSpace) {
 		h.renderIdentityError(w, r, name, errors.New("subject must be 1-200 characters without spaces: the subject the sign-in service shows to a refused person"))
@@ -257,10 +261,10 @@ func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status 
 	h.render(w, r, status, "me", view{Title: "My access", Lead: "What your Sonda identity may query. An administrator changes it.", Nav: "me", Error: message, Data: page})
 }
 
-const signInTooOld = "Your sign-in is too old to create a token. Sign in again."
+const signInTooOld = "Your sign-in is too old for this. Sign in again."
 
 // signInAgainURL is where a form starts a new sign-in, empty while the current one is recent
-// enough to create a token.
+// enough to create a token or link a person.
 func (h *Handler) signInAgainURL(a actor) string {
 	switch {
 	case h.signedInRecently(a):
