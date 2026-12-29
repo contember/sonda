@@ -4,9 +4,7 @@ package identities
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base32"
 	"errors"
 	"fmt"
 	"regexp"
@@ -188,12 +186,4 @@ func ValidateName(name string) error {
 		return fmt.Errorf("name must be 1-63 characters: lowercase letters, digits, '.', '_' or '-', starting with a letter or digit")
 	}
 	return nil
-}
-
-// NewToken returns a random bearer token and its SHA-256, the only form that is stored.
-func NewToken() (token string, hash [sha256.Size]byte) {
-	secret := make([]byte, 32)
-	_, _ = rand.Read(secret)
-	token = "sonda_" + base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret)
-	return token, sha256.Sum256([]byte(token))
 }

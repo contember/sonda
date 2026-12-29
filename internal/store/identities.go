@@ -23,7 +23,8 @@ const selectIdentities = `SELECT ` + identityColumns + `, max_metric_points FROM
 	LEFT JOIN identity_limit_overrides ON identity_limit_overrides.identity = identities.name`
 
 func (s *Store) FindByTokenHash(ctx context.Context, hash [sha256.Size]byte) (identities.Identity, error) {
-	return s.getIdentity(ctx, selectIdentities+` WHERE token_sha256 = $1`, hash[:])
+	return s.getIdentity(ctx, selectIdentities+` WHERE token_sha256 = $1
+		OR name = (SELECT t.identity FROM `+liveTokens+` WHERE t.token_sha256 = $1)`, hash[:])
 }
 
 func (s *Store) Get(ctx context.Context, name string) (identities.Identity, error) {

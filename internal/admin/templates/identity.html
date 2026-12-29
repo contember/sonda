@@ -270,13 +270,13 @@
 <section class="card">
   <div class="card-header">
     <h3 class="card-title">Person</h3>
-    <span class="field-hint">A linked person signs in to this admin UI as {{.Name}}, sees what its grants open and may create its token, which replaces the current one. Only an administrator may manage Sonda. When the sign-in service sends Sonda roles (sonda-admin, sonda-viewer), they decide who is an administrator, not this checkbox.</span>
+    <span class="field-hint">A linked person signs in to this admin UI as {{.Name}}, sees what its grants open and may sign in the command line tool on their computers or create its token, which replaces the current one. Only an administrator may manage Sonda. When the sign-in service sends Sonda roles (sonda-admin, sonda-viewer), they decide who is an administrator, not this checkbox.</span>
   </div>
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person">
     <label class="field narrow">
       <span class="field-label">Subject</span>
       <input class="input" name="subject" value="{{with .Person}}{{.Subject}}{{end}}" required maxlength="200" autocomplete="off">
-      <span class="field-hint">The person's subject at the sign-in service. Sonda shows it to a person it refuses.{{if .Person}} Another subject replaces the person, but the token they may have keeps working: rotate it afterwards.{{end}}</span>
+      <span class="field-hint">The person's subject at the sign-in service. Sonda shows it to a person it refuses.{{if .Person}} Another subject replaces the person and ends their signed-in computers, but the token of {{$.Name}} they may have keeps working: rotate it afterwards.{{end}}</span>
     </label>
     <label class="check-field"><input type="checkbox" name="admin"{{with .Person}}{{if .Admin}} checked{{end}}{{end}}> Administrator: may manage identities, grants and signing keys, and read the audit log. Ignored when the sign-in service sends roles.</label>
     <div class="actions">
@@ -284,23 +284,29 @@
     </div>
   </form>
   {{if .Person}}
-  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person/delete" hx-confirm="Unlink the person from {{.Name}}? Their sessions end immediately, but the token of {{.Name}} keeps working: rotate it afterwards to end that too.">
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/person/delete" hx-confirm="Unlink the person from {{.Name}}? Their sessions and signed-in computers end immediately, but the token of {{.Name}} keeps working: rotate it afterwards to end that too.">
     <div class="actions"><button type="submit" class="button button-ghost">Unlink person</button></div>
   </form>
   {{end}}
 </section>
 {{end}}
+{{if .Tokens.Tokens}}
+<section class="card">
+  <div class="card-header"><h3 class="card-title">Signed-in computers</h3><span class="field-hint">Command line tools the person connected through the browser. Each has a token of its own; rotating the token of {{.Name}} does not end them.</span></div>
+  {{template "tokens" .Tokens}}
+</section>
+{{end}}
 <section class="card">
   <div class="card-header"><h3 class="card-title">Rotate token</h3></div>
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/token" hx-confirm="Rotate the token of {{.Name}}? The current token stops working immediately.">
-    <p class="muted">Rotating creates a new token. The current token stops working immediately.</p>
+    <p class="muted">Rotating creates a new token. The current token stops working immediately.{{if .Tokens.Tokens}} The signed-in computers above stay connected: end them there.{{end}}</p>
     <div class="actions"><button type="submit" class="button button-secondary">Rotate token</button></div>
   </form>
 </section>
 <section class="card card-danger">
   <div class="card-header"><h3 class="card-title">Delete identity</h3></div>
-  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/delete" hx-confirm="Delete {{.Name}}? Its token stops working immediately.">
-    <p class="muted">The identity and its grants are removed. Its token stops working immediately; the audit log keeps its entries.</p>
+  <form class="card-body" method="post" action="/admin/identities/{{.Name}}/delete" hx-confirm="Delete {{.Name}}? Its tokens stop working immediately.">
+    <p class="muted">The identity and its grants are removed. Its tokens stop working immediately; the audit log keeps its entries.</p>
     <div class="actions"><button type="submit" class="button button-danger">Delete identity</button></div>
   </form>
 </section>

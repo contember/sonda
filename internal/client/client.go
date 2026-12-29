@@ -29,6 +29,12 @@ func New(baseURL, token string) *Client {
 	}
 }
 
+// WithTimeout limits each request of the client to timeout.
+func (c *Client) WithTimeout(timeout time.Duration) *Client {
+	c.http.Timeout = timeout
+	return c
+}
+
 // Error is an API error response, or a transport failure with Code empty.
 type Error struct {
 	Status  int

@@ -173,7 +173,11 @@ func serve(ctx context.Context, configPath string, log *slog.Logger) error {
 	}
 	requests := access.New(cfg, st, log)
 	handler := http.NewServeMux()
-	handler.Handle("/", httpapi.New(q, authorizer, st, requests, log))
+	var signInURL string
+	if cfg.Admin != nil && cfg.Admin.OAuth != nil {
+		signInURL = cfg.Admin.OAuth.URL + admin.CLISignInPath
+	}
+	handler.Handle("/", httpapi.New(q, authorizer, st, requests, signInURL, log))
 	if identity != nil {
 		if err := identity.Mount(handler); err != nil {
 			return err

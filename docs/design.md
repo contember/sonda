@@ -46,6 +46,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Trace visibility | Spans of services without a `traces` grant become stubs | Reject traces that cross services; return them in full | A trace is useful only as a whole. Stubs show where time went without revealing names, attributes or events. |
 | Configuration | Sources, services and limits in one YAML file, loaded at startup | Everything in a database | Reviewable in git. These change rarely and define the security boundary (bindings). |
 | Identities | In the identity store, managed at runtime in the admin UI | In the YAML file | Tokens are created, rotated and revoked often; a restart for each change is impractical. |
+| Browser sign-in of the CLI | The CLI makes the token, puts its SHA-256 in a link, and a signed-in person approves the hash after typing the code the terminal shows; the CLI polls with the token | A redirect to a port on localhost; a device code issued by Sonda (RFC 8628) | A localhost redirect fails over SSH and in containers, where agents run. Issuing device codes needs an open endpoint that writes rows. Here the server keeps nothing until a person approves, and the token never reaches a browser. The remaining risk is that of any device flow (section 11). |
 | Identity store | `identities.Store` interface, implemented by `store` for SQLite and Postgres | SQLite only | Another database can be added without touching `authz` or the UI. |
 | Admin UI | Server-rendered `html/template` + htmx, embedded in `sonda-server` | React SPA | No JS toolchain, one binary. The UI is a few forms and tables. |
 | Provider secrets | Environment variable references in YAML (`${NAME}`, or a file named by `NAME_FILE`); the AWS default credential chain | Encrypted in the database | No key management in v1. An encryption key would sit next to the database anyway. A credential written into the file is accepted but warned about by `check` and `serve`. |
@@ -170,8 +171,9 @@ Identity ──< Grant (projects × environments × capabilities)
   CloudWatch it is a mapping (`{metric: errors, by: [status]}`,
   `{metric: CPUUtilization, stat: Average}`). All metrics environments of a service with
   signals must use the same source type.
-- **Identity**: an agent service account. Authenticated by a bearer token. The identity store
-  keeps only the SHA-256 of the token. Managed in the admin UI (section 11), not in the config.
+- **Identity**: an agent service account. Authenticated by its own bearer token or by one of those
+  its linked person approved for the CLI; all open the same grants. The identity store
+  keeps only the SHA-256 of a token. Managed in the admin UI (section 11), not in the config.
 - **Grant**: one `(project, environment, capability)`. It covers every service of the project
   that configures the capability in that environment, including services added to the project
   later. It never covers another environment or capability. Capabilities: `errors`, `logs`,
@@ -319,7 +321,8 @@ cmd/sonda          CLI: thin HTTP client over the api package
 api/               request/response types shared by server and CLI (public package)
 internal/client    HTTP client used by the CLI
 internal/config    YAML loading, env expansion, validation → typed Config
-internal/identities  identity and grant types, Store interface, token generation
+internal/identities  identity and grant types, Store interface
+internal/token     bearer tokens and the CLI's request to approve one; shared by server and CLI
 internal/authz     token → Identity; (Identity, service, env, capability) → Scope or error; trace visibility
 internal/policy    query scoping per dialect; backend-neutral filters; time range and step
 internal/logql     LogQL lexer that finds and rewrites stream selectors
@@ -1829,6 +1832,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `POST /v1/services/{s}/data/query` | `data` | `{env, query, variables}` → normalized query, row bound and redacted data |
 | `POST /v1/services/{s}/data/sql` | `data` | `{env, sql, limit}` → the statement, columns, redacted rows, `truncated`, `executionMs` (dialect `postgres-sql`) |
 | `/v1/results/{id}` | owner | Page through or drill into a stored result |
+| `/v1/sign-in` | none | Only with `admin.oauth`: the page that approves a token of the CLI and, once the sent token is valid, its identity |
 | `/v1/access` | any token | The identity's own access and requests; the names of the whole catalogue for a requester. Filter: `project` |
 | `POST /v1/access/requests` | requester role | Ask an administrator for access |
 | `/v1/handshake/tls` | `handshake` | `host`, `port` (443 or 8443, default 443) → protocol, key exchange group, cipher suite, the served chain (at most 10, leaf first) with key algorithm and size, signature algorithm, issuer, validity and the leaf's names, and whether it verifies against the system roots |
@@ -1969,7 +1973,7 @@ sonda access list --project shop
 sonda access request shop -e production --capability logs,errors --reason "on call" --days 30
 ```
 
-- Config: `SONDA_URL` and `SONDA_TOKEN`, or `~/.config/sonda/config.yaml` written by `sonda auth login` with mode 0600; a wider mode is reported, and in a terminal Sonda offers to fix it.
+- Config: `SONDA_URL` and `SONDA_TOKEN`, or `~/.config/sonda/config.yaml` written by `sonda auth login` with mode 0600 (browser sign-in in a terminal or with `--web`, a pasted or piped token otherwise); a wider mode is reported, and in a terminal Sonda offers to fix it.
 - Output: JSON when stdout is not a TTY, compact text on a TTY. `--format json|text` overrides.
   `describe` shows each capability with its source type and dialect, e.g.
   `logs(cloudflare: cloudflare-query)`. `trace` prints one line per span, indented by depth;
@@ -1987,8 +1991,9 @@ Served under `/admin` only when `admin.token` or `admin.oauth` is set. Pages:
 - **My access**: what a signed-in person's identity may query: its grants and the service
   environments they open today, and the person's requests. With the requester role it leads to the
   catalogue and the request form; a person who is not an administrator has no other pages. The
-  person creates the token of their identity here (`POST /admin/me/token`); it is shown once and
-  replaces the identity's token.
+  person sees and ends the computers they signed in, and creates the token of their identity here
+  (`POST /admin/me/token`); it is shown once and replaces the identity's token.
+- **Sign in the command line tool** (`/admin/cli`), opened from the link `sonda auth login` prints.
 
 - **Identities**: list, create, edit grants and limit overrides (`max_metric_points` at most
   11,000), rotate the token, delete; with `admin.oauth`, link a person's subject to the
@@ -2043,6 +2048,27 @@ Rules:
   The token outlives the session, so creating it needs a session opened at most 15 minutes ago,
   and refreshing the session's tokens does not count as a sign-in. Pages that show a token are
   kept out of htmx's history cache in the browser's storage.
+- Browser sign-in of the CLI. The link carries the token's SHA-256 and a name of the computer;
+  neither is a secret. The person types a code derived from the hash, which the page does not
+  show, in a session opened at most 15 minutes ago; the identity comes from the session only.
+  The code makes sure they look at the terminal that asks, and that it asks this server: it is
+  derived from the hash and the server's address (`admin.oauth.url`, and `--url` in the CLI).
+  Every poll sends the token, so a server at a mistyped or planted address knows it and could
+  relay the request to the real Sonda; there the code does not match. That server must not
+  have another token with the same code either, not even from a table made in advance: the code has
+  60 bits and is derived with PBKDF2 and 200,000 iterations. The CLI also refuses a page at
+  another address than `--url`. The code does not stop an attacker who gets a person to open a
+  link and also type a code; the page warns about that, the approval is in the
+  audit log with the computer's name, and the token is listed and can be ended. The request
+  survives the person's sign-in in the login form and the attempt's cookie, always as parsed
+  parts from which the page's address is rebuilt, so it is no open redirect.
+- Approved tokens are rows of `identity_tokens`, a separate table that an older Sonda ignores, so a
+  rollback refuses them. They do not expire, like an identity's own token. They end one by one,
+  with the identity, and with the person's link: a token works only while the person who approved
+  it is linked, whichever version removed the link. Without `admin.oauth` they keep working, and
+  an administrator still sees and ends them. A hash that exists already is refused.
+- `GET /v1/sign-in` answers without a valid token. Polls before the approval are not audited: they
+  say nothing but the public address, and there is no guessing a 256-bit token.
 - Access requests (`internal/access`). The requester role (`identity_requesters`) is given per
   identity by an administrator. A request (`access_requests`) names one project environment and
   capabilities some service configures there, permanent or for 7, 30 or 90 days, with a required

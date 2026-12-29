@@ -13,7 +13,8 @@
   <div class="card-header"><h2 class="card-title">Log in from your terminal</h2></div>
   <div class="card-body">
     <p class="muted">Run the command, paste the token and press Enter. Nothing shows while you paste.</p>
-<pre class="code"><code>sonda auth login --url {{.URL}}</code></pre>
+<pre class="code"><code>sonda auth login --with-token --url {{.URL}}</code></pre>
+    <p class="muted">Version 0.1.0 of the tool does not know <code>--with-token</code>: leave it out there.</p>
     <p class="muted">Then list what you can read:</p>
 <pre class="code"><code>sonda services</code></pre>
   </div>

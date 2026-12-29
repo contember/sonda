@@ -88,6 +88,7 @@ export SONDA_ADMIN_TOKEN=$(openssl rand -hex 32)
 # Open http://localhost:8080/admin, sign in with the admin token, create an identity
 # and copy its token.
 ./sonda auth login --url http://localhost:8080   # paste the token; saved to ~/.config/sonda/config.yaml (0600)
+                                                 # with admin.oauth, it signs in through the browser instead
 ./sonda services
 ./sonda overview engine-api -e production
 ```
@@ -514,10 +515,18 @@ served.
   Without a `roles` claim, a linked person sees *My access*, and only a link marked
   *Administrator* makes them an administrator; an unlinked person is refused.
 - **What a person sees.** *My access* shows the identity's grants and the service environments
-  those open today, and how to use Sonda from a terminal. There the person creates the token of
-  their identity, so nobody has to hand it to them. It is shown once, and the identity's previous
-  token stops working. Creating it needs a sign-in at most 15 minutes old. An administrator
-  manages identities, grants and signing keys and reads the audit log.
+  those open today, and how to use Sonda from a terminal. An administrator manages identities,
+  grants and signing keys and reads the audit log.
+- **The command line tool.** `sonda auth login --url <url>` opens the browser; the person signs in
+  there and types the code the terminal shows. The tool makes the token itself and sends only its
+  SHA-256, so the token never passes through the browser or a hand-over. Each computer gets a token
+  of its own, up to 20 per identity, listed on *My access* and on the identity's page, where one
+  can be ended without touching the others. Over SSH, or for an agent without a terminal
+  (`--web`), the link is only printed. The person's account must be linked to an identity, and the sign-in at most 15
+  minutes old. `--url` must be the address in `admin.oauth.url`: the code is bound to it. Type a code only from a terminal that you, or an agent working for you,
+  started: whoever started it gets your access.
+- **Token to copy.** For a tool without a browser sign-in, the person can create the identity's own
+  token on *My access*. It is shown once, and the identity's previous own token stops working.
 - **Sessions** last at most 1 hour and are stored server-side, with the role the latest access
   token named. Sign-out deletes the session, and so does starting a new sign-in in the same
   browser. Unlinking a person or deleting their identity ends their sessions at once, except an
@@ -530,9 +539,9 @@ served.
   request sent with the token is marked as such. An administrator approves, shortens, narrows or
   refuses each request under *Requests*; nothing in the HTTP API can approve one. `data` cannot be
   requested. Access approved for 7, 30 or 90 days ends by itself.
-- **Ending a person's access.** Neither unlinking nor a revocation at the authorization server
-  ends the identity's token, nor does linking another person. Unlink the person first, then
-  rotate the token, or delete the identity.
+- **Ending a person's access.** Unlinking the person, or linking another one, ends the computers
+  they signed in, but not the identity's own token. Unlink the person first, then rotate that
+  token, or delete the identity. A revocation at the authorization server ends neither.
 - **Revocation.** A role is used only while the access token that named it is valid. Once it
   expires, the next request first refreshes it with the refresh token Sonda keeps for the
   session, and takes the role from the new token. So revoking the person or a role at the
@@ -564,7 +573,10 @@ admin:
 ```
 
 A Sonda from before access requests refuses to start with `request_webhook`: remove it before going
-back to one. Such a Sonda ignores temporary access, so it closes until the upgrade.
+back to one. Such a Sonda ignores temporary access, so it closes until the upgrade. A Sonda from
+before the browser sign-in of the command line tool refuses the tokens it created. They work again
+after the upgrade, unless the person is unlinked then. If the older version unlinked a person and
+linked them again, end their computers after the upgrade.
 
 ### Pages
 
@@ -577,7 +589,8 @@ back to one. Such a Sonda ignores temporary access, so it closes until the upgra
   capabilities. `*` stays its own rule, never a list of today's projects. `data` is granted per
   service environment, `handshake` and `dashboards` (with a `grafana` source) each on its own;
   the effective access per service environment is
-  behind a disclosure. Override limits (`max_metric_points` included), rotate or revoke the token. Changes apply to the next
+  behind a disclosure. Override limits (`max_metric_points` included), rotate or revoke the token,
+  end a computer the person signed in. Changes apply to the next
   request; no restart. A token is shown once; Sonda stores only its SHA-256.
 - **Requests**: access people asked for. A request names one project and environment, the
   capabilities with the services they open, how long, and a reason. Approve all or part of it, for
@@ -595,8 +608,8 @@ The UI is server-rendered with htmx and embedded in `sonda-server`.
 
 ## HTTP API
 
-The CLI is a thin client over the API in `api/`. All endpoints need
-`Authorization: Bearer <token>`.
+The CLI is a thin client over the API in `api/`. All endpoints but
+`GET /v1/sign-in` need `Authorization: Bearer <token>`.
 
 | Endpoint | Capability |
 |---|---|
@@ -611,6 +624,7 @@ The CLI is a thin client over the API in `api/`. All endpoints need
 | `GET /v1/handshake/tls`, `/v1/handshake/ssh`, `/v1/jwks` | `handshake` |
 | `GET /v1/dashboards/{uid}` (`source` when several `grafana` sources) | `dashboards` |
 | `GET /v1/results/{id}` | the identity that created it |
+| `GET /v1/sign-in` (with `admin.oauth`) | none: where a person approves a token of the CLI, and whose the sent token is |
 | `GET /v1/access` (`project`) | any token: its own access and requests, plus all names for a requester |
 | `POST /v1/access/requests` | the requester role |
 

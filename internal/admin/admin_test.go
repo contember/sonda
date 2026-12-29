@@ -112,7 +112,12 @@ func (e *testEnv) start(t *testing.T) {
 
 func (e *testEnv) get(t *testing.T, path string) (int, string) {
 	t.Helper()
-	resp, err := e.client.Get(e.server.URL + path)
+	return e.getURL(t, e.server.URL+path)
+}
+
+func (e *testEnv) getURL(t *testing.T, address string) (int, string) {
+	t.Helper()
+	resp, err := e.client.Get(address)
 	if err != nil {
 		t.Fatal(err)
 	}

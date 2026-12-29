@@ -71,7 +71,8 @@ func scanPerson(row rowScanner) (Person, error) {
 	return p, err
 }
 
-// LinkPerson links the person to p.Identity, replacing the identity's previous link.
+// LinkPerson links the person to p.Identity, replacing the identity's previous link. The tokens
+// a different person approved end with their link.
 func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		var exists int
@@ -82,7 +83,9 @@ func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM identity_people WHERE identity = $1`, p.Identity); err != nil {
+		var issuer, subject string
+		err = tx.QueryRowContext(ctx, `DELETE FROM identity_people WHERE identity = $1 RETURNING issuer, subject`, p.Identity).Scan(&issuer, &subject)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO identity_people (`+personColumns+`) VALUES ($1, $2, $3, $4, $5)`,
@@ -90,15 +93,30 @@ func (s *Store) LinkPerson(ctx context.Context, p Person) error {
 		if s.isUniqueViolation(err) {
 			return ErrSubjectTaken
 		}
+		if err != nil {
+			return err
+		}
+		if issuer == p.Issuer && subject == p.Subject {
+			return nil
+		}
+		// All of them: an older Sonda changes links without knowing this table, so it may hold
+		// tokens p approved under an earlier link.
+		_, err = tx.ExecContext(ctx, `DELETE FROM identity_tokens WHERE identity = $1`, p.Identity)
 		return err
 	})
 }
 
-// UnlinkPerson removes the identity's link; a missing link is not an error. The person's
-// sessions end with it, because every request looks the link up again.
+// UnlinkPerson removes the identity's link and the tokens the person approved; a missing link is
+// not an error. The person's sessions end with it, because every request looks the link up again.
 func (s *Store) UnlinkPerson(ctx context.Context, identity string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM identity_people WHERE identity = $1`, identity)
-	return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// The link first: AddToken locks it, so no token appears after the tokens are deleted.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM identity_people WHERE identity = $1`, identity); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM identity_tokens WHERE identity = $1`, identity)
+		return err
+	})
 }
 
 // AdminSessionKind tells a break-glass session from a person's, and for a person, what decides

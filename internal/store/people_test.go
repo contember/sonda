@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/contember/sonda/internal/identities"
+	"github.com/contember/sonda/internal/token"
 )
 
 func TestPeople(t *testing.T) {
@@ -15,7 +16,7 @@ func TestPeople(t *testing.T) {
 		ctx := context.Background()
 		created := time.UnixMilli(1_700_000_000_000)
 		for _, name := range []string{"alice", "bob"} {
-			_, hash := identities.NewToken()
+			_, hash := token.New()
 			if err := st.Create(ctx, identities.Identity{Name: name, TokenSHA256: hash, CreatedAt: created}); err != nil {
 				t.Fatal(err)
 			}

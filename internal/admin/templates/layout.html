@@ -1,5 +1,21 @@
 {{define "capability-names"}}<span class="pills pills-inline">{{range .}}<span class="pill pill-accent">{{.}}</span>{{end}}</span>{{end}}
 {{define "request-status"}}{{if eq .Status "approved"}}<span class="pill pill-success">approved</span> {{template "capability-names" .GrantedCapabilities}} <span class="muted nowrap">{{duration .GrantedDurationDays}}</span>{{else if eq .Status "refused"}}<span class="pill pill-danger">refused</span> {{.Refusal}}{{else}}<span class="pill pill-warning">waiting</span>{{end}}{{end}}
+{{define "cli-request"}}<input type="hidden" name="hash" value="{{.EncodedHash}}"><input type="hidden" name="name" value="{{.Name}}">{{end}}
+{{define "tokens"}}<div class="table-wrap">
+  <table>
+    <thead><tr><th>Computer</th><th>Signed in (UTC)</th><th></th></tr></thead>
+    <tbody>
+    {{$end := .EndURL}}
+    {{range .Tokens}}
+      <tr>
+        <td class="wrap">{{.Name}}</td>
+        <td class="muted">{{.CreatedAt.UTC.Format "2006-01-02 15:04"}}</td>
+        <td class="end"><form class="inline-form" method="post" action="{{$end}}" hx-confirm="End the sign-in of {{.Name}}? The command line tool there, and the agents that use it, stop working immediately."><input type="hidden" name="hash" value="{{.EncodedHash}}"><button type="submit" class="button button-ghost button-sm" aria-label="End the sign-in of {{.Name}}">End</button></form></td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>{{end}}
 {{define "layout"}}<!doctype html>
 <html lang="en">
 <head>

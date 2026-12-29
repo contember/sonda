@@ -244,6 +244,8 @@ func (b *logBuffer) String() string {
 	return b.buf.String()
 }
 
+const signInURL = "https://sonda.example.com/admin/cli"
+
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	up := &upstreams{}
@@ -395,7 +397,7 @@ projects:
 		t.Fatal(err)
 	}
 	log := &logBuffer{}
-	server := httptest.NewServer(New(q, authorizer, st, access.New(cfg, st, slog.New(slog.NewTextHandler(log, nil))), slog.New(slog.NewTextHandler(log, nil))))
+	server := httptest.NewServer(New(q, authorizer, st, access.New(cfg, st, slog.New(slog.NewTextHandler(log, nil))), signInURL, slog.New(slog.NewTextHandler(log, nil))))
 	t.Cleanup(server.Close)
 	return &testEnv{server: server, upstream: up, dbPath: dbPath, log: log}
 }

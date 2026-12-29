@@ -26,14 +26,20 @@ type Server struct {
 	access   *access.Service
 	limiters *limiters
 	log      *slog.Logger
+	// signInURL is the page where a person approves a token of the CLI.
+	signInURL string
 }
 
-func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, requests *access.Service, log *slog.Logger) http.Handler {
-	s := &Server{query: q, authz: authorizer, store: st, access: requests, limiters: newLimiters(), log: log}
+// New serves the token API. Without signInURL it offers no browser sign-in to the CLI.
+func New(q *query.Service, authorizer *authz.Authorizer, st *store.Store, requests *access.Service, signInURL string, log *slog.Logger) http.Handler {
+	s := &Server{query: q, authz: authorizer, store: st, access: requests, limiters: newLimiters(), log: log, signInURL: signInURL}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	if signInURL != "" {
+		mux.HandleFunc("GET /v1/sign-in", s.signIn)
+	}
 	mux.Handle("GET /v1/access", s.handle(s.listAccess))
 	mux.Handle("POST /v1/access/requests", s.handle(s.requestAccess))
 	mux.Handle("GET /v1/services", s.handle(s.listServices))
@@ -106,11 +112,7 @@ func (s *Server) handle(h handlerFunc) http.Handler {
 
 // run authenticates, applies the identity's limits and encodes the handler's result.
 func (s *Server) run(r *http.Request, h handlerFunc) (*authz.Identity, []byte, error) {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok {
-		token = ""
-	}
-	identity, err := s.authz.Authenticate(r.Context(), token)
+	identity, err := s.authz.Authenticate(r.Context(), bearerToken(r))
 	if err != nil {
 		return nil, nil, err
 	}
