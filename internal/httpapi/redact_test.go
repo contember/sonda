@@ -31,3 +31,16 @@ func TestWrongTokenMessageIsReadable(t *testing.T) {
 		t.Errorf("message %q is not the server's own text", resp.Error.Message)
 	}
 }
+
+// The source's answer is cut before it is redacted, so the cut must not leave half a secret.
+func TestCutErrorMessageKeepsNoPartOfASecret(t *testing.T) {
+	e := newTestEnv(t)
+	e.upstream.mu.Lock()
+	e.upstream.tempoError = strings.Repeat("x", 270) + " postgres://user:hunter2-and-a-long-rest-of-the-password@db/app"
+	e.upstream.mu.Unlock()
+	var resp api.ErrorResponse
+	e.call(t, "agent-token", "POST", "/v1/services/api/traces/query", api.TraceQueryRequest{Query: "{}"}, &resp)
+	if !strings.Contains(resp.Error.Message, "xxx") || strings.Contains(resp.Error.Message, "hunter2") {
+		t.Errorf("message %q, want the source's text without the password", resp.Error.Message)
+	}
+}

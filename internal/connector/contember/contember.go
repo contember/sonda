@@ -104,7 +104,7 @@ func (c *Client) post(ctx context.Context, scope authz.ContemberScope, query str
 	if len(resp.Errors) > 0 {
 		messages := make([]string, 0, min(len(resp.Errors), 3))
 		for _, e := range resp.Errors[:min(len(resp.Errors), 3)] {
-			messages = append(messages, truncate(e.Message, 300))
+			messages = append(messages, upstream.Truncate(e.Message, 300))
 		}
 		if !agentQuery {
 			return nil, apierr.Upstream("source %s rejected the schema query: %s", c.source.Name, strings.Join(messages, "; "))
@@ -118,13 +118,6 @@ func (c *Client) post(ctx context.Context, scope authz.ContemberScope, query str
 		return nil, apierr.Upstream("source %s returned no data", c.source.Name)
 	}
 	return resp.Data, nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }
 
 // introspectionQuery is the standard introspection query without descriptions and

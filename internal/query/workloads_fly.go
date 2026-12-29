@@ -12,7 +12,6 @@ import (
 	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/connector/fly"
-	"github.com/contember/sonda/internal/connector/upstream"
 	"github.com/contember/sonda/internal/shape"
 )
 
@@ -98,7 +97,7 @@ func (b flyWorkloads) shapeMachine(m fly.Machine) api.Pod {
 		pod.Reason = b.redactor.Redact("checks " + strings.Join(failing, ", "))
 		container.Reason = pod.Reason
 		// Redacted before the cut, which could split a secret past what a pattern recognizes.
-		container.Message = upstream.Truncate(b.redactor.Redact(strings.Join(outputs, "; ")), maxCheckOutput)
+		container.Message, _ = cutBytes(b.redactor.Redact(strings.Join(outputs, "; ")), maxCheckOutput)
 	}
 	switch m.State {
 	case "started":
@@ -142,7 +141,8 @@ func (b flyWorkloads) flyTermination(e fly.Event) *api.Termination {
 // the cut.
 func (b flyWorkloads) exitError(exit *fly.ExitEvent) string {
 	texts := slices.DeleteFunc([]string{strings.TrimSpace(exit.Error), strings.TrimSpace(exit.GuestError)}, func(s string) bool { return s == "" })
-	return upstream.Truncate(b.redactor.Redact(strings.Join(texts, "; ")), maxExitError)
+	text, _ := cutBytes(b.redactor.Redact(strings.Join(texts, "; ")), maxExitError)
+	return text
 }
 
 // flyImage names the image as registry/repository:tag, or @digest without a tag.
