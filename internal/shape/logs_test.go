@@ -40,18 +40,31 @@ func TestGroupLines(t *testing.T) {
 }
 
 func TestFitLines(t *testing.T) {
+	oneStream := []map[string]string{nil}
 	lines := []api.LogLine{{Line: strings.Repeat("a", 100)}, {Line: strings.Repeat("b", 100)}, {Line: "c"}}
-	kept, truncated := FitLines(lines, 200)
+	kept, truncated := FitLines(lines, oneStream, 200)
 	if len(kept) != 1 || !truncated {
 		t.Errorf("kept %d, truncated %v", len(kept), truncated)
 	}
-	kept, truncated = FitLines(lines[:1], 10)
+	kept, truncated = FitLines(lines[:1], oneStream, 10)
 	if len(kept) != 1 || truncated {
 		t.Errorf("first line must always be kept")
 	}
 	escaped := []api.LogLine{{Line: strings.Repeat("&", 100)}, {Line: strings.Repeat("&", 100)}}
-	if kept, truncated := FitLines(escaped, 400); len(kept) != 1 || !truncated {
+	if kept, truncated := FitLines(escaped, oneStream, 400); len(kept) != 1 || !truncated {
 		t.Errorf("kept %d, truncated %v: & is six bytes once encoded", len(kept), truncated)
+	}
+}
+
+func TestFitLinesCountsStreamsOnce(t *testing.T) {
+	labels := map[string]string{"payload": strings.Repeat("x", 1000)}
+	own := []api.LogLine{{Line: "a", Stream: 0}, {Line: "b", Stream: 1}, {Line: "c", Stream: 2}}
+	if kept, truncated := FitLines(own, []map[string]string{labels, labels, labels}, 2500); len(kept) != 2 || !truncated {
+		t.Errorf("a stream per line: kept %d, truncated %v, want 2 lines", len(kept), truncated)
+	}
+	shared := []api.LogLine{{Line: "a"}, {Line: "b"}, {Line: "c"}}
+	if kept, truncated := FitLines(shared, []map[string]string{labels}, 2500); len(kept) != 3 || truncated {
+		t.Errorf("one shared stream: kept %d, truncated %v, want 3 lines", len(kept), truncated)
 	}
 }
 

@@ -123,7 +123,7 @@ func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, servi
 	}
 
 	sample := shape.Flatten(result.streams, s.redactor)
-	lines, truncated := shape.FitLines(sample.Lines, s.lineBudget(identity))
+	lines, truncated := shape.FitLines(sample.Lines, sample.Streams, s.lineBudget(identity))
 	if truncated {
 		// Store all lines, so the agent can page through the rest.
 		resultID, err := s.saveLogResult(ctx, identity, logResult{Sample: sample})
@@ -186,7 +186,7 @@ func (s *Service) Result(ctx context.Context, identity *authz.Identity, id strin
 	page := api.ResultPage{Kind: resultKindLogs, Group: group, Total: len(lines), Offset: offset}
 	end := min(offset+capLimit(limit, defaultLogQueryLines, identity.Limits.MaxLogLines), len(lines))
 	if offset < end {
-		pageLines, truncated := shape.FitLines(lines[offset:end], s.lineBudget(identity))
+		pageLines, truncated := shape.FitLines(lines[offset:end], result.Sample.Streams, s.lineBudget(identity))
 		if truncated || end < len(lines) {
 			next := offset + len(pageLines)
 			page.NextOffset = &next
