@@ -52,8 +52,9 @@ func (a *Authorizer) Authenticate(ctx context.Context, token string) (*Identity,
 	return &Identity{Name: stored.Name, Grants: stored.ActiveGrants(), Limits: stored.Limits.Apply(a.cfg.Limits)}, nil
 }
 
+// The message must not say "bearer token": the redaction takes the word after "bearer" for a secret.
 func unauthenticated() error {
-	return apierr.New(api.CodeUnauthenticated, "missing or invalid bearer token")
+	return apierr.New(api.CodeUnauthenticated, "missing or invalid access token")
 }
 
 // Services returns the services the identity has at least one grant for, sorted by name.

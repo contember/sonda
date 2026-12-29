@@ -190,6 +190,28 @@ func TestQuerySQLRefusesBeforeTheRelay(t *testing.T) {
 	}
 }
 
+func TestGraphQLRequestsOnSQLNameDataSQL(t *testing.T) {
+	s, _, identity := sqlService(t)
+	ctx := context.Background()
+	_, queryErr := s.QueryData(ctx, identity, "shop-db", api.DataQueryRequest{Query: "{ listOrder { id } }"})
+	_, schemaErr := s.DataSchema(ctx, identity, "shop-db", "production", nil)
+	for name, err := range map[string]error{"query": queryErr, "schema": schemaErr} {
+		e, ok := apierr.As(err)
+		if !ok || e.Code != api.CodeInvalidRequest || !strings.Contains(e.Message, "use data sql") {
+			t.Errorf("%s: err = %v, want an invalid request that names data sql", name, err)
+			continue
+		}
+		if strings.Contains(e.Message, "aws") || strings.Contains(e.Message, "shop-sql-relay") {
+			t.Errorf("%s: the message names the backend: %s", name, e.Message)
+		}
+	}
+	ungranted := &authz.Identity{Name: "agent-b", Limits: identity.Limits}
+	_, err := s.QueryData(ctx, ungranted, "shop-db", api.DataQueryRequest{Query: "{ listOrder { id } }"})
+	if e, ok := apierr.As(err); !ok || e.Code != api.CodeNotFound {
+		t.Errorf("without a grant: err = %v, want not_found", err)
+	}
+}
+
 func TestQuerySQLMapsRelayErrors(t *testing.T) {
 	s, relay, identity := sqlService(t)
 	for code, want := range map[sqlrelay.ErrorCode]api.ErrorCode{

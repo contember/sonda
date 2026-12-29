@@ -42,6 +42,9 @@ func (s *Service) dataBackend(scope authz.DataScope, identity *authz.Identity) (
 	if cs, ok := scope.Contember(); ok {
 		return newContemberData(cs, s.connectors.Contember[cs.Source().Name], s.schemas, identity.Limits), nil
 	}
+	if _, ok := scope.SQL(); ok {
+		return nil, apierr.InvalidRequest("the data of %s is in dialect %s; use data sql", scope.Service(), scope.Dialect())
+	}
 	return nil, unsupported("data", scope.Source())
 }
 
