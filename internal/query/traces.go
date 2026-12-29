@@ -59,7 +59,7 @@ func (s *Service) SearchTraces(ctx context.Context, identity *authz.Identity, se
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, requestText(req), err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, requestText(req), err) }()
 	r, err := policy.Range(req.Window, s.now(), identity.Limits.MaxRange, defaultSince)
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err
@@ -82,7 +82,7 @@ func (s *Service) QueryTraces(ctx context.Context, identity *authz.Identity, ser
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, req.Query, err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, req.Query, err) }()
 	r, err := policy.Range(req.Window, s.now(), identity.Limits.MaxRange, defaultSince)
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err

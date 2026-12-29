@@ -171,10 +171,10 @@ type Store interface {
 	Get(ctx context.Context, name string) (Identity, error)
 	Create(ctx context.Context, identity Identity) error
 	// ChangeGrants removes and adds grants atomically, keeping the others and the limits. It
-	// returns ErrNoGrants when no grant would be left.
-	ChangeGrants(ctx context.Context, name string, remove, add []Grant) error
-	// SetLimits replaces the limit overrides, keeping the grants.
-	SetLimits(ctx context.Context, name string, limits LimitOverrides) error
+	// returns the grants before the change, and ErrNoGrants when no grant would be left.
+	ChangeGrants(ctx context.Context, name string, remove, add []Grant) (before []Grant, err error)
+	// SetLimits replaces the limit overrides, keeping the grants, and returns those before.
+	SetLimits(ctx context.Context, name string, limits LimitOverrides) (before LimitOverrides, err error)
 	SetTokenHash(ctx context.Context, name string, hash [sha256.Size]byte) error
 	Delete(ctx context.Context, name string) error
 }

@@ -202,10 +202,10 @@ func TestGetJSONDecodeErrorsDoNotQuoteValues(t *testing.T) {
 
 func TestTruncateCutsBetweenWords(t *testing.T) {
 	for in, want := range map[string]string{
-		"short":                                 "short",
-		"login postgres://user:hunter2@db/app":  "login…",
-		`{"error":"abcdef","token":"eyJhbGciOi`: `{"error":"abcdef","token":…`,
-		strings.Repeat("x", 40):                 "…",
+		"short":                                  "short",
+		"login postgres://user:hunter2@db/app":   "login…",
+		`login postgres://u:hunter2"more@db/app`: "login…",
+		strings.Repeat("x", 40):                  "…",
 	} {
 		if got := Truncate(in, 30); got != want {
 			t.Errorf("Truncate(%q) = %q, want %q", in, got, want)

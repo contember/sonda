@@ -89,7 +89,7 @@ func (s *Service) QueryMetrics(ctx context.Context, identity *authz.Identity, se
 	if err != nil {
 		return api.Response[api.MetricResult]{}, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, req.Query, err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, req.Query, err) }()
 	return s.queryMetrics(ctx, identity, scope, backend, req, withPoints)
 }
 

@@ -128,7 +128,7 @@ func (s *Service) QueryData(ctx context.Context, identity *authz.Identity, servi
 	if err != nil {
 		return api.Response[api.DataQueryResult]{}, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, req.Query, err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, req.Query, err) }()
 	if strings.TrimSpace(req.Query) == "" {
 		return api.Response[api.DataQueryResult]{}, apierr.InvalidRequest("query is required")
 	}

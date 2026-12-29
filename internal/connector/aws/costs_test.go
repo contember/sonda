@@ -181,6 +181,17 @@ func TestCostReadOutlivesItsFirstCaller(t *testing.T) {
 	}
 }
 
+func TestCostReadUsesAResultCachedMeanwhile(t *testing.T) {
+	cfg, _ := costScope(t)
+	fake := &fakeCosts{}
+	c := costClient(cfg, fake, time.Now)
+	c.costCache.put("key", costEntry{results: []cetypes.ResultByTime{costResult("2026-12-01")}})
+	results, err := c.readCosts(context.Background(), "key", &costexplorer.GetCostAndUsageInput{})
+	if err != nil || len(results) != 1 || len(fake.inputs) != 0 {
+		t.Errorf("results = %+v, err = %v, billed requests = %d", results, err, len(fake.inputs))
+	}
+}
+
 func TestCostRequestsCappedPerDay(t *testing.T) {
 	cfg, scope := costScope(t)
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)

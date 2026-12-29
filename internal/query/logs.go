@@ -47,7 +47,7 @@ func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, serv
 	if err != nil {
 		return resp, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, requestText(req), err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, requestText(req), err) }()
 	r, err := s.logRange(scope, identity, req.Window)
 	if err != nil {
 		return resp, err
@@ -105,7 +105,7 @@ func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, servi
 	if err != nil {
 		return resp, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, req.Query, err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, req.Query, err) }()
 	r, err := s.logRange(scope, identity, req.Window)
 	if err != nil {
 		return resp, err

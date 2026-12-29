@@ -39,7 +39,7 @@ func (s *Service) ListErrors(ctx context.Context, identity *authz.Identity, serv
 	if err != nil {
 		return resp, err
 	}
-	defer func() { recordRefused(ctx, scope.Target, query, err) }()
+	defer func() { s.recordRefused(ctx, scope.Target, query, err) }()
 	r, err := policy.Range(w, s.now(), identity.Limits.MaxRange, defaultErrorsSince)
 	if err != nil {
 		return resp, err

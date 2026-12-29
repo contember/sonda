@@ -52,13 +52,14 @@ const maxRefusedText = 1000
 
 // recordRefused records the agent's own text of a query Sonda refused, so the audit log tells an
 // attempt to leave the scope from a typo. A query that passed the scope check is recorded already.
-func recordRefused(ctx context.Context, target authz.Target, text string, err error) {
+// The text is redacted: unlike a scoped query it can be anything, a pasted token included.
+func (s *Service) recordRefused(ctx context.Context, target authz.Target, text string, err error) {
 	e, ok := apierr.As(err)
 	if !ok || (e.Code != api.CodeInvalidQuery && e.Code != api.CodeInvalidRequest && e.Code != api.CodeLimitExceeded) {
 		return
 	}
 	if record := audit.FromContext(ctx); record != nil && text != "" && !record.HasQueries() {
-		text, _ = cutBytes(text, maxRefusedText)
+		text, _ = cutBytes(s.redactor.Redact(text), maxRefusedText)
 		recordQuery(ctx, target, "refused: "+text)
 	}
 }

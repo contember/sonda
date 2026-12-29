@@ -243,6 +243,14 @@ added delta / production / metrics`
 	if records, err := env.store.ListAudit(context.Background(), store.AuditFilter{Limit: 1}); err != nil || len(records) != 1 || records[0].Queries != wantDetail {
 		t.Errorf("audit of the edit = %+v, %v\nwant %s", records, err, wantDetail)
 	}
+	// Adding what the identity has and removing what it lacks is no change.
+	form = url.Values{"grant": {grantValue(identities.Grant{Capability: api.CapabilityHandshake})}, "remove": {grantValue(projectGrant("bravo", "production", api.CapabilityLogs))}}
+	if status, body := env.post(t, "/admin/identities/agent/grants", form); status != http.StatusSeeOther {
+		t.Fatalf("no change: status %d\n%s", status, body)
+	}
+	if records, err := env.store.ListAudit(context.Background(), store.AuditFilter{Limit: 1}); err != nil || len(records) != 1 || records[0].Queries != "no grant changed" {
+		t.Errorf("audit without a change = %+v, %v", records, err)
+	}
 	want := []identities.Grant{{Capability: api.CapabilityHandshake}}
 	for _, p := range []string{"alpha", "charlie", "delta"} {
 		want = append(want, projectGrant(p, "production", api.CapabilityLogs), projectGrant(p, "production", api.CapabilityMetrics))

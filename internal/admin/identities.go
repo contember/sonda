@@ -193,7 +193,7 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
-	noteDetail(r, "created "+name+"\n"+grantChanges(nil, grants))
+	noteDetail(r, "created "+name+"\n"+grantChanges(nil, nil, grants))
 	h.log.Info("identity created", "identity", name)
 	h.renderToken(w, r, name, secret, false)
 }
@@ -304,8 +304,9 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 	if err == nil && len(added) == 0 && len(removed) == 0 {
 		err = errNoGrant
 	}
+	var before []identities.Grant
 	if err == nil {
-		err = h.identities.ChangeGrants(r.Context(), identity.Name, removed, added)
+		before, err = h.identities.ChangeGrants(r.Context(), identity.Name, removed, added)
 		if errors.Is(err, identities.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -319,7 +320,7 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 		h.renderGrantsError(w, r, identity, err)
 		return
 	}
-	noteDetail(r, grantChanges(removed, added))
+	noteDetail(r, grantChanges(before, removed, added))
 	h.log.Info("identity grants changed", "identity", identity.Name, "added", len(added), "removed", len(removed))
 	redirect(w, r, "/admin/identities/"+identity.Name)
 }
@@ -446,7 +447,7 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 		h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, "")
 		return
 	}
-	err = h.identities.SetLimits(r.Context(), identity.Name, limits)
+	before, err := h.identities.SetLimits(r.Context(), identity.Name, limits)
 	if errors.Is(err, identities.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -455,7 +456,7 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
-	noteDetail(r, "limits: "+describeLimits(identity.Limits)+" → "+describeLimits(limits))
+	noteDetail(r, "limits: "+describeLimits(before)+" → "+describeLimits(limits))
 	h.log.Info("identity limits changed", "identity", identity.Name)
 	redirect(w, r, "/admin/identities/"+identity.Name)
 }
@@ -758,17 +759,23 @@ func grantName(g identities.Grant) string {
 	return grantTarget(g) + " / " + g.Environment + " / " + string(g.Capability)
 }
 
-// grantChanges says for the audit log which grants a request removed and added. An edit posts the
-// whole rule in both lists; what it kept is left out.
-func grantChanges(removed, added []identities.Grant) string {
+// grantChanges says for the audit log what removing and then adding grants changed in before; an
+// edit posts the whole rule in both lists.
+func grantChanges(before, removed, added []identities.Grant) string {
+	after := slices.DeleteFunc(slices.Clone(before), func(g identities.Grant) bool { return slices.Contains(removed, g) })
+	for _, g := range added {
+		if !slices.Contains(after, g) {
+			after = append(after, g)
+		}
+	}
 	var changes []string
-	for _, g := range removed {
-		if !slices.Contains(added, g) {
+	for _, g := range before {
+		if !slices.Contains(after, g) {
 			changes = append(changes, "removed "+grantName(g))
 		}
 	}
-	for _, g := range added {
-		if !slices.Contains(removed, g) {
+	for _, g := range after {
+		if !slices.Contains(before, g) {
 			changes = append(changes, "added "+grantName(g))
 		}
 	}

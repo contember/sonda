@@ -29,6 +29,7 @@ func TestRefusedQueriesAreAudited(t *testing.T) {
 		{"trace search", "POST", "/v1/services/api/traces/search", api.TraceSearchRequest{MinDuration: "2s", MaxDuration: "1s"}, `refused: {"minDuration":"2s","maxDuration":"1s"}`},
 		{"data", "POST", "/v1/services/shop/data/query", api.DataQueryRequest{Query: `{ listArticle(limit: 1) { secretNote } }`}, `refused: { listArticle(limit: 1) { secretNote } }`},
 		{"long text", "POST", "/v1/services/api/metrics/query", api.MetricQueryRequest{Query: long}, "refused: " + long[:1000] + "…"},
+		{"a token", "POST", "/v1/services/api/metrics/query", api.MetricQueryRequest{Query: "Bearer abcdefghijklmnop"}, "refused: Bearer [REDACTED]"},
 		{"query that ran", "POST", "/v1/services/api/metrics/query", api.MetricQueryRequest{Query: "up"}, `up{job="api"}`},
 	} {
 		env.call(t, "agent-token", tc.method, tc.path, tc.body, nil)

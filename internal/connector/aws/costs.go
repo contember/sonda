@@ -198,6 +198,13 @@ func (c *Client) CostAndUsage(ctx context.Context, scope authz.AccountScope, sta
 
 // readCosts pages through one billed cost query and caches its result.
 func (c *Client) readCosts(ctx context.Context, key string, in *costexplorer.GetCostAndUsageInput) ([]cetypes.ResultByTime, error) {
+	// A read of the same query may have ended between the caller's look in the cache and its join.
+	if entry, ok := c.costCache.get(key); ok {
+		if entry.tooLarge {
+			return nil, tooManyCostPages()
+		}
+		return entry.results, nil
+	}
 	var results []cetypes.ResultByTime
 	for page := 0; ; page++ {
 		if page == maxCostPages {

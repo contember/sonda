@@ -2144,8 +2144,8 @@ Rules:
 - Limits: time range, lines, points per series, response bytes, timeout, concurrency, rate,
   scanned bytes for Logs Insights, and rows, depth, fields and query size for data.
 - Audit log in the database records every request, including denied ones and admin actions. A
-  query refused before it reached the source is recorded with the first 1000 bytes of the agent's
-  own text, marked `refused:`. A change of grants or limits is recorded with its content.
+  query that fails the scope check is recorded with the first 1000 bytes of the agent's own text,
+  redacted and marked `refused:`. A change of grants or limits is recorded with its content.
 - The admin UI can create tokens for any configured service. Protect the admin token like a
   provider credential and expose `/admin` only on a trusted network.
 - Telemetry is untrusted: marked in `meta.untrusted`. Built-in rules redact bearer and basic

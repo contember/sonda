@@ -196,13 +196,13 @@ func Wrap(source string, err error) error {
 }
 
 // Truncate cuts upstream error text to at most n bytes, so an error never carries a whole
-// response. It cuts at a space or a quote: redaction runs later and does not recognize the first
-// part of a token or of a URL with a password.
+// response. It cuts at a space: redaction runs later and does not recognize the first part of a
+// token or of a URL with a password.
 func Truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:max(strings.LastIndexAny(s[:n+1], " \t\r\n\""), 0)] + "…"
+	return s[:max(strings.LastIndexAny(s[:n+1], " \t\r\n"), 0)] + "…"
 }
 
 // PostJSON sends body as JSON and returns the status and the body of the response, so the

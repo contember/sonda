@@ -39,11 +39,11 @@ func (s *Store) getIdentity(ctx context.Context, query string, arg any) (identit
 	if err != nil {
 		return identities.Identity{}, err
 	}
-	grants, err := s.grants(ctx, `WHERE identity = $1`, identity.Name)
+	permanent, err := grants(ctx, s.db, `WHERE identity = $1`, identity.Name)
 	if err != nil {
 		return identities.Identity{}, err
 	}
-	identity.Grants = grants[identity.Name]
+	identity.Grants = permanent[identity.Name]
 	timed, err := s.timedGrants(ctx, `AND identity = $2`, identity.Name)
 	identity.TimedGrants = timed[identity.Name]
 	return identity, err
@@ -67,7 +67,7 @@ func (s *Store) List(ctx context.Context) ([]identities.Identity, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	grants, err := s.grants(ctx, ``)
+	permanent, err := grants(ctx, s.db, ``)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (s *Store) List(ctx context.Context) ([]identities.Identity, error) {
 		return nil, err
 	}
 	for i := range list {
-		list[i].Grants = grants[list[i].Name]
+		list[i].Grants = permanent[list[i].Name]
 		list[i].TimedGrants = timed[list[i].Name]
 	}
 	return list, nil
@@ -104,13 +104,17 @@ func (s *Store) Create(ctx context.Context, identity identities.Identity) error 
 
 // ChangeGrants removes the grants in remove and adds those in add in one transaction, so
 // concurrent changes of other grants or of the limits are kept.
-func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []identities.Grant) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		// Locks the identity, so concurrent changes cannot both remove its last grant.
-		result, err := tx.ExecContext(ctx, `UPDATE identities SET created_at = created_at WHERE name = $1`, name)
-		if err := requireOneRow(result, err); err != nil {
+func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []identities.Grant) (before []identities.Grant, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		// Concurrent changes must not both remove the last grant.
+		if err := lockIdentity(ctx, tx, name); err != nil {
 			return err
 		}
+		stored, err := grants(ctx, tx, `WHERE identity = $1`, name)
+		if err != nil {
+			return err
+		}
+		before = stored[name]
 		for _, g := range remove {
 			if err := deleteGrant(ctx, tx, name, g); err != nil {
 				return err
@@ -134,11 +138,26 @@ func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []ide
 		}
 		return nil
 	})
+	return before, err
+}
+
+// lockIdentity makes concurrent changes of the identity wait for this transaction.
+func lockIdentity(ctx context.Context, tx *sql.Tx, name string) error {
+	result, err := tx.ExecContext(ctx, `UPDATE identities SET created_at = created_at WHERE name = $1`, name)
+	return requireOneRow(result, err)
 }
 
 // SetLimits replaces the limit overrides and keeps the grants.
-func (s *Store) SetLimits(ctx context.Context, name string, limits identities.LimitOverrides) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+func (s *Store) SetLimits(ctx context.Context, name string, limits identities.LimitOverrides) (before identities.LimitOverrides, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := lockIdentity(ctx, tx, name); err != nil {
+			return err
+		}
+		stored, err := scanIdentity(tx.QueryRowContext(ctx, selectIdentities+` WHERE name = $1`, name))
+		if err != nil {
+			return err
+		}
+		before = stored.Limits
 		result, err := tx.ExecContext(ctx,
 			`UPDATE identities SET max_range_ms = $1, max_log_lines = $2, max_response_bytes = $3,
 				query_timeout_ms = $4, concurrent_queries = $5, requests_per_minute = $6
@@ -150,6 +169,7 @@ func (s *Store) SetLimits(ctx context.Context, name string, limits identities.Li
 		}
 		return setLimitOverrides(ctx, tx, name, limits)
 	})
+	return before, err
 }
 
 // setLimitOverrides writes the overrides that live in identity_limit_overrides; NULL is no
@@ -178,8 +198,8 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 
 // grants reads project, service, wildcard and server-wide grants; where filters every table the
 // same way.
-func (s *Store) grants(ctx context.Context, where string, args ...any) (map[string][]identities.Grant, error) {
-	rows, err := s.db.QueryContext(ctx,
+func grants(ctx context.Context, db queryer, where string, args ...any) (map[string][]identities.Grant, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT identity, project, '' AS service, environment, capability FROM identity_grants `+where+`
 		 UNION ALL
 		 SELECT identity, '' AS project, service, environment, capability FROM identity_service_grants `+where+`
@@ -295,6 +315,11 @@ func (s *Store) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// queryer is a database or a transaction.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 type rowScanner interface {

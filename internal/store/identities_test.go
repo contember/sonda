@@ -79,7 +79,7 @@ func TestRemovesALegacyGrant(t *testing.T) {
 		if got, _ := st.Get(ctx, "agent"); !slices.Contains(got.Grants, legacy) {
 			t.Fatalf("legacy grant not read: %+v", got.Grants)
 		}
-		if err := st.ChangeGrants(ctx, "agent", []identities.Grant{legacy}, nil); err != nil {
+		if _, err := st.ChangeGrants(ctx, "agent", []identities.Grant{legacy}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := st.Get(ctx, "agent"); !reflect.DeepEqual(got.Grants, []identities.Grant{logs}) {
@@ -112,7 +112,10 @@ func TestConcurrentChangesKeepALastGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
-		go func() { done <- st.ChangeGrants(ctx, "agent", []identities.Grant{a}, nil) }()
+		go func() {
+			_, err := st.ChangeGrants(ctx, "agent", []identities.Grant{a}, nil)
+			done <- err
+		}()
 		select {
 		case err := <-done:
 			t.Fatalf("ChangeGrants did not wait for the concurrent change: %v", err)
@@ -184,10 +187,10 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 		{Project: "billing", Environment: identities.Wildcard, Capability: identities.AnyCapability},
 		{Project: "billing", Environment: "staging", Capability: api.CapabilityMetrics},
 	}
-	if err := st.ChangeGrants(ctx, "agent", created.Grants, append([]identities.Grant{kept}, newGrants...)); err != nil {
+	if _, err := st.ChangeGrants(ctx, "agent", created.Grants, append([]identities.Grant{kept}, newGrants...)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ChangeGrants(ctx, "agent", []identities.Grant{kept}, nil); err != nil {
+	if _, err := st.ChangeGrants(ctx, "agent", []identities.Grant{kept}, nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := st.Get(ctx, "agent")
@@ -198,7 +201,7 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 		t.Errorf("after changing grants: grants %+v, limits %+v", updated.Grants, updated.Limits)
 	}
 	// SetLimits keeps the grants.
-	if err := st.SetLimits(ctx, "agent", identities.LimitOverrides{}); err != nil {
+	if _, err := st.SetLimits(ctx, "agent", identities.LimitOverrides{}); err != nil {
 		t.Fatal(err)
 	}
 	if updated, _ = st.Get(ctx, "agent"); !reflect.DeepEqual(updated.Grants, newGrants) || updated.Limits != (identities.LimitOverrides{}) {
@@ -207,8 +210,11 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	// max_metric_points lives in its own table, which an older Sonda does not read; an
 	// identity without a row there has no override.
 	finer := 11000
-	if err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil {
+	if _, err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil {
 		t.Fatal(err)
+	}
+	if before, err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil || before.MaxMetricPoints == nil || *before.MaxMetricPoints != finer {
+		t.Errorf("limits before the change = %+v, %v", before, err)
 	}
 	if list, _ := st.List(ctx); len(list) != 1 || list[0].Limits.MaxMetricPoints == nil || *list[0].Limits.MaxMetricPoints != finer || list[0].Limits.MaxRange != nil {
 		t.Errorf("listed limits: %+v", list)
@@ -219,11 +225,11 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	if updated, err = st.Get(ctx, "agent"); err != nil || updated.Limits != (identities.LimitOverrides{}) {
 		t.Errorf("without an overrides row: %+v, %v", updated.Limits, err)
 	}
-	if err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil {
+	if _, err := st.SetLimits(ctx, "agent", identities.LimitOverrides{MaxMetricPoints: &finer}); err != nil {
 		t.Fatal(err)
 	}
 	// The last grant stays: the change is refused as a whole.
-	if err := st.ChangeGrants(ctx, "agent", newGrants, nil); !errors.Is(err, identities.ErrNoGrants) {
+	if _, err := st.ChangeGrants(ctx, "agent", newGrants, nil); !errors.Is(err, identities.ErrNoGrants) {
 		t.Errorf("removing every grant: %v", err)
 	}
 	if updated, _ = st.Get(ctx, "agent"); !reflect.DeepEqual(updated.Grants, newGrants) {
@@ -286,9 +292,11 @@ func testIdentityLifecycle(t *testing.T, st *Store) {
 	if got, _ := st.Get(ctx, "agent"); len(got.Grants) != 0 || got.Limits != (identities.LimitOverrides{}) {
 		t.Errorf("grants or limits survived delete: %+v, %+v", got.Grants, got.Limits)
 	}
+	_, grantsErr := st.ChangeGrants(ctx, "nope", nil, []identities.Grant{{Capability: api.CapabilityHandshake}})
+	_, limitsErr := st.SetLimits(ctx, "nope", identities.LimitOverrides{})
 	for _, err := range []error{
-		st.ChangeGrants(ctx, "nope", nil, []identities.Grant{{Capability: api.CapabilityHandshake}}),
-		st.SetLimits(ctx, "nope", identities.LimitOverrides{}),
+		grantsErr,
+		limitsErr,
 		st.SetTokenHash(ctx, "nope", sha256.Sum256([]byte("four"))),
 	} {
 		if !errors.Is(err, identities.ErrNotFound) {
