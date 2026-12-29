@@ -36,6 +36,14 @@
 
 {{define "content"}}
 {{if .IsNew}}
+{{with .SignInAgainURL}}
+<section class="card">
+  <div class="card-body">
+    <p class="muted">A new identity gets a token. To create it, sign in again: your last sign-in is more than 15 minutes old.</p>
+    {{template "sign-in-again" .}}
+  </div>
+</section>
+{{end}}
 <form class="form" method="post" action="/admin/identities">
   <section class="card">
     <div class="card-header"><h2 class="card-title">Identity</h2></div>
@@ -59,7 +67,7 @@
     </div>
   </section>
   <div class="actions">
-    <button type="submit" class="button">Create and show token</button>
+    {{if not .SignInAgainURL}}<button type="submit" class="button">Create and show token</button>{{end}}
     <a class="button button-secondary" href="/admin/identities">Cancel</a>
   </div>
 </form>
@@ -298,10 +306,17 @@
 {{end}}
 <section class="card">
   <div class="card-header"><h3 class="card-title">Rotate token</h3></div>
+  {{if .SignInAgainURL}}
+  <div class="card-body">
+    <p class="muted">To rotate the token, sign in again: your last sign-in is more than 15 minutes old.</p>
+    {{template "sign-in-again" .SignInAgainURL}}
+  </div>
+  {{else}}
   <form class="card-body" method="post" action="/admin/identities/{{.Name}}/token" hx-confirm="Rotate the token of {{.Name}}? The current token stops working immediately.">
     <p class="muted">Rotating creates a new token. The current token stops working immediately.{{if .Tokens.Tokens}} The signed-in computers above stay connected: end them there.{{end}}</p>
     <div class="actions"><button type="submit" class="button button-secondary">Rotate token</button></div>
   </form>
+  {{end}}
 </section>
 <section class="card card-danger">
   <div class="card-header"><h3 class="card-title">Delete identity</h3></div>

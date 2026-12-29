@@ -22,8 +22,9 @@ const (
 	signInCookie = "sonda_admin_signin"
 	signInTTL    = 10 * 60
 	maxSubject   = 200
-	// tokenSignInMaxAge is how old a sign-in may be for a person to create their token: the token
-	// outlives the session, so a stolen session alone should not be enough.
+	// tokenSignInMaxAge is how old a sign-in may be to create a token, one's own or, as an
+	// administrator, another identity's: the token outlives the session, so a stolen session alone
+	// should not be enough.
 	tokenSignInMaxAge = 15 * time.Minute
 )
 
@@ -256,6 +257,21 @@ func (h *Handler) renderMyAccess(w http.ResponseWriter, r *http.Request, status 
 	h.render(w, r, status, "me", view{Title: "My access", Lead: "What your Sonda identity may query. An administrator changes it.", Nav: "me", Error: message, Data: page})
 }
 
+const signInTooOld = "Your sign-in is too old to create a token. Sign in again."
+
+// signInAgainURL is where a form starts a new sign-in, empty while the current one is recent
+// enough to create a token.
+func (h *Handler) signInAgainURL(a actor) string {
+	switch {
+	case h.signedInRecently(a):
+		return ""
+	case a.breakGlass:
+		return "/admin/logout"
+	default:
+		return "/admin/oauth/start"
+	}
+}
+
 func (h *Handler) signedInRecently(a actor) bool {
 	return h.now().Sub(a.signedInAt) <= tokenSignInMaxAge
 }
@@ -269,7 +285,7 @@ func (h *Handler) createOwnToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.signedInRecently(a) {
-		h.renderMyAccess(w, r, http.StatusUnprocessableEntity, "Your sign-in is too old to create a token. Sign in again.")
+		h.renderMyAccess(w, r, http.StatusUnprocessableEntity, signInTooOld)
 		return
 	}
 	h.replaceToken(w, r, a.person.Identity, true)

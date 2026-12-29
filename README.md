@@ -593,6 +593,7 @@ linked them again, end their computers after the upgrade.
   behind a disclosure. Override limits (`max_metric_points` included), rotate or revoke the token,
   end a computer the person signed in. Changes apply to the next
   request; no restart. A token is shown once; Sonda stores only its SHA-256.
+  Creating an identity and rotating a token need a sign-in at most 15 minutes old.
 - **Requests**: access people asked for. A request names one project and environment, the
   capabilities with the services they open, how long, and a reason. Approve all or part of it, for
   the time asked or shorter, or refuse it with a reason the person sees. Temporary access is listed

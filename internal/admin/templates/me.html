@@ -85,9 +85,7 @@
     </form>
     {{else}}
     <p class="muted">To create it, sign in again: your last sign-in is more than 15 minutes old.</p>
-    <form method="post" action="/admin/oauth/start" hx-boost="false">
-      <div class="actions"><button type="submit" class="button button-secondary">Sign in again</button></div>
-    </form>
+    {{template "sign-in-again" "/admin/oauth/start"}}
     {{end}}
   </div>
 </section>

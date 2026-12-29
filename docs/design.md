@@ -2048,6 +2048,9 @@ Rules:
   The token outlives the session, so creating it needs a session opened at most 15 minutes ago,
   and refreshing the session's tokens does not count as a sign-in. Pages that show a token are
   kept out of htmx's history cache in the browser's storage.
+- An administrator needs a sign-in as recent to create an identity or rotate its token, with the
+  break-glass token too: both show a token that outlives the session. Other
+  administration, linking people and changing grants included, stays open for the whole session.
 - Browser sign-in of the CLI. The link carries the token's SHA-256 and a name of the computer;
   neither is a secret. The person types a code derived from the hash, which the page does not
   show, in a session opened at most 15 minutes ago; the identity comes from the session only.

@@ -161,7 +161,7 @@ type actor struct {
 	label  string
 	// administrator is the person's role, from the token's roles or else from the link.
 	administrator bool
-	// signedInAt is when the person's session was opened; refreshing its tokens does not move it.
+	// signedInAt is when the session was opened; refreshing its tokens does not move it.
 	signedInAt time.Time
 }
 
@@ -381,7 +381,7 @@ func (h *Handler) session(r *http.Request, refresh bool) (actor, error) {
 		if h.cfg.Admin.Token == "" || subtle.ConstantTimeCompare(session.Credential, h.breakGlassCredential()) != 1 {
 			return actor{}, errNoSession
 		}
-		return actor{breakGlass: true}, nil
+		return actor{breakGlass: true, signedInAt: session.ExpiresAt.Add(-sessionTTL)}, nil
 	case store.SessionPersonLink, store.SessionPersonAdmin, store.SessionPersonViewer:
 		if h.signin == nil || session.Issuer != h.signin.Issuer() {
 			return actor{}, errNoSession
