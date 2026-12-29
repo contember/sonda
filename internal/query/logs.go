@@ -41,12 +41,13 @@ func (s *Service) logScope(identity *authz.Identity, service, env string) (authz
 
 // SearchLogs counts all matching lines exactly, then groups a sample of the newest lines
 // into patterns.
-func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, service string, req api.LogSearchRequest) (api.Response[api.LogSearchResult], error) {
+func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, service string, req api.LogSearchRequest) (_ api.Response[api.LogSearchResult], err error) {
 	var resp api.Response[api.LogSearchResult]
 	scope, backend, err := s.logScope(identity, service, req.Environment)
 	if err != nil {
 		return resp, err
 	}
+	defer func() { recordRefused(ctx, scope.Target, requestText(req), err) }()
 	r, err := s.logRange(scope, identity, req.Window)
 	if err != nil {
 		return resp, err
@@ -98,12 +99,13 @@ func (s *Service) SearchLogs(ctx context.Context, identity *authz.Identity, serv
 
 // QueryLogs runs a native query in the dialect of the service's log source. A query returns
 // either lines or series.
-func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, service string, req api.LogQueryRequest) (api.Response[api.LogQueryResult], error) {
+func (s *Service) QueryLogs(ctx context.Context, identity *authz.Identity, service string, req api.LogQueryRequest) (_ api.Response[api.LogQueryResult], err error) {
 	var resp api.Response[api.LogQueryResult]
 	scope, backend, err := s.logScope(identity, service, req.Environment)
 	if err != nil {
 		return resp, err
 	}
+	defer func() { recordRefused(ctx, scope.Target, req.Query, err) }()
 	r, err := s.logRange(scope, identity, req.Window)
 	if err != nil {
 		return resp, err

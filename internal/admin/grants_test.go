@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/contember/sonda/api"
 	"github.com/contember/sonda/internal/identities"
+	"github.com/contember/sonda/internal/store"
 )
 
 // newProjectsEnv configures five projects with logs and metrics in production; alpha also
@@ -232,6 +234,14 @@ func TestAddEditAndRemoveGrantRules(t *testing.T) {
 	}
 	if status, body := env.post(t, "/admin/identities/agent/grants", form); status != http.StatusSeeOther {
 		t.Fatalf("edit: status %d\n%s", status, body)
+	}
+	wantDetail := `removed bravo / production / logs
+added alpha / production / metrics
+added charlie / production / metrics
+added delta / production / logs
+added delta / production / metrics`
+	if records, err := env.store.ListAudit(context.Background(), store.AuditFilter{Limit: 1}); err != nil || len(records) != 1 || records[0].Queries != wantDetail {
+		t.Errorf("audit of the edit = %+v, %v\nwant %s", records, err, wantDetail)
 	}
 	want := []identities.Grant{{Capability: api.CapabilityHandshake}}
 	for _, p := range []string{"alpha", "charlie", "delta"} {

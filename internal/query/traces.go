@@ -54,11 +54,12 @@ func (s *Service) traceScope(identity *authz.Identity, service, env string) (aut
 }
 
 // SearchTraces finds traces with spans of the service that match a backend-neutral filter.
-func (s *Service) SearchTraces(ctx context.Context, identity *authz.Identity, service string, req api.TraceSearchRequest) (api.Response[api.TraceSearchResult], error) {
+func (s *Service) SearchTraces(ctx context.Context, identity *authz.Identity, service string, req api.TraceSearchRequest) (_ api.Response[api.TraceSearchResult], err error) {
 	scope, backend, err := s.traceScope(identity, service, req.Environment)
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err
 	}
+	defer func() { recordRefused(ctx, scope.Target, requestText(req), err) }()
 	r, err := policy.Range(req.Window, s.now(), identity.Limits.MaxRange, defaultSince)
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err
@@ -76,11 +77,12 @@ func (s *Service) SearchTraces(ctx context.Context, identity *authz.Identity, se
 }
 
 // QueryTraces runs a native query in the dialect of the service's trace source.
-func (s *Service) QueryTraces(ctx context.Context, identity *authz.Identity, service string, req api.TraceQueryRequest) (api.Response[api.TraceSearchResult], error) {
+func (s *Service) QueryTraces(ctx context.Context, identity *authz.Identity, service string, req api.TraceQueryRequest) (_ api.Response[api.TraceSearchResult], err error) {
 	scope, backend, err := s.traceScope(identity, service, req.Environment)
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err
 	}
+	defer func() { recordRefused(ctx, scope.Target, req.Query, err) }()
 	r, err := policy.Range(req.Window, s.now(), identity.Limits.MaxRange, defaultSince)
 	if err != nil {
 		return api.Response[api.TraceSearchResult]{}, err

@@ -230,8 +230,16 @@ func TestCreateRotateAndDeleteIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var paths []string
+	details := map[string]string{}
 	for _, r := range records {
 		paths = append(paths, r.Path)
+		details[r.Path] = r.Queries
+	}
+	if got := details["/admin/identities"]; got != "created agent\nadded api / production / logs" {
+		t.Errorf("audit of the new identity = %q", got)
+	}
+	if got := details["/admin/identities/agent/limits"]; got != "limits: defaults → requests_per_minute 30, max_metric_points 1440" {
+		t.Errorf("audit of the limits = %q", got)
 	}
 	want := "/admin/identities/agent/delete /admin/identities/agent/token /admin/identities/agent/limits /admin/identities /admin/login"
 	if got := strings.Join(paths, " "); got != want {

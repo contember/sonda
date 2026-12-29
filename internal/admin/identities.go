@@ -193,6 +193,7 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
+	noteDetail(r, "created "+name+"\n"+grantChanges(nil, grants))
 	h.log.Info("identity created", "identity", name)
 	h.renderToken(w, r, name, secret, false)
 }
@@ -318,6 +319,7 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 		h.renderGrantsError(w, r, identity, err)
 		return
 	}
+	noteDetail(r, grantChanges(removed, added))
 	h.log.Info("identity grants changed", "identity", identity.Name, "added", len(added), "removed", len(removed))
 	redirect(w, r, "/admin/identities/"+identity.Name)
 }
@@ -453,6 +455,7 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
+	noteDetail(r, "limits: "+describeLimits(identity.Limits)+" → "+describeLimits(limits))
 	h.log.Info("identity limits changed", "identity", identity.Name)
 	redirect(w, r, "/admin/identities/"+identity.Name)
 }
@@ -755,6 +758,26 @@ func grantName(g identities.Grant) string {
 	return grantTarget(g) + " / " + g.Environment + " / " + string(g.Capability)
 }
 
+// grantChanges says for the audit log which grants a request removed and added. An edit posts the
+// whole rule in both lists; what it kept is left out.
+func grantChanges(removed, added []identities.Grant) string {
+	var changes []string
+	for _, g := range removed {
+		if !slices.Contains(added, g) {
+			changes = append(changes, "removed "+grantName(g))
+		}
+	}
+	for _, g := range added {
+		if !slices.Contains(removed, g) {
+			changes = append(changes, "added "+grantName(g))
+		}
+	}
+	if len(changes) == 0 {
+		return "no grant changed"
+	}
+	return strings.Join(changes, "\n")
+}
+
 // grantValue encodes a grant as a checkbox value. Names come from the config and may contain
 // any character, so they are URL-encoded.
 func grantValue(g identities.Grant) string {
@@ -851,6 +874,13 @@ func (h *Handler) summarizeGrants(grants []identities.Grant) []grantSummary {
 		summary = append(summary, grantSummary{Target: target, Capabilities: byTarget[target]})
 	}
 	return summary
+}
+
+func describeLimits(o identities.LimitOverrides) string {
+	if summary := summarizeLimits(o); len(summary) > 0 {
+		return strings.Join(summary, ", ")
+	}
+	return "defaults"
 }
 
 func summarizeLimits(o identities.LimitOverrides) []string {

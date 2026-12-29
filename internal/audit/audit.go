@@ -34,6 +34,13 @@ func (r *Record) AddQuery(service, environment, query string) {
 	r.queries = append(r.queries, query)
 }
 
+// HasQueries reports whether an upstream query was recorded.
+func (r *Record) HasQueries() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.queries) > 0
+}
+
 func (r *Record) Snapshot() (service, environment string, queries []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

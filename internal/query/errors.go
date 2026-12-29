@@ -33,12 +33,13 @@ func (s *Service) errorScope(identity *authz.Identity, service, env string) (aut
 }
 
 // ListErrors returns issues seen in the range, most frequent first.
-func (s *Service) ListErrors(ctx context.Context, identity *authz.Identity, service string, w api.Window, query string, limit int) (api.Response[[]api.Issue], error) {
+func (s *Service) ListErrors(ctx context.Context, identity *authz.Identity, service string, w api.Window, query string, limit int) (_ api.Response[[]api.Issue], err error) {
 	var resp api.Response[[]api.Issue]
 	scope, backend, err := s.errorScope(identity, service, w.Environment)
 	if err != nil {
 		return resp, err
 	}
+	defer func() { recordRefused(ctx, scope.Target, query, err) }()
 	r, err := policy.Range(w, s.now(), identity.Limits.MaxRange, defaultErrorsSince)
 	if err != nil {
 		return resp, err
