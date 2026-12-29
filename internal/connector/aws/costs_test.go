@@ -186,9 +186,9 @@ func TestCostReadUsesAResultCachedMeanwhile(t *testing.T) {
 	fake := &fakeCosts{}
 	c := costClient(cfg, fake, time.Now)
 	c.costCache.put("key", costEntry{results: []cetypes.ResultByTime{costResult("2026-12-01")}})
-	results, err := c.readCosts(context.Background(), "key", &costexplorer.GetCostAndUsageInput{})
-	if err != nil || len(results) != 1 || len(fake.inputs) != 0 {
-		t.Errorf("results = %+v, err = %v, billed requests = %d", results, err, len(fake.inputs))
+	results, cached, err := c.readCosts(context.Background(), "key", &costexplorer.GetCostAndUsageInput{})
+	if err != nil || !cached || len(results) != 1 || len(fake.inputs) != 0 {
+		t.Errorf("results = %+v, cached = %t, err = %v, billed requests = %d", results, cached, err, len(fake.inputs))
 	}
 }
 

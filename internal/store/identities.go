@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/contember/sonda/api"
@@ -104,17 +105,17 @@ func (s *Store) Create(ctx context.Context, identity identities.Identity) error 
 
 // ChangeGrants removes the grants in remove and adds those in add in one transaction, so
 // concurrent changes of other grants or of the limits are kept.
-func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []identities.Grant) (before []identities.Grant, err error) {
-	err = s.inTx(ctx, func(tx *sql.Tx) error {
+func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []identities.Grant) (identities.GrantChange, error) {
+	var change identities.GrantChange
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		// Concurrent changes must not both remove the last grant.
 		if err := lockIdentity(ctx, tx, name); err != nil {
 			return err
 		}
-		stored, err := grants(ctx, tx, `WHERE identity = $1`, name)
+		before, err := grants(ctx, tx, `WHERE identity = $1`, name)
 		if err != nil {
 			return err
 		}
-		before = stored[name]
 		for _, g := range remove {
 			if err := deleteGrant(ctx, tx, name, g); err != nil {
 				return err
@@ -136,9 +137,19 @@ func (s *Store) ChangeGrants(ctx context.Context, name string, remove, add []ide
 		if left == 0 {
 			return identities.ErrNoGrants
 		}
+		after, err := grants(ctx, tx, `WHERE identity = $1`, name)
+		if err != nil {
+			return err
+		}
+		change = identities.GrantChange{Removed: without(before[name], after[name]), Added: without(after[name], before[name])}
 		return nil
 	})
-	return before, err
+	return change, err
+}
+
+// without returns the grants that are not among the others.
+func without(list, others []identities.Grant) []identities.Grant {
+	return slices.DeleteFunc(slices.Clone(list), func(g identities.Grant) bool { return slices.Contains(others, g) })
 }
 
 // lockIdentity makes concurrent changes of the identity wait for this transaction.

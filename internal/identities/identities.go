@@ -163,6 +163,11 @@ func override[T any](target *T, value *T) {
 	}
 }
 
+// GrantChange is what a change of grants did to an identity.
+type GrantChange struct {
+	Removed, Added []Grant
+}
+
 // Store persists identities. Implementations return ErrNotFound for unknown names and
 // tokens, and ErrExists when a name or token hash is already taken.
 type Store interface {
@@ -171,8 +176,8 @@ type Store interface {
 	Get(ctx context.Context, name string) (Identity, error)
 	Create(ctx context.Context, identity Identity) error
 	// ChangeGrants removes and adds grants atomically, keeping the others and the limits. It
-	// returns the grants before the change, and ErrNoGrants when no grant would be left.
-	ChangeGrants(ctx context.Context, name string, remove, add []Grant) (before []Grant, err error)
+	// returns the grants that really came and went, and ErrNoGrants when no grant would be left.
+	ChangeGrants(ctx context.Context, name string, remove, add []Grant) (GrantChange, error)
 	// SetLimits replaces the limit overrides, keeping the grants, and returns those before.
 	SetLimits(ctx context.Context, name string, limits LimitOverrides) (before LimitOverrides, err error)
 	SetTokenHash(ctx context.Context, name string, hash [sha256.Size]byte) error

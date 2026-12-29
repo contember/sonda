@@ -88,6 +88,27 @@ func TestRemovesALegacyGrant(t *testing.T) {
 	})
 }
 
+// The audit log relies on what a change reports, so it names only grants that came or went.
+func TestChangeReportsWhatReallyChanged(t *testing.T) {
+	forEachDatabase(t, func(t *testing.T, st *Store) {
+		ctx := context.Background()
+		logs := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityLogs}
+		metrics := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityMetrics}
+		handshake := identities.Grant{Capability: api.CapabilityHandshake}
+		if err := st.Create(ctx, identities.Identity{Name: "agent", TokenSHA256: sha256.Sum256([]byte("one")), Grants: []identities.Grant{logs, handshake}}); err != nil {
+			t.Fatal(err)
+		}
+		// The environment of a server-wide grant is ignored; logs stays, errors was never there.
+		odd := identities.Grant{Environment: "production", Capability: api.CapabilityHandshake}
+		absent := identities.Grant{Project: "api", Environment: "production", Capability: api.CapabilityErrors}
+		got, err := st.ChangeGrants(ctx, "agent", []identities.Grant{odd, absent, logs}, []identities.Grant{logs, metrics})
+		want := identities.GrantChange{Removed: []identities.Grant{handshake}, Added: []identities.Grant{metrics}}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("change = %+v, %v, want %+v", got, err, want)
+		}
+	})
+}
+
 // A change that removes one of the last two grants waits for a concurrent change that removes
 // the other, then finds none left and is refused: the identity keeps a grant.
 func TestConcurrentChangesKeepALastGrant(t *testing.T) {
