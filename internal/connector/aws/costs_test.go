@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -47,7 +48,9 @@ projects:
 }
 
 type fakeCosts struct {
-	inputs []costexplorer.GetCostAndUsageInput
+	// started gets a value when a cost request arrives; it then waits for release or its context.
+	started, release chan struct{}
+	inputs           []costexplorer.GetCostAndUsageInput
 	// pages are served in order; a page's NextPageToken is the index of the next one.
 	pages []costexplorer.GetCostAndUsageOutput
 	// endless answers every request with another page.
@@ -61,8 +64,16 @@ type fakeCosts struct {
 	orgErr       error
 }
 
-func (f *fakeCosts) GetCostAndUsage(_ context.Context, in *costexplorer.GetCostAndUsageInput, _ ...func(*costexplorer.Options)) (*costexplorer.GetCostAndUsageOutput, error) {
+func (f *fakeCosts) GetCostAndUsage(ctx context.Context, in *costexplorer.GetCostAndUsageInput, _ ...func(*costexplorer.Options)) (*costexplorer.GetCostAndUsageOutput, error) {
 	f.inputs = append(f.inputs, *in)
+	if f.started != nil {
+		f.started <- struct{}{}
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if f.endless {
 		return &costexplorer.GetCostAndUsageOutput{NextPageToken: sdkaws.String("more")}, nil
 	}
@@ -139,6 +150,34 @@ func TestCostAndUsageForcesTheAccountAndCaches(t *testing.T) {
 	now = now.Add(costCacheTTL)
 	if _, _, cached, _ = c.CostAndUsage(context.Background(), scope, "2026-12-01", "2026-12-13", cetypes.GranularityDaily, []cetypes.Dimension{cetypes.DimensionService}); cached {
 		t.Error("an expired result was reused")
+	}
+}
+
+func TestCostReadOutlivesItsFirstCaller(t *testing.T) {
+	cfg, scope := costScope(t)
+	fake := &fakeCosts{
+		pages:   []costexplorer.GetCostAndUsageOutput{{ResultsByTime: []cetypes.ResultByTime{costResult("2026-12-01")}}},
+		started: make(chan struct{}, 2), release: make(chan struct{}),
+	}
+	c := costClient(cfg, fake, time.Now)
+	read := func(ctx context.Context) error {
+		_, _, _, err := c.CostAndUsage(ctx, scope, "2026-12-01", "2026-12-02", cetypes.GranularityDaily, nil)
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { first <- read(ctx) }()
+	<-fake.started
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Errorf("first caller: %v, want canceled", err)
+	}
+	close(fake.release)
+	if err := read(context.Background()); err != nil {
+		t.Errorf("second caller: %v", err)
+	}
+	if len(fake.inputs) != 1 {
+		t.Errorf("billed requests = %d, want 1", len(fake.inputs))
 	}
 }
 

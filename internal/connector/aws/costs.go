@@ -48,7 +48,9 @@ const (
 	costRequestsPerDay = 100
 	// costCacheTTL is how long a cost result is reused; Cost Explorer refreshes a few times a day.
 	costCacheTTL = time.Hour
-	maxBudgets   = 100
+	// costReadTimeout bounds one shared read of all pages, whatever its callers' own timeouts.
+	costReadTimeout = time.Minute
+	maxBudgets      = 100
 )
 
 // costCache keeps cost results of one source and counts its billed requests per UTC day.
@@ -174,12 +176,14 @@ func (c *Client) CostAndUsage(ctx context.Context, scope authz.AccountScope, sta
 	}
 	flight, leader := c.costCache.join(key)
 	if leader {
-		results, err := c.readCosts(ctx, key, in)
-		c.costCache.finish(key, flight, results, err)
-		if err != nil {
-			return "", nil, false, err
-		}
-		return account, results, false, nil
+		// Other callers wait for this billed read, so it must not end when the first one's
+		// request does.
+		go func() {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), costReadTimeout)
+			defer cancel()
+			results, err := c.readCosts(readCtx, key, in)
+			c.costCache.finish(key, flight, results, err)
+		}()
 	}
 	select {
 	case <-flight.done:
@@ -189,7 +193,7 @@ func (c *Client) CostAndUsage(ctx context.Context, scope authz.AccountScope, sta
 	if flight.err != nil {
 		return "", nil, false, flight.err
 	}
-	return account, flight.results, true, nil
+	return account, flight.results, !leader, nil
 }
 
 // readCosts pages through one billed cost query and caches its result.
