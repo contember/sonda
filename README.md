@@ -567,8 +567,9 @@ admin:
   oauth:
     issuer: https://iam.example.com        # serves /.well-known/oauth-authorization-server
     url: https://sonda.example.com         # this Sonda's public URL
-  # Optional: a Slack incoming webhook. Each new access request posts one message with a link to
-  # it, without naming the person, project or service.
+  # Optional: a Slack incoming webhook. Each new access request posts one message: who asks
+  # for what, in which project and environment, and a link. The reason is only behind the link.
+  # Everyone in the channel learns these names, so choose one for people who may.
   request_webhook: "${SONDA_REQUEST_WEBHOOK}"
 ```
 

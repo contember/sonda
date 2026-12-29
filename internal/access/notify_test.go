@@ -3,7 +3,7 @@ package access
 import (
 	"context"
 	"crypto/sha256"
-	"io"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -18,24 +18,28 @@ import (
 	"github.com/contember/sonda/internal/store"
 )
 
-func TestNoticeOnlyLinksTheRequest(t *testing.T) {
-	var body string
+func TestNoticePost(t *testing.T) {
+	request := store.AccessRequest{ID: 12, Identity: "alice", Project: "shop", Environment: "production",
+		Capabilities: []api.Capability{api.CapabilityErrors, api.CapabilityLogs}, DurationDays: 30, Reason: "the reason stays in Sonda"}
+	var message struct{ Text string }
 	status := http.StatusOK
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		data, _ := io.ReadAll(r.Body)
-		body = string(data)
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+			t.Error(err)
+		}
 		w.WriteHeader(status)
 	}))
 	admin := &config.Admin{OAuth: &config.AdminOAuth{URL: "https://sonda.example.com"}, RequestWebhook: server.URL + "/services/webhook-secret"}
 	n := newNotifier(admin, slog.New(slog.DiscardHandler))
-	if err := n.post(12); err != nil {
+	if err := n.post(request); err != nil {
 		t.Fatal(err)
 	}
-	if want := "{\"text\":\"New access request in Sonda: \\u003chttps://sonda.example.com/admin/requests/12\\u003e\"}"; body != want {
-		t.Errorf("posted %s, want %s", body, want)
+	want := "New access request in Sonda\n`alice` asks for `errors`, `logs` of `shop` in `production`, 30 days.\n<https://sonda.example.com/admin/requests/12|Open the request>"
+	if message.Text != want {
+		t.Errorf("posted %q, want %q", message.Text, want)
 	}
 	status = http.StatusNotFound
-	if err := n.post(12); err == nil || strings.Contains(err.Error(), "webhook-secret") {
+	if err := n.post(request); err == nil || strings.Contains(err.Error(), "webhook-secret") {
 		t.Errorf("error %v", err)
 	}
 	redirected := false
@@ -44,13 +48,60 @@ func TestNoticeOnlyLinksTheRequest(t *testing.T) {
 	moved := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
 	defer moved.Close()
 	n.webhook = moved.URL + "/services/webhook-secret"
-	if err := n.post(12); err == nil || redirected {
+	if err := n.post(request); err == nil || redirected {
 		t.Errorf("followed a redirect: %v, error %v", redirected, err)
 	}
 	n.webhook = server.URL + "/services/webhook-secret"
 	server.Close()
-	if err := n.post(12); err == nil || strings.Contains(err.Error(), "webhook-secret") {
+	if err := n.post(request); err == nil || strings.Contains(err.Error(), "webhook-secret") {
 		t.Errorf("error %v", err)
+	}
+}
+
+func TestSlackValueIsShownLiterally(t *testing.T) {
+	for value, want := range map[string]string{
+		"":                            "`(empty)`",
+		"\u200b":                      "`(empty)`",
+		"shop":                        "`shop`",
+		"<!channel> <@U012AB3CD>":     "`&lt;!channel&gt; &lt;@U012AB3CD&gt;`",
+		"<https://evil.example|ok>":   "`&lt;https://evil.example|ok&gt;`",
+		"a&lt;!here&gt;":              "`a&amp;lt;!here&amp;gt;`",
+		"a` <!here> `b":               "`a' &lt;!here&gt; 'b`",
+		"a\n<!here>\r\n\tb":           "`a &lt;!here&gt; b`",
+		"a\u202eb\u200bc\x00d":        "`a b c d`",
+		strings.Repeat("ž", 80):       "`" + strings.Repeat("ž", 80) + "`",
+		strings.Repeat("ž", 81):       "`" + strings.Repeat("ž", 79) + "…`",
+		strings.Repeat("<", 200):      "`" + strings.Repeat("&lt;", 79) + "…`",
+		"*b* _i_ ~s~ :tada: @here #x": "`*b* _i_ ~s~ :tada: @here #x`",
+	} {
+		if got := slackValue(value); got != want {
+			t.Errorf("%q: %q, want %q", value, got, want)
+		}
+	}
+}
+
+func TestNoticeEscapesEveryName(t *testing.T) {
+	n := &notifier{baseURL: "https://sonda.example.com"}
+	const mention = "` <!channel> `"
+	got := n.text(store.AccessRequest{ID: 1, Identity: mention, Project: mention, Environment: mention, Capabilities: []api.Capability{mention}, Reason: "<!channel>"})
+	if strings.Count(got, "<") != 1 || strings.Count(got, "`") != 8 || strings.Contains(got, "<!") {
+		t.Errorf("notice %q", got)
+	}
+}
+
+func TestNoticeNamesEveryCapability(t *testing.T) {
+	n := &notifier{baseURL: "https://sonda.example.com"}
+	request := store.AccessRequest{ID: 1, Identity: "alice", Project: "shop", Environment: "production"}
+	for _, c := range api.Capabilities {
+		if Requestable(c) {
+			request.Capabilities = append(request.Capabilities, c)
+		}
+	}
+	got := n.text(request)
+	for _, c := range request.Capabilities {
+		if !strings.Contains(got, "`"+string(c)+"`") {
+			t.Errorf("notice omits %s: %q", c, got)
+		}
 	}
 }
 
@@ -114,6 +165,6 @@ projects:
 }
 
 func TestNoNoticeWithoutAWebhook(t *testing.T) {
-	newNotifier(&config.Admin{}, nil).send(1)
-	newNotifier(nil, nil).send(1)
+	newNotifier(&config.Admin{}, nil).send(store.AccessRequest{})
+	newNotifier(nil, nil).send(store.AccessRequest{})
 }

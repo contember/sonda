@@ -23,7 +23,8 @@ admin:
   # oauth:
   #   issuer: https://iam.example.com
   #   url: https://sonda.example.com
-  # Optional, with oauth. A Slack incoming webhook that gets a link to each new access request.
+  # Optional, with oauth. A Slack incoming webhook told who requests access to what.
+  # Everyone in its channel learns those names.
   # request_webhook: "${SONDA_REQUEST_WEBHOOK}"
 
 # Optional. Makes Sonda an OIDC issuer of its own identity, so AWS (credentials: identity
