@@ -88,7 +88,7 @@ type identityPage struct {
 	Requester bool
 	// Timed are the grants that end by themselves.
 	Timed []timedGrant
-	// SignInAgainURL is set when the sign-in is too old to create a token.
+	// SignInAgainURL is set when the sign-in is too old to create a token or link a person.
 	SignInAgainURL string
 }
 
