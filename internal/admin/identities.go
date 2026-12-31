@@ -193,6 +193,7 @@ func (h *Handler) createIdentity(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
+	noteDetail(r, "created "+name+"\n"+describeGrantChange(identities.GrantChange{Added: grants}))
 	h.log.Info("identity created", "identity", name)
 	h.renderToken(w, r, name, secret, false)
 }
@@ -303,8 +304,9 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 	if err == nil && len(added) == 0 && len(removed) == 0 {
 		err = errNoGrant
 	}
+	var change identities.GrantChange
 	if err == nil {
-		err = h.identities.ChangeGrants(r.Context(), identity.Name, removed, added)
+		change, err = h.identities.ChangeGrants(r.Context(), identity.Name, removed, added)
 		if errors.Is(err, identities.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -318,7 +320,8 @@ func (h *Handler) changeGrants(w http.ResponseWriter, r *http.Request) {
 		h.renderGrantsError(w, r, identity, err)
 		return
 	}
-	h.log.Info("identity grants changed", "identity", identity.Name, "added", len(added), "removed", len(removed))
+	noteDetail(r, describeGrantChange(change))
+	h.log.Info("identity grants changed", "identity", identity.Name, "added", len(change.Added), "removed", len(change.Removed))
 	redirect(w, r, "/admin/identities/"+identity.Name)
 }
 
@@ -444,7 +447,7 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 		h.renderIdentity(w, r, http.StatusUnprocessableEntity, page, "")
 		return
 	}
-	err = h.identities.SetLimits(r.Context(), identity.Name, limits)
+	before, err := h.identities.SetLimits(r.Context(), identity.Name, limits)
 	if errors.Is(err, identities.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -453,6 +456,7 @@ func (h *Handler) updateLimits(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
+	noteDetail(r, "limits: "+describeLimits(before)+" → "+describeLimits(limits))
 	h.log.Info("identity limits changed", "identity", identity.Name)
 	redirect(w, r, "/admin/identities/"+identity.Name)
 }
@@ -755,6 +759,21 @@ func grantName(g identities.Grant) string {
 	return grantTarget(g) + " / " + g.Environment + " / " + string(g.Capability)
 }
 
+// describeGrantChange says for the audit log which grants went and came.
+func describeGrantChange(change identities.GrantChange) string {
+	var lines []string
+	for _, g := range change.Removed {
+		lines = append(lines, "removed "+grantName(g))
+	}
+	for _, g := range change.Added {
+		lines = append(lines, "added "+grantName(g))
+	}
+	if len(lines) == 0 {
+		return "no grant changed"
+	}
+	return strings.Join(lines, "\n")
+}
+
 // grantValue encodes a grant as a checkbox value. Names come from the config and may contain
 // any character, so they are URL-encoded.
 func grantValue(g identities.Grant) string {
@@ -851,6 +870,13 @@ func (h *Handler) summarizeGrants(grants []identities.Grant) []grantSummary {
 		summary = append(summary, grantSummary{Target: target, Capabilities: byTarget[target]})
 	}
 	return summary
+}
+
+func describeLimits(o identities.LimitOverrides) string {
+	if summary := summarizeLimits(o); len(summary) > 0 {
+		return strings.Join(summary, ", ")
+	}
+	return "defaults"
 }
 
 func summarizeLimits(o identities.LimitOverrides) []string {

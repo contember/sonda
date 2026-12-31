@@ -84,11 +84,12 @@ func (s *Service) Signal(ctx context.Context, identity *authz.Identity, service,
 	return s.queryMetrics(ctx, identity, scope, backend, api.MetricQueryRequest{Window: w, Query: sig.Query, Step: step}, withPoints)
 }
 
-func (s *Service) QueryMetrics(ctx context.Context, identity *authz.Identity, service string, req api.MetricQueryRequest, withPoints bool) (api.Response[api.MetricResult], error) {
+func (s *Service) QueryMetrics(ctx context.Context, identity *authz.Identity, service string, req api.MetricQueryRequest, withPoints bool) (_ api.Response[api.MetricResult], err error) {
 	scope, backend, err := s.metricScope(identity, service, req.Environment)
 	if err != nil {
 		return api.Response[api.MetricResult]{}, err
 	}
+	defer func() { s.recordRefused(ctx, scope.Target, req.Query, err) }()
 	return s.queryMetrics(ctx, identity, scope, backend, req, withPoints)
 }
 

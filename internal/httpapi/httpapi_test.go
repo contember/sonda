@@ -40,6 +40,8 @@ type upstreams struct {
 	steps []string
 	// promError, when set, makes Prometheus reject range queries as bad_data with this message.
 	promError string
+	// tempoError, when set, is the body of Tempo's HTTP 500 answer to a search.
+	tempoError string
 	// lokiBlock, when set, holds Loki queries that contain "| hold" until it is closed or the
 	// caller goes away; lokiHeld gets one value per held query.
 	lokiBlock chan struct{}
@@ -110,6 +112,16 @@ func (u *upstreams) handler() http.Handler {
 			return
 		}
 		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"api"},"values":[[1700000000,"1"],[1700000060,"3"]]}]}}`)
+	})
+	mux.HandleFunc("/api/search", func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		message := u.tempoError
+		u.mu.Unlock()
+		if message == "" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, message, http.StatusInternalServerError)
 	})
 	mux.HandleFunc("/loki/api/v1/query", func(w http.ResponseWriter, r *http.Request) {
 		u.record(r.FormValue("query"))

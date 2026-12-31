@@ -463,7 +463,7 @@ a typo in `deny_fields` would leave a field readable: its requests fail with an 
 the entry, the server logs `data binding closed`, and the other bindings answer.
 `sonda-server check --online` reports both and warns about readable fields that look like
 personal data. An entity without `allow_fields` opens every field, also one the application adds
-later. Query results and the audited query text
+later. Query results and the audited query text, also of a refused query,
 can contain personal data; treat the audit log accordingly.
 
 `data` grants are stored in their own table, `identity_service_grants`. An older Sonda ignores
@@ -602,6 +602,8 @@ linked them again, end their computers after the upgrade.
 - **Services**: a read-only view of the configuration: projects, their services and
   environments, what each capability reads, and the sources. It shows no credentials.
 - **Audit log**: every agent request, every admin action and sign-in, filterable by identity.
+  A query Sonda refused is recorded as `refused: <its text>`, a change of grants or limits with
+  what was added and removed, or the old and new limits.
   A person's actions appear as `person:<identity>`, refused sign-ins as `(refused) <subject>`.
 - **Signing keys** (with `identity.issuer`): rotate the key of Sonda's own identity. Add a key,
   wait 5 minutes for cached copies of the JWKS, restart every replica so it signs with the new

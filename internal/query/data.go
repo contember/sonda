@@ -123,11 +123,12 @@ func usedEnums(entities []gqlguard.Entity, enums map[string][]string) map[string
 }
 
 // QueryData runs a read-only GraphQL query in the dialect of the service's data source.
-func (s *Service) QueryData(ctx context.Context, identity *authz.Identity, service string, req api.DataQueryRequest) (api.Response[api.DataQueryResult], error) {
+func (s *Service) QueryData(ctx context.Context, identity *authz.Identity, service string, req api.DataQueryRequest) (_ api.Response[api.DataQueryResult], err error) {
 	scope, backend, err := s.dataScope(identity, service, req.Environment)
 	if err != nil {
 		return api.Response[api.DataQueryResult]{}, err
 	}
+	defer func() { s.recordRefused(ctx, scope.Target, req.Query, err) }()
 	if strings.TrimSpace(req.Query) == "" {
 		return api.Response[api.DataQueryResult]{}, apierr.InvalidRequest("query is required")
 	}

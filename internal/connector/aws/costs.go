@@ -48,7 +48,9 @@ const (
 	costRequestsPerDay = 100
 	// costCacheTTL is how long a cost result is reused; Cost Explorer refreshes a few times a day.
 	costCacheTTL = time.Hour
-	maxBudgets   = 100
+	// costReadTimeout bounds one shared read of all pages, whatever its callers' own timeouts.
+	costReadTimeout = time.Minute
+	maxBudgets      = 100
 )
 
 // costCache keeps cost results of one source and counts its billed requests per UTC day.
@@ -64,7 +66,9 @@ type costCache struct {
 }
 
 type costFlight struct {
-	done    chan struct{}
+	done chan struct{}
+	// cached is set when the read found its result in the cache and paid nothing.
+	cached  bool
 	results []cetypes.ResultByTime
 	err     error
 }
@@ -174,12 +178,15 @@ func (c *Client) CostAndUsage(ctx context.Context, scope authz.AccountScope, sta
 	}
 	flight, leader := c.costCache.join(key)
 	if leader {
-		results, err := c.readCosts(ctx, key, in)
-		c.costCache.finish(key, flight, results, err)
-		if err != nil {
-			return "", nil, false, err
-		}
-		return account, results, false, nil
+		// Other callers wait for this billed read, so it must not end when the first one's
+		// request does.
+		go func() {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), costReadTimeout)
+			defer cancel()
+			results, cached, err := c.readCosts(readCtx, key, in)
+			flight.cached = cached
+			c.costCache.finish(key, flight, results, err)
+		}()
 	}
 	select {
 	case <-flight.done:
@@ -189,26 +196,33 @@ func (c *Client) CostAndUsage(ctx context.Context, scope authz.AccountScope, sta
 	if flight.err != nil {
 		return "", nil, false, flight.err
 	}
-	return account, flight.results, true, nil
+	return account, flight.results, !leader || flight.cached, nil
 }
 
-// readCosts pages through one billed cost query and caches its result.
-func (c *Client) readCosts(ctx context.Context, key string, in *costexplorer.GetCostAndUsageInput) ([]cetypes.ResultByTime, error) {
+// readCosts pages through one billed cost query and caches its result. It reports whether the
+// result was cached already: a read of the same query may have ended before this one started.
+func (c *Client) readCosts(ctx context.Context, key string, in *costexplorer.GetCostAndUsageInput) ([]cetypes.ResultByTime, bool, error) {
+	if entry, ok := c.costCache.get(key); ok {
+		if entry.tooLarge {
+			return nil, false, tooManyCostPages()
+		}
+		return entry.results, true, nil
+	}
 	var results []cetypes.ResultByTime
 	for page := 0; ; page++ {
 		if page == maxCostPages {
 			c.costCache.put(key, costEntry{tooLarge: true})
-			return nil, tooManyCostPages()
+			return nil, false, tooManyCostPages()
 		}
 		if !c.costCache.reserve() {
-			return nil, apierr.New(api.CodeRateLimited, "source %s used its %d Cost Explorer requests for today (each is billed); retry tomorrow or repeat a cached query", c.source.Name, costRequestsPerDay)
+			return nil, false, apierr.New(api.CodeRateLimited, "source %s used its %d Cost Explorer requests for today (each is billed); retry tomorrow or repeat a cached query", c.source.Name, costRequestsPerDay)
 		}
 		out, err := c.costExplorer.GetCostAndUsage(ctx, in)
 		if err != nil {
-			return nil, c.apiError("GetCostAndUsage", err)
+			return nil, false, c.apiError("GetCostAndUsage", err)
 		}
 		if results, err = c.mergeCostPage(results, out.ResultsByTime); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if sdkaws.ToString(out.NextPageToken) == "" {
 			break
@@ -219,7 +233,7 @@ func (c *Client) readCosts(ctx context.Context, key string, in *costexplorer.Get
 		return strings.Compare(*a.TimePeriod.Start, *b.TimePeriod.Start)
 	})
 	c.costCache.put(key, costEntry{results: results})
-	return results, nil
+	return results, false, nil
 }
 
 func tooManyCostPages() error {

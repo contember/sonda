@@ -39,33 +39,51 @@ func cut(line string) string {
 	return line[:maxLineLength] + "…"
 }
 
-// FitLines keeps lines from the start until their encoded size reaches budget bytes. It always
-// keeps at least one line.
-func FitLines(lines []api.LogLine, budget int) (kept []api.LogLine, truncated bool) {
-	return fitEncoded(lines, budget)
+// FitLines keeps lines from the start until their encoded size, with the labels of the streams
+// they refer to, reaches budget bytes. It always keeps at least one line.
+func FitLines(lines []api.LogLine, streams []map[string]string, budget int) (kept []api.LogLine, truncated bool) {
+	counted := map[int]bool{}
+	n := fitCount(len(lines), budget, func(i int) (int, error) {
+		size, err := encodedSize(lines[i])
+		if stream := lines[i].Stream; err == nil && !counted[stream] {
+			counted[stream] = true
+			var labels int
+			labels, err = encodedSize(streams[stream])
+			size += labels
+		}
+		return size, err
+	})
+	return lines[:n], n < len(lines)
 }
 
 // FitGroups keeps groups from the start until their encoded size reaches budget bytes. It always
 // keeps at least one group.
 func FitGroups(groups []api.LogGroup, budget int) (kept []api.LogGroup, truncated bool) {
-	return fitEncoded(groups, budget)
+	n := fitCount(len(groups), budget, func(i int) (int, error) { return encodedSize(groups[i]) })
+	return groups[:n], n < len(groups)
 }
 
-// fitEncoded counts the JSON size, not the text length: escaping can double a JSON log line and
-// turns each & < > into six bytes, so the item count alone does not bound the response.
-func fitEncoded[T any](items []T, budget int) (kept []T, truncated bool) {
-	size := 0
-	for i, item := range items {
-		encoded, err := json.Marshal(item)
+// fitCount returns how many of n items fit in budget bytes, at least one unless it does not encode.
+func fitCount(n, budget int, size func(i int) (int, error)) int {
+	total := 0
+	for i := range n {
+		bytes, err := size(i)
 		if err != nil {
-			return items[:i], true
+			return i
 		}
-		size += len(encoded)
-		if size > budget && i > 0 {
-			return items[:i], true
+		total += bytes
+		if total > budget && i > 0 {
+			return i
 		}
 	}
-	return items, false
+	return n
+}
+
+// encodedSize is the JSON size, not the text length: escaping can double a JSON log line and
+// turns each & < > into six bytes, so the item count alone does not bound the response.
+func encodedSize(v any) (int, error) {
+	encoded, err := json.Marshal(v)
+	return len(encoded), err
 }
 
 // Groups clusters sampled lines into patterns with Drain. Assignment maps each line to its

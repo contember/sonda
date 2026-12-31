@@ -4,11 +4,13 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sort"
 	"time"
 
 	"github.com/contember/sonda/api"
+	"github.com/contember/sonda/internal/apierr"
 	"github.com/contember/sonda/internal/audit"
 	"github.com/contember/sonda/internal/authz"
 	"github.com/contember/sonda/internal/config"
@@ -43,6 +45,29 @@ func recordQuery(ctx context.Context, target authz.Target, query string) {
 	if record := audit.FromContext(ctx); record != nil {
 		record.AddQuery(target.Service(), target.Environment(), query)
 	}
+}
+
+// maxRefusedText bounds the text of a refused query in the audit log.
+const maxRefusedText = 1000
+
+// recordRefused records the agent's own text of a query Sonda refused, so the audit log tells an
+// attempt to leave the scope from a typo. A query that passed the scope check is recorded already.
+// The text is redacted: unlike a scoped query it can be anything, a pasted token included.
+func (s *Service) recordRefused(ctx context.Context, target authz.Target, text string, err error) {
+	e, ok := apierr.As(err)
+	if !ok || (e.Code != api.CodeInvalidQuery && e.Code != api.CodeInvalidRequest && e.Code != api.CodeLimitExceeded) {
+		return
+	}
+	if record := audit.FromContext(ctx); record != nil && text != "" && !record.HasQueries() {
+		text, _ = cutBytes(s.redactor.Redact(text), maxRefusedText)
+		recordQuery(ctx, target, "refused: "+text)
+	}
+}
+
+// requestText is a search request as JSON; its conditions come in several fields.
+func requestText[T api.LogSearchRequest | api.TraceSearchRequest](req T) string {
+	text, _ := json.Marshal(req)
+	return string(text)
 }
 
 func (s *Service) ListServices(identity *authz.Identity) api.Response[[]api.ServiceSummary] {
