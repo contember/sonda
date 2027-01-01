@@ -51,9 +51,9 @@ func (c *Client) ECSService(ctx context.Context, scope authz.ECSScope) (ecstypes
 	return out.Services[0], nil
 }
 
-// ECSTasks lists the running tasks of the scope's service, at most maxTasks. Every task is
-// checked against the scope again.
-func (c *Client) ECSTasks(ctx context.Context, scope authz.ECSScope) ([]ecstypes.Task, bool, error) {
+// ECSTasks lists the tasks of the scope's service that ECS wants in the status, at most maxTasks.
+// ECS keeps stopped tasks for about an hour. Every task is checked against the scope again.
+func (c *Client) ECSTasks(ctx context.Context, scope authz.ECSScope, status ecstypes.DesiredStatus) ([]ecstypes.Task, bool, error) {
 	var (
 		arns      []string
 		next      *string
@@ -63,7 +63,7 @@ func (c *Client) ECSTasks(ctx context.Context, scope authz.ECSScope) ([]ecstypes
 		out, err := c.ecs.ListTasks(ctx, &ecs.ListTasksInput{
 			Cluster:       sdkaws.String(scope.Cluster()),
 			ServiceName:   sdkaws.String(scope.ECSService()),
-			DesiredStatus: ecstypes.DesiredStatusRunning,
+			DesiredStatus: status,
 			MaxResults:    sdkaws.Int32(ecsPage),
 			NextToken:     next,
 		})

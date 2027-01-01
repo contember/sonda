@@ -505,6 +505,9 @@ type ResultPage struct {
 // objects in the requested range.
 type Workloads struct {
 	Pods []Pod `json:"pods"`
+	// StoppedTasks are the ECS tasks that stopped recently, newest first, whatever the range. ECS
+	// keeps them for about an hour. Nil on other platforms.
+	StoppedTasks []StoppedTask `json:"stoppedTasks,omitzero"`
 	// Rollouts are the service's ReplicaSets, newest first.
 	Rollouts []Rollout `json:"rollouts"`
 	// Events are newest first; repeated events are counted, not listed.
@@ -524,6 +527,28 @@ type Pod struct {
 	Started    *time.Time  `json:"started,omitempty"`
 	Reason     string      `json:"reason,omitempty"` // e.g. Evicted
 	Containers []Container `json:"containers"`
+}
+
+// StoppedTask is an ECS task that stopped or is stopping.
+type StoppedTask struct {
+	Name     string     `json:"name"`
+	Phase    string     `json:"phase"`              // STOPPED, or e.g. DEPROVISIONING while it stops
+	Owner    string     `json:"owner,omitempty"`    // e.g. Deployment/ecs-svc/123
+	Revision string     `json:"revision,omitempty"` // task definition family:revision
+	Started  *time.Time `json:"started,omitempty"`
+	// Stopped is absent until the task has stopped.
+	Stopped *time.Time `json:"stopped,omitempty"`
+	// StopCode is the ECS code, e.g. EssentialContainerExited or ServiceSchedulerInitiated.
+	StopCode   string             `json:"stopCode,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
+	Containers []StoppedContainer `json:"containers"`
+}
+
+type StoppedContainer struct {
+	Name string `json:"name"`
+	// ExitCode is absent when the container never ran or ECS reports none.
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Reason   string `json:"reason,omitempty"` // e.g. OutOfMemoryError: …
 }
 
 type Container struct {

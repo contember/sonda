@@ -15,19 +15,21 @@ const (
 	defaultWorkloadsSince = time.Hour
 	maxRollouts           = 10
 	maxWorkloadEvents     = 50
+	maxStoppedTasks       = 50
 )
 
 var workloadsUntrusted = []string{
 	"data.pods[].reason", "data.pods[].containers[].reason", "data.pods[].containers[].message",
 	"data.pods[].containers[].lastTermination.reason", "data.pods[].containers[].lastTermination.message",
+	"data.stoppedTasks[].reason", "data.stoppedTasks[].containers[].reason",
 	"data.events[].reason", "data.events[].message", "data.nodes[].problems[]",
 }
 
 // workloadBackend reads the current workloads of one scope. Implementations bind the scope and
 // the client and record their upstream queries with recordQuery.
 type workloadBackend interface {
-	// workloads returns the pods, all rollouts newest first and the events that overlap the
-	// range newest first; the caller cuts the lists.
+	// workloads returns the pods, and all rollouts, stopped tasks and events that overlap the
+	// range newest first; the caller cuts those lists.
 	workloads(ctx context.Context, r api.TimeRange) (workloadState, error)
 	// objects returns the configuration of the objects that run the service.
 	objects(ctx context.Context) (objectState, error)
@@ -85,9 +87,10 @@ func (s *Service) Workloads(ctx context.Context, identity *authz.Identity, servi
 	meta := metaFor(scope.Target, r)
 	meta.Sources = []api.SourceRef{state.source}
 	meta.Untrusted = workloadsUntrusted
-	meta.Truncated = state.truncated || len(data.Rollouts) > maxRollouts || len(data.Events) > maxWorkloadEvents
+	meta.Truncated = state.truncated || len(data.Rollouts) > maxRollouts || len(data.Events) > maxWorkloadEvents || len(data.StoppedTasks) > maxStoppedTasks
 	data.Rollouts = data.Rollouts[:min(len(data.Rollouts), maxRollouts)]
 	data.Events = data.Events[:min(len(data.Events), maxWorkloadEvents)]
+	data.StoppedTasks = data.StoppedTasks[:min(len(data.StoppedTasks), maxStoppedTasks)]
 	return api.Response[api.Workloads]{Data: data, Meta: meta}, nil
 }
 

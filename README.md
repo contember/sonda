@@ -18,7 +18,7 @@ an agent may see, and returns compact responses with links back to the source.
 | **Cloudflare Workflows** instances with their steps | workflows |
 | **AWS CloudWatch** Logs Insights and metrics | logs, metrics |
 | **AWS Application Load Balancer** access logs in S3 | logs |
-| **AWS ECS** running tasks, deployments, service events and task definitions (variable names only) | workloads |
+| **AWS ECS** running and recently stopped tasks (stop reason, exit codes), deployments, service events and task definitions (variable names only) | workloads |
 | **AWS ECR** images and their scan findings | images |
 | **AWS RDS/Aurora, ElastiCache, ACM, Lambda, EKS**: versions, upgrades, maintenance, backups, expiry; load balancer listeners and TLS policies, RDS parameters, EKS access entries, secret metadata, security groups, VPC NAT/endpoints/Resolver, ECR repository settings, CloudWatch alarms, Auto Scaling activity, log group retention and encryption, S3 bucket versioning and lifecycle rules, AWS Backup vaults with their lock, recovery points, backup and copy jobs | resources |
 | **Grafana Tempo** | traces |
@@ -126,7 +126,7 @@ it as a skill for Claude Code, or paste it into the agent's instructions.
 | `sonda logs search/query/fields <svc>`, `sonda result <id>` | Logs |
 | `sonda metrics list/query <svc>`, `sonda signal <svc> <name>` | Metrics |
 | `sonda traces search/query <svc>`, `sonda trace <svc> <id>` | Traces |
-| `sonda workloads <svc>` | Kubernetes pods, ECS tasks or Fly.io Machines with their image digests, rollouts and events; a cluster's nodes |
+| `sonda workloads <svc>` | Kubernetes pods, ECS tasks or Fly.io Machines with their image digests, rollouts and events; ECS tasks stopped in about the last hour; a cluster's nodes |
 | `sonda objects <svc>` | Configuration of what runs the service: controllers, Services, Ingress rules, Traefik IngressRoutes (without match rules, which can carry header or query values) and Middleware types, network policies, autoscalers, budgets, ConfigMap keys, Argo CD status; ECS task definitions. Variable names only |
 | `sonda images <svc> [--digest D]...`, `sonda image <svc> <digest>` | ECR images with their scan summary; one image with its findings and manifest annotations |
 | `sonda audit findings\|events\|trails <svc>` | An AWS account's GuardDuty findings, CloudTrail events (read-only ones only with `--read-only`) and trails |
