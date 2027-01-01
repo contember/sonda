@@ -41,9 +41,11 @@ func (b ecsWorkloads) workloads(ctx context.Context, r api.TimeRange) (workloadS
 	)
 	wg.Go(func() { svc, svcErr = b.client.ECSService(ctx, b.scope) })
 	wg.Go(func() {
+		// Stopped tasks are read second: a task that stops meanwhile would else be in neither list.
 		running, runningCut, runningErr = b.client.ECSTasks(ctx, b.scope, ecstypes.DesiredStatusRunning)
-	})
-	wg.Go(func() {
+		if runningErr != nil {
+			return
+		}
 		stopped, stoppedCut, stopsErr = b.client.ECSTasks(ctx, b.scope, ecstypes.DesiredStatusStopped)
 	})
 	wg.Wait()
@@ -88,8 +90,8 @@ func (b ecsWorkloads) shapeTasks(tasks []ecstypes.Task) []api.Pod {
 	return pods
 }
 
-// splitTasks moves the tasks that were told to stop after they were listed as running to the
-// stopped ones, so that a task is in one list only and a stopping one is never an unready pod.
+// splitTasks puts each task in one list, so that a stopping one is never an unready pod. Of a
+// task in both it keeps the stopped one, which was read later.
 func splitTasks(running, stopped []ecstypes.Task) ([]ecstypes.Task, []ecstypes.Task) {
 	seen := make(map[string]bool, len(stopped))
 	for _, task := range stopped {

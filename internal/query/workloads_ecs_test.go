@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,37 +104,42 @@ func ecsTask(id, desired, last string, fields map[string]any) map[string]any {
 	return task
 }
 
-// ecsService serves one ECS service whose ListTasks names the IDs of running and stopped, and
-// DescribeTasks returns tasks.
-func ecsService(t *testing.T, running, stopped []string, tasks ...map[string]any) (*Service, *authz.Identity) {
+// ecsService serves one ECS service with the tasks ListTasks names for each desired status.
+// DescribeTasks returns them as they are in the list asked for last, so a task can be in both
+// with its state at that time.
+func ecsService(t *testing.T, running, stopped []map[string]any) (*Service, *authz.Identity) {
 	t.Helper()
+	var mu sync.Mutex
+	listed, runningDescribed := running, len(running) == 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			DesiredStatus string   `json:"desiredStatus"`
-			Tasks         []string `json:"tasks"`
+			DesiredStatus string `json:"desiredStatus"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			t.Errorf("request body: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		mu.Lock()
+		defer mu.Unlock()
 		switch target := r.Header.Get("X-Amz-Target"); {
 		case strings.HasSuffix(target, ".DescribeServices"):
 			json.NewEncoder(w).Encode(map[string]any{"services": []any{map[string]any{"serviceName": "web", "clusterArn": ecsARN + "cluster/shop-prod"}}})
 		case strings.HasSuffix(target, ".ListTasks"):
-			ids := running
+			listed = running
 			if in.DesiredStatus == "STOPPED" {
-				ids = stopped
+				listed = stopped
+				if !runningDescribed {
+					t.Error("stopped tasks listed before the running ones were read: a task that stops meanwhile is lost")
+				}
 			}
-			arns := []string{}
-			for _, id := range ids {
-				arns = append(arns, ecsARN+"task/shop-prod/"+id)
+			arns := []any{}
+			for _, task := range listed {
+				arns = append(arns, task["taskArn"])
 			}
 			json.NewEncoder(w).Encode(map[string]any{"taskArns": arns})
 		case strings.HasSuffix(target, ".DescribeTasks"):
-			found := slices.DeleteFunc(slices.Clone(tasks), func(task map[string]any) bool {
-				return !slices.Contains(in.Tasks, task["taskArn"].(string))
-			})
-			json.NewEncoder(w).Encode(map[string]any{"tasks": found})
+			runningDescribed = true
+			json.NewEncoder(w).Encode(map[string]any{"tasks": listed})
 		default:
 			t.Errorf("unexpected call %s", target)
 			w.WriteHeader(http.StatusBadRequest)
@@ -172,10 +178,13 @@ projects:
 
 func TestECSStoppedTasks(t *testing.T) {
 	const stoppedAt = 1763800000
-	s, identity := ecsService(t, []string{"run", "late"}, []string{"deploy", "oom"},
+	s, identity := ecsService(t, []map[string]any{
 		ecsTask("run", "RUNNING", "RUNNING", nil),
 		// Listed as running, told to stop before it was described.
 		ecsTask("late", "STOPPED", "DEPROVISIONING", nil),
+		// Still running when it was read, stopped in the later list.
+		ecsTask("oom", "RUNNING", "RUNNING", nil),
+	}, []map[string]any{
 		ecsTask("deploy", "STOPPED", "STOPPED", map[string]any{
 			"stoppedAt": stoppedAt, "stopCode": "ServiceSchedulerInitiated", "stoppedReason": "Scaling activity initiated by token=abc",
 			"containers": []any{map[string]any{"name": "app", "exitCode": 0}},
@@ -187,7 +196,7 @@ func TestECSStoppedTasks(t *testing.T) {
 				map[string]any{"name": "sidecar"},
 			},
 		}),
-	)
+	})
 	window := api.Window{Environment: "production"}
 	resp, err := s.Workloads(context.Background(), identity, "web", window)
 	if err != nil {
@@ -195,6 +204,11 @@ func TestECSStoppedTasks(t *testing.T) {
 	}
 	if len(resp.Data.Pods) != 1 || resp.Data.Pods[0].Name != "run" || resp.Meta.Truncated {
 		t.Errorf("pods = %+v, truncated = %v", resp.Data.Pods, resp.Meta.Truncated)
+	}
+	for _, path := range []string{"data.stoppedTasks[].reason", "data.stoppedTasks[].containers[].reason"} {
+		if !slices.Contains(resp.Meta.Untrusted, path) {
+			t.Errorf("untrusted = %v, want %s", resp.Meta.Untrusted, path)
+		}
 	}
 	stopped := resp.Data.StoppedTasks
 	if len(stopped) != 3 || stopped[0].Name != "late" || stopped[1].Name != "oom" || stopped[2].Name != "deploy" {
@@ -229,14 +243,12 @@ func TestECSStoppedTasks(t *testing.T) {
 }
 
 func TestECSStoppedTasksKeepTheNewest(t *testing.T) {
-	var ids []string
 	var tasks []map[string]any
 	for i := range maxStoppedTasks + 1 {
 		id := fmt.Sprintf("t%02d", i)
-		ids = append(ids, id)
 		tasks = append(tasks, ecsTask(id, "STOPPED", "STOPPED", map[string]any{"stoppedAt": 1763800000 + i}))
 	}
-	s, identity := ecsService(t, nil, ids, tasks...)
+	s, identity := ecsService(t, nil, tasks)
 	resp, err := s.Workloads(context.Background(), identity, "web", api.Window{Environment: "production"})
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +260,7 @@ func TestECSStoppedTasksKeepTheNewest(t *testing.T) {
 }
 
 func TestECSWithoutStoppedTasksReturnsAnEmptyList(t *testing.T) {
-	s, identity := ecsService(t, []string{"run"}, nil, ecsTask("run", "RUNNING", "RUNNING", nil))
+	s, identity := ecsService(t, []map[string]any{ecsTask("run", "RUNNING", "RUNNING", nil)}, nil)
 	resp, err := s.Workloads(context.Background(), identity, "web", api.Window{Environment: "production"})
 	if err != nil {
 		t.Fatal(err)

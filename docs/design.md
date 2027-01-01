@@ -649,16 +649,20 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
   without a reason, like Kubernetes' `ContainerCreating`, so a normal deploy is not reported
   as a problem.
 - Recently stopped tasks are in `stoppedTasks`, apart from the pods: without them a task killed
-  for lack of memory could not be told from any other stop, because the service events name no
-  cause. Sonda lists them like the running ones, with `desiredStatus: STOPPED`, the same bound
-  and the same checks, and returns the newest 50 (more is `truncated`): ID, `lastStatus`,
+  for lack of memory could not be told from any other stop, because the service events do not
+  say why a container exited. Sonda lists them like the running ones, with `desiredStatus:
+  STOPPED`, the same bound and the same checks, and returns the newest 50 of those it read
+  (more is `truncated`; ECS lists in no stated order, so above 500 newer ones can be missing),
+  tasks still stopping first: ID, `lastStatus`,
   deployment, task definition revision, start and stop time, `stopCode`, `stoppedReason`, and
   per container `exitCode` and `reason`, both reasons redacted. A container out of memory has
   exit code 137 and the reason `OutOfMemoryError: …`.
   - ECS keeps stopped tasks for about an hour, so the list does not depend on the range and an
     empty one says nothing about earlier stops.
+  - A listed task that ECS no longer describes sets `truncated`, as for running tasks.
   - They are not pods and do not count in the overview: a deploy or a scale-in stops tasks of a
-    healthy service. A task told to stop between the two lists is only in `stoppedTasks`.
+    healthy service. They are read after the running ones, so a task that stops meanwhile is
+    not lost, and it is only in `stoppedTasks`.
 - Objects: the service (desired and running count, launch type or capacity providers, deployment
   settings, load balancers, network settings, whether execute command is enabled) and the task
   definitions of its deployments (`DescribeTaskDefinition` with the ARN the service names; the

@@ -58,6 +58,8 @@ type fakeECS struct {
 	services     []ecstypes.Service
 	listInputs   []*ecs.ListTasksInput
 	describeArns [][]string
+	// failures are returned by DescribeTasks beside the tasks.
+	failures []ecstypes.Failure
 	// taskDefinition answers DescribeTaskDefinition; nil fails the call.
 	taskDefinition *ecstypes.TaskDefinition
 }
@@ -103,7 +105,7 @@ func (f *fakeECS) DescribeTasks(_ context.Context, in *ecs.DescribeTasksInput, _
 	if cluster == "" {
 		cluster = clusterARN
 	}
-	out := &ecs.DescribeTasksOutput{}
+	out := &ecs.DescribeTasksOutput{Failures: f.failures}
 	for _, arn := range in.Tasks {
 		out.Tasks = append(out.Tasks, ecstypes.Task{TaskArn: sdkaws.String(arn), ClusterArn: sdkaws.String(cluster), Group: sdkaws.String(group)})
 	}
@@ -168,6 +170,15 @@ func TestECSTasksPostCheck(t *testing.T) {
 		if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeInternal || !strings.Contains(err.Error(), "outside the scope") {
 			t.Errorf("group %q, cluster %q: error = %v", fake.group, fake.cluster, err)
 		}
+	}
+}
+
+func TestECSTasksMissingFromTheDescriptionTruncate(t *testing.T) {
+	cfg, scope := ecsScope(t)
+	fake := &fakeECS{count: 1, failures: []ecstypes.Failure{{Reason: sdkaws.String("MISSING")}}}
+	tasks, truncated, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusStopped)
+	if err != nil || len(tasks) != 1 || !truncated {
+		t.Errorf("tasks = %d, truncated = %v, err = %v", len(tasks), truncated, err)
 	}
 }
 

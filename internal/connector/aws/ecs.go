@@ -52,7 +52,8 @@ func (c *Client) ECSService(ctx context.Context, scope authz.ECSScope) (ecstypes
 }
 
 // ECSTasks lists the tasks of the scope's service that ECS wants in the status, at most maxTasks.
-// ECS keeps stopped tasks for about an hour. Every task is checked against the scope again.
+// It reports truncated also when ECS no longer describes a listed task. Every task is checked
+// against the scope again.
 func (c *Client) ECSTasks(ctx context.Context, scope authz.ECSScope, status ecstypes.DesiredStatus) ([]ecstypes.Task, bool, error) {
 	var (
 		arns      []string
@@ -92,6 +93,7 @@ func (c *Client) ECSTasks(ctx context.Context, scope authz.ECSScope, status ecst
 				return nil, false, c.outsideScope()
 			}
 		}
+		truncated = truncated || len(out.Failures) > 0
 		tasks = append(tasks, out.Tasks...)
 	}
 	return tasks, truncated, nil
