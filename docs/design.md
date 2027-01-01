@@ -62,7 +62,7 @@ authorization, and returns compact, evidence-carrying responses.
 | Kubernetes access | Plain HTTP against the API server: pods and ReplicaSets by namespace and label selector, events of the namespace filtered by object | `client-go`; Kubernetes events through Loki | Three list calls need no client library. Events are not in the log pipelines we run, and the API keeps them for about an hour. |
 | Kubernetes scope | A namespace and exact labels (`key: value`) | A free label selector | Exact labels are both the upstream selector and an exact post-check, and cannot express "everything except". |
 | Workloads capability | A new capability `workloads` | Serve pods under `logs` or `metrics` | Pod state, rollouts and events are a separate kind of data; a grant should name it. |
-| ECS workloads | The running tasks of one ECS service under `workloads`, in the same response shape: tasks as pods, deployments as rollouts, service events as events | A capability of its own; a binding of a whole cluster | The question is the same (what runs now, did a rollout fail), so a grant should not depend on the platform. A service is the unit ECS deploys, and naming it keeps the scope as narrow as Kubernetes labels. |
+| ECS workloads | The running tasks of one ECS service under `workloads`, in the same response shape: tasks as pods, deployments as rollouts, service events as events; recently stopped tasks in a list of their own | A capability of its own; a binding of a whole cluster | The question is the same (what runs now, did a rollout fail), so a grant should not depend on the platform. A service is the unit ECS deploys, and naming it keeps the scope as narrow as Kubernetes labels. |
 | Kubernetes objects | `GET …/workloads/objects` under `workloads`: namespace lists related to the service. Controllers whose pod template carries every scope label, and the Services, Ingress rules, Traefik IngressRoutes and Middlewares, NetworkPolicies, PodDisruptionBudgets and autoscalers that select those pods or route to or scale them, ConfigMap keys they reference, and the Argo CD Applications that manage the controllers | Lists by the scope's label selector only; a capability per kind | Services, policies and budgets select pods without carrying their labels, and charts label each kind differently. "What runs this service and how is it configured" is one question, so one grant. |
 | Variable and ConfigMap values | Never returned. Kubernetes env values, exec probe commands, ConfigMap data, Traefik IngressRoute match rules and Middleware settings, and Argo CD Helm values and parameters (all of `spec.source` but the repository, path, chart, target revision and ref) are not decoded at all; ECS task definitions are cut to names in the connector | Redaction | RBAC and IAM cannot exclude them from the objects Sonda reads, and redaction is not complete. |
 | Cluster nodes | A service bound with `nodes: true` stands for a cluster's nodes; `workloads` returns the nodes, their usage and their events | Nodes in every service's workloads | Nodes are shared by all services; a service of its own lets a grant name them per project. |
@@ -648,7 +648,21 @@ Metadata(ctx) (map[string][]v1.Metadata, error)
 - A container that is still starting (`PENDING`, `PROVISIONING`, `ACTIVATING`) is `waiting`
   without a reason, like Kubernetes' `ContainerCreating`, so a normal deploy is not reported
   as a problem.
-- Stopped tasks are not listed: the capability answers what runs now.
+- Recently stopped tasks are in `stoppedTasks`, apart from the pods: without them a task killed
+  for lack of memory could not be told from any other stop, because the service events do not
+  say why a container exited. Sonda lists them like the running ones, with `desiredStatus:
+  STOPPED`, the same bound and the same checks, and returns the newest 50 of those it read
+  (more is `truncated`; ECS lists in no stated order, so above 500 newer ones can be missing),
+  tasks still stopping first: ID, `lastStatus`,
+  deployment, task definition revision, start and stop time, `stopCode`, `stoppedReason`, and
+  per container `exitCode` and `reason`, both reasons redacted. A container out of memory has
+  exit code 137 and the reason `OutOfMemoryError: …`.
+  - ECS keeps stopped tasks for about an hour, so the list does not depend on the range and an
+    empty one says nothing about earlier stops.
+  - A listed task that ECS no longer describes sets `truncated`, as for running tasks.
+  - They are not pods and do not count in the overview: a deploy or a scale-in stops tasks of a
+    healthy service. They are read after the running ones, so a task that stops meanwhile is
+    not lost, and it is only in `stoppedTasks`.
 - Objects: the service (desired and running count, launch type or capacity providers, deployment
   settings, load balancers, network settings, whether execute command is enabled) and the task
   definitions of its deployments (`DescribeTaskDefinition` with the ARN the service names; the
@@ -1814,7 +1828,7 @@ All endpoints are `GET` unless stated. Time parameters: `from`, `to` (RFC 3339) 
 | `POST /v1/services/{s}/traces/search` | `traces` | Duration, error, name and attribute filters → trace summaries |
 | `POST /v1/services/{s}/traces/query` | `traces` | Native query in the backend's dialect (scoped) → trace summaries |
 | `/v1/services/{s}/traces/{id}` | `traces` | Span tree; spans of services without a grant are stubs |
-| `/v1/services/{s}/workloads` | `workloads` | Pods (phase, readiness, restarts, container states with the running image digest, last termination) and rollouts now; events of the service's objects in range |
+| `/v1/services/{s}/workloads` | `workloads` | Pods (phase, readiness, restarts, container states with the running image digest, last termination) and rollouts now; ECS tasks stopped in about the last hour; events of the service's objects in range |
 | `/v1/services/{s}/workloads/objects` | `workloads` | Configuration of the objects that run the service: Kubernetes controllers with container specs, related Services, Ingress rules, Traefik IngressRoutes and Middleware types, NetworkPolicies, budgets, autoscalers, ConfigMap keys and Argo CD status; or the ECS service and its task definitions. Variable names only. Takes only `env` |
 | `/v1/services/{s}/images` | `images` | Images of the service's repositories with tags, push time and scan summary: those with `digest` (repeatable), or the newest `limit`. Takes `env`, `repository`, `limit`; no range |
 | `/v1/services/{s}/images/{digest}` | `images` | One image with the findings of its latest scan, most severe first. Takes `env`, `repository`, `limit` |
@@ -2277,9 +2291,9 @@ Rules:
   never reads image contents.
   The ECR actions can be limited to the ARNs of the bound repositories, the ECS describe
   actions to the bound clusters, services and their tasks, and `ecs:ListTasks` with the
-  `ecs:cluster` condition key. `sts:GetCallerIdentity` needs no
-  permission. With `role_arn` and `credentials: default`, the base credentials need
-  `sts:AssumeRole` on that role.
+  `ecs:cluster` condition key; the same grants cover stopped tasks.
+  `sts:GetCallerIdentity` needs no permission. With `role_arn` and `credentials: default`, the
+  base credentials need `sts:AssumeRole` on that role.
   Restrict `logs:StartQuery` to the ARNs of the configured log groups. Then even a query that
   passed the command allowlist could not read other groups, independently of the
   `ListLogGroupsForQuery` post-check (section 6).

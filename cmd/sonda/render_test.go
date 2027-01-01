@@ -130,6 +130,31 @@ func TestRenderWorkloads(t *testing.T) {
 	}
 }
 
+func TestRenderStoppedTasks(t *testing.T) {
+	at := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
+	code := 137
+	render := func(tasks []api.StoppedTask) string {
+		var out bytes.Buffer
+		renderWorkloads(&out, api.Response[api.Workloads]{Data: api.Workloads{StoppedTasks: tasks}})
+		return strings.Join(trimLines(out.String()), "\n")
+	}
+	got := render([]api.StoppedTask{{
+		Name: "a1", Phase: "STOPPED", Revision: "shop-web:7", Stopped: &at, StopCode: "EssentialContainerExited", Reason: "Essential container in task exited",
+		Containers: []api.StoppedContainer{{Name: "app", ExitCode: &code, Reason: "OutOfMemoryError: Container killed due to memory usage"}, {Name: "sidecar"}},
+	}})
+	want := "STOPPED TASKS (ECS keeps them for about an hour)\n" +
+		"  a1  STOPPED  2026-10-26T10:00:00Z  rev shop-web:7  EssentialContainerExited  Essential container in task exited; app exit 137 (OutOfMemoryError: Container killed due to memory usage); sidecar exit -\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("output:\n%s\nwant:\n%s", got, want)
+	}
+	if got := render([]api.StoppedTask{}); !strings.Contains(got, "STOPPED TASKS (ECS keeps them for about an hour)\n  none\n") {
+		t.Errorf("no stopped tasks:\n%s", got)
+	}
+	if got := render(nil); strings.Contains(got, "STOPPED TASKS") {
+		t.Errorf("platform without stopped tasks:\n%s", got)
+	}
+}
+
 func TestRenderAlerts(t *testing.T) {
 	at := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
 	resp := api.Response[[]api.Alert]{

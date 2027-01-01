@@ -20,7 +20,9 @@ func (a *app) workloadsCmd() *cobra.Command {
 		Short: "Show the service's pods or ECS tasks and rollouts now, and its events in the range",
 		Long: "Show the service's Kubernetes pods or ECS tasks and its rollouts now, with the image digest each\n" +
 			"container runs, and the events of its objects in the range.\n" +
-			"Kubernetes keeps events for about an hour by default; ECS keeps the last 100 service events.",
+			"Kubernetes keeps events for about an hour by default; ECS keeps the last 100 service events.\n" +
+			"For ECS also the recently stopped tasks with stop reason, stop code and container exit codes;\n" +
+			"ECS keeps them for about an hour, whatever the range.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params, err := window.query()
@@ -55,6 +57,10 @@ func renderWorkloads(w io.Writer, resp api.Response[api.Workloads]) {
 		fmt.Fprintln(w, "  none")
 	}
 
+	if resp.Data.StoppedTasks != nil {
+		renderStoppedTasks(w, resp.Data.StoppedTasks)
+	}
+
 	fmt.Fprintln(w, "\nIMAGES")
 	for _, line := range runningImages(resp.Data.Pods) {
 		fmt.Fprintln(w, "  "+line)
@@ -67,6 +73,36 @@ func renderWorkloads(w io.Writer, resp api.Response[api.Workloads]) {
 	}
 	t.Flush()
 	renderEvents(w, resp.Data.Events)
+}
+
+func renderStoppedTasks(w io.Writer, tasks []api.StoppedTask) {
+	fmt.Fprintln(w, "\nSTOPPED TASKS (ECS keeps them for about an hour)")
+	t := table(w)
+	for _, task := range tasks {
+		at := "-"
+		if task.Stopped != nil {
+			at = task.Stopped.Format(time.RFC3339)
+		}
+		var details []string
+		if task.Reason != "" {
+			details = append(details, task.Reason)
+		}
+		for _, c := range task.Containers {
+			exit := c.Name + " exit -"
+			if c.ExitCode != nil {
+				exit = fmt.Sprintf("%s exit %d", c.Name, *c.ExitCode)
+			}
+			if c.Reason != "" {
+				exit += " (" + c.Reason + ")"
+			}
+			details = append(details, exit)
+		}
+		fmt.Fprintf(t, "  %s\t%s\t%s\trev %s\t%s\t%s\n", task.Name, task.Phase, at, valueOrDash(task.Revision), valueOrDash(task.StopCode), strings.Join(details, "; "))
+	}
+	t.Flush()
+	if len(tasks) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
 }
 
 func renderEvents(w io.Writer, events []api.WorkloadEvent) {

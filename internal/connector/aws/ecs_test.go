@@ -58,6 +58,8 @@ type fakeECS struct {
 	services     []ecstypes.Service
 	listInputs   []*ecs.ListTasksInput
 	describeArns [][]string
+	// failures are returned by DescribeTasks beside the tasks.
+	failures []ecstypes.Failure
 	// taskDefinition answers DescribeTaskDefinition; nil fails the call.
 	taskDefinition *ecstypes.TaskDefinition
 }
@@ -103,7 +105,7 @@ func (f *fakeECS) DescribeTasks(_ context.Context, in *ecs.DescribeTasksInput, _
 	if cluster == "" {
 		cluster = clusterARN
 	}
-	out := &ecs.DescribeTasksOutput{}
+	out := &ecs.DescribeTasksOutput{Failures: f.failures}
 	for _, arn := range in.Tasks {
 		out.Tasks = append(out.Tasks, ecstypes.Task{TaskArn: sdkaws.String(arn), ClusterArn: sdkaws.String(cluster), Group: sdkaws.String(group)})
 	}
@@ -119,7 +121,7 @@ func ecsClient(cfg *config.Config, fake *fakeECS) *Client {
 func TestECSTasksPageAndDescribeInChunks(t *testing.T) {
 	cfg, scope := ecsScope(t)
 	fake := &fakeECS{count: 230}
-	tasks, truncated, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope)
+	tasks, truncated, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusRunning)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,14 +147,14 @@ func TestECSTasksPageAndDescribeInChunks(t *testing.T) {
 
 func TestECSTasksTruncate(t *testing.T) {
 	cfg, scope := ecsScope(t)
-	tasks, truncated, err := ecsClient(cfg, &fakeECS{count: maxTasks + 1}).ECSTasks(context.Background(), scope)
+	tasks, truncated, err := ecsClient(cfg, &fakeECS{count: maxTasks + 1}).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusRunning)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(tasks) != maxTasks || !truncated {
 		t.Errorf("tasks = %d, truncated = %v", len(tasks), truncated)
 	}
-	tasks, truncated, err = ecsClient(cfg, &fakeECS{count: maxTasks}).ECSTasks(context.Background(), scope)
+	tasks, truncated, err = ecsClient(cfg, &fakeECS{count: maxTasks}).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusRunning)
 	if err != nil || len(tasks) != maxTasks || truncated {
 		t.Errorf("exactly maxTasks: tasks = %d, truncated = %v, err = %v", len(tasks), truncated, err)
 	}
@@ -164,10 +166,37 @@ func TestECSTasksPostCheck(t *testing.T) {
 		{count: 2, group: "service:admin"},
 		{count: 2, cluster: "arn:aws:ecs:eu-central-1:123456789012:cluster/other"},
 	} {
-		_, _, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope)
+		_, _, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusRunning)
 		if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeInternal || !strings.Contains(err.Error(), "outside the scope") {
 			t.Errorf("group %q, cluster %q: error = %v", fake.group, fake.cluster, err)
 		}
+	}
+}
+
+func TestECSTasksMissingFromTheDescriptionTruncate(t *testing.T) {
+	cfg, scope := ecsScope(t)
+	fake := &fakeECS{count: 1, failures: []ecstypes.Failure{{Reason: sdkaws.String("MISSING")}}}
+	tasks, truncated, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusStopped)
+	if err != nil || len(tasks) != 1 || !truncated {
+		t.Errorf("tasks = %d, truncated = %v, err = %v", len(tasks), truncated, err)
+	}
+}
+
+func TestECSStoppedTasksAreBoundedAndChecked(t *testing.T) {
+	cfg, scope := ecsScope(t)
+	fake := &fakeECS{count: maxTasks + 1}
+	tasks, truncated, err := ecsClient(cfg, fake).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusStopped)
+	if err != nil || len(tasks) != maxTasks || !truncated {
+		t.Errorf("tasks = %d, truncated = %v, err = %v", len(tasks), truncated, err)
+	}
+	for _, in := range fake.listInputs {
+		if sdkaws.ToString(in.Cluster) != "shop-prod" || sdkaws.ToString(in.ServiceName) != "web" || in.DesiredStatus != ecstypes.DesiredStatusStopped {
+			t.Errorf("ListTasks input = %+v", in)
+		}
+	}
+	_, _, err = ecsClient(cfg, &fakeECS{count: 1, group: "service:admin"}).ECSTasks(context.Background(), scope, ecstypes.DesiredStatusStopped)
+	if apiErr, ok := apierr.As(err); !ok || apiErr.Code != api.CodeInternal {
+		t.Errorf("stopped task of another service: error = %v", err)
 	}
 }
 
